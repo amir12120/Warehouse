@@ -64,7 +64,8 @@
 
 پروژه در مخزن **Warehouse** روی گیت‌هاب است و هر نسخه، فایل نصب آمادهٔ خودش را دارد:
 
-**https://github.com/&lt;نامِ‌کاربری&gt;/Warehouse/releases/latest**
+**صفحهٔ دانلود آخرین نسخه:** <https://github.com/amir12120/Warehouse/releases/latest>
+**آدرس مخزن:** <https://github.com/amir12120/Warehouse>
 
 1. فایل **AmirHesab-Setup-…-win-x64.zip** را از بخش Releases دانلود کنید.
 2. کل پوشه را از حالت فشرده خارج کنید (لازم نیست Python یا چیزی نصب کنید).

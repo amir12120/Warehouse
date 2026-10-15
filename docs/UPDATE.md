@@ -146,8 +146,9 @@ def _migrate_3_to_4(conn) -> None:
 
 ### انتشار نسخهٔ جدید روی گیت‌هاب (خودکار)
 
-مخزن گیت‌هاب پروژه (نام: **Warehouse**) یک ورک‌فلو آماده دارد:
-`.github/workflows/release.yml`. کافی است:
+مخزن گیت‌هاب پروژه (نام: **Warehouse**، نشانی <https://github.com/amir12120/Warehouse>)
+یک ورک‌فلو آماده دارد: `.github/workflows/release.yml`. نسخه‌های آمادهٔ نصب همیشه در
+<https://github.com/amir12120/Warehouse/releases> هستند. کافی است:
 
 ```bash
 git add -A
