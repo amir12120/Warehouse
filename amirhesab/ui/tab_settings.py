@@ -10,11 +10,12 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 
 from .. import APP_NAME, VERSION
-from ..core import jalali
+from ..core import jalali, security
 from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
                        list_backups)
+from ..core.services import StoreError
 from .theme import COLORS, fonts
-from .widgets import Card, confirm, error, info, warn
+from .widgets import Card, Dialog, confirm, error, info, warn
 
 
 class SettingsTab(ttk.Frame):
@@ -26,7 +27,9 @@ class SettingsTab(ttk.Frame):
 
         self._build_shop_card()
         self._build_view_card()
+        self._build_security_card()
         self._build_data_card()
+        self._build_numbering_card()
         self._build_maintenance_card()
         self._build_about_card()
         self.refresh()
@@ -61,6 +64,28 @@ class SettingsTab(ttk.Frame):
         self.low_entry.pack(side="right", ipady=3)
         ttk.Button(row, text="ذخیره", command=self.save_view).pack(side="right", padx=8)
 
+    def _build_security_card(self):
+        card = Card(self, "رمز ورود (امنیت برنامه)")
+        card.pack(fill="x", pady=(10, 0))
+        body = card.body
+        self.pin_label = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
+        self.pin_label.pack(anchor="e", pady=(0, 8))
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x")
+        self.pin_button = ttk.Button(row, text="🔑 گذاشتن رمز", style="Primary.TButton",
+                                     command=self.manage_pin)
+        self.pin_button.pack(side="right")
+        self.pin_remove_button = ttk.Button(row, text="🔓 برداشتن رمز", command=self.remove_pin)
+        ttk.Label(row, text="رمز حداقل ۴ رقم است؛ هر بار باز شدن برنامه پرسیده می‌شود.",
+                  style="CardMuted.TLabel").pack(side="right", padx=(0, 12))
+
+    def _build_numbering_card(self):
+        card = Card(self, "شمارهٔ خودکار اسناد")
+        card.pack(fill="x", pady=(10, 0))
+        self.number_label = ttk.Label(card.body, text="", style="CardMuted.TLabel",
+                                      justify="right")
+        self.number_label.pack(anchor="e")
+
     def _build_data_card(self):
         card = Card(self, "داده‌ها و پشتیبان‌گیری")
         card.pack(fill="x", pady=(10, 0))
@@ -79,6 +104,8 @@ class SettingsTab(ttk.Frame):
                    command=self.backup_before_update).pack(side="right")
         ttk.Button(row, text="♻️ بازگردانی از پشتیبان",
                    command=self.restore_backup).pack(side="right", padx=6)
+        ttk.Button(row, text="↺ تنظیمات پیش‌فرض",
+                   style="Ghost.TButton", command=self.reset_to_defaults).pack(side="right", padx=6)
         ttk.Button(row, text="⬇️ خروجی CSV انبار",
                    command=self.export_inventory).pack(side="left")
         ttk.Button(row, text="⬇️ خروجی CSV فروش‌ها",
@@ -125,6 +152,26 @@ class SettingsTab(ttk.Frame):
             low = 2
         self.store.set_setting("low_stock", str(low))
         self.app.refresh_all()
+
+    # ------------------------------------------------------------------ رمز ورود
+    def manage_pin(self):
+        dialog = PinDialog(self, self.store, changing=self.store.has_pin())
+        if dialog.show():
+            self.refresh()
+            info(self, "رمز ثبت شد",
+                 "از این به بعد هر بار که برنامه باز شود، رمز پرسیده می‌شود.\n\n"
+                 "اگر رمز را فراموش کردی، روی همین رایانه فایل «بازنشانی-رمز.cmd» را "
+                 "اجرا کن یا دستور AmirHesab.exe --reset-pin را بزن؛ اطلاعات فروشگاه "
+                 "پاک نمی‌شود.")
+
+    def remove_pin(self):
+        if not self.store.has_pin():
+            warn(self, "رمزی گذاشته نشده", "برای برنامه رمزی تنظیم نشده است.")
+            return
+        dialog = PinDialog(self, self.store, removing=True)
+        if dialog.show():
+            self.refresh()
+            info(self, "رمز برداشته شد", "از این به بعد برنامه بدون رمز باز می‌شود.")
 
     def open_folder(self):
         path = str(data_dir())
@@ -204,6 +251,24 @@ class SettingsTab(ttk.Frame):
             report += "\n\nمحاسبات انبار: سالم."
         info(self, "سلامت فایل اطلاعات", report)
 
+    def reset_to_defaults(self):
+        """همهٔ داده‌ها را به حالت کارخانه بازگرداند و کاربر را اخطار می‌دهد."""
+        if not confirm(self, "بازگرداندن به تنظیمات پیش‌فرض",
+                       "همهٔ اطلاعات (کالا، فاکتورها، حرکات انبار و تنظیمات) \n"
+                       "به حالتFactory Defaults بازگردانده می‌شود.\n\n"
+                       "این عمل غیرقابل بازگشت است. آیا مطمئن هستید؟",
+                       ok_text="بله، بازگردان", danger=True):
+            return
+        try:
+            self.store.reset_to_defaults()
+        except Exception as exc:
+            error(self, "بازگرداندگی نشد", str(exc))
+            return
+        self.refresh()
+        info(self, "بازگرداندگی انجام شد",
+             "همهٔ داده‌ها به تنظیمات پیش‌فرض برنامه بازگردانده شد.\n"
+             "برای دیدن تغییرات، برنامه باید بسته و دوباره باز شود.")
+
     def export_inventory(self):
         path = filedialog.asksaveasfilename(
             parent=self, title="خروجی فهرست انبار", defaultextension=".csv",
@@ -279,9 +344,115 @@ class SettingsTab(ttk.Frame):
                   f"خدمات/هزینه‌ها: {self.fmt.qty(cash_count)}\n"
                   "اطلاعات در یک فایل دیتابیس روی همین رایانه نگه‌داری می‌شود و "
                   "با به‌روزرسانی برنامه حفظ می‌شود."))
+        if self.store.has_pin():
+            since = self.store.pin_set_at()
+            self.pin_label.configure(
+                text=("وضعیت: رمز گذاشته شده است" + (f" (از تاریخ {since})" if since else "")
+                      + "\nبا هر بار باز شدن برنامه، رمز پرسیده می‌شود."),
+                foreground=COLORS["ok"])
+            self.pin_button.configure(text="🔑 تغییر رمز")
+            self.pin_remove_button.pack(side="right", padx=6)
+        else:
+            self.pin_label.configure(
+                text=("وضعیت: رمزی گذاشته نشده — هر کسی که این رایانه را باز کند، "
+                      "اطلاعات فروش را می‌بیند."),
+                foreground=COLORS["warn"])
+            self.pin_button.configure(text="🔑 گذاشتن رمز")
+            self.pin_remove_button.pack_forget()
+
+        jy, _, _ = jalali.today()
+        lines = []
+        for kind, label in (("buy", "خرید"), ("sell", "فروش"),
+                            ("expense", "هزینه"), ("service", "خدمت")):
+            recent = self.store.invoice_numbers(kind, limit=3)
+            lines.append(f"• {label}: شمارهٔ بعدی {self.store.peek_invoice_no(kind, jy)}"
+                         + (f" — آخرین صادرشده: {recent[0]}" if recent else ""))
+        self.number_label.configure(
+            text=("چهار نوع سند شماره‌گذاری جداگانه دارند و شماره‌ها هرگز تکرار "
+                  "نمی‌شوند.\n" + "\n".join(lines)))
+
         last = self.store.db.meta_value("last_migration", "") or ""
         if last:
             self.migration_label.configure(text="آخرین به‌روزرسانی ساختار اطلاعات: " + str(last))
         else:
             self.migration_label.configure(
                 text="تا حالا به‌روزرسانی ساختار لازم نشده است؛ اطلاعات با این نسخه هماهنگ است.")
+
+
+class PinDialog(Dialog):
+    """گذاشتن، تغییر یا برداشتن رمز ورود."""
+
+    def __init__(self, parent, store, changing: bool = False, removing: bool = False):
+        title = ("برداشتن رمز ورود" if removing else
+                 ("تغییر رمز ورود" if changing else "گذاشتن رمز ورود"))
+        super().__init__(parent, title, width=470)
+        self.store = store
+        self.changing = changing
+        self.removing = removing
+        self.result = False
+
+        body = self.body
+        ttk.Label(body,
+                  text=("رمز فقط رقم است و حداقل ۴ رقم." if not removing else
+                        "برای برداشتن رمز، رمز فعلی را وارد کن."),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", pady=(0, 6))
+
+        self.current = None
+        self.new = None
+        self.repeat = None
+        if changing or removing:
+            self.current = self._field(body, "رمز فعلی")
+        if not removing:
+            self.new = self._field(body, "رمز جدید")
+            self.repeat = self._field(body, "تکرار رمز جدید")
+
+        self.add_buttons(ok_text="اعمال", on_ok=self._apply, danger=removing)
+        focus = self.current if (changing or removing) else self.new
+        self.after(80, focus.focus_set)
+
+    def _field(self, parent, label: str) -> tk.Entry:
+        ttk.Label(parent, text=label, style="Field.TLabel").pack(anchor="e", pady=(8, 0))
+        entry = tk.Entry(parent, justify="center", show="●", font=fonts()["base"],
+                         width=18, bd=1, relief="solid", highlightthickness=0, bg="white")
+        entry.pack(anchor="e", ipady=4)
+        entry.bind("<Return>", lambda e: self._apply())
+        return entry
+
+    def _apply(self):
+        try:
+            if self.removing:
+                self.store.clear_pin(self.current.get())
+            elif self.changing:
+                pin = security.normalize_pin(self.new.get())
+                problem = security.pin_problem(pin)
+                if problem:
+                    warn(self, "رمز نامعتبر", problem)
+                    self.new.focus_set()
+                    return
+                if pin != security.normalize_pin(self.repeat.get()):
+                    warn(self, "رمزها یکسان نیستند", "رمز جدید و تکرار آن یکی نیست.")
+                    self.repeat.delete(0, "end")
+                    self.repeat.focus_set()
+                    return
+                self.store.set_pin(pin, current_pin=self.current.get())
+            else:
+                pin = security.normalize_pin(self.new.get())
+                problem = security.pin_problem(pin)
+                if problem:
+                    warn(self, "رمز نامعتبر", problem)
+                    self.new.focus_set()
+                    return
+                if pin != security.normalize_pin(self.repeat.get()):
+                    warn(self, "رمزها یکسان نیستند", "رمز جدید و تکرار آن یکی نیست.")
+                    self.repeat.delete(0, "end")
+                    self.repeat.focus_set()
+                    return
+                self.store.set_pin(pin)
+        except StoreError as exc:
+            error(self, "انجام نشد", str(exc))
+            if self.current is not None:
+                self.current.delete(0, "end")
+                self.current.focus_set()
+            return
+        self.result = True
+        self.destroy()

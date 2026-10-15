@@ -7,12 +7,14 @@
 from __future__ import annotations
 
 import csv
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
-from . import jalali
+from . import jalali, security
 from .db import Database
-from .ptext import clean_display_name, normalize, normalize_name_key
+from .ptext import (clean_display_name, normalize, normalize_name_key,
+                    to_latin_digits)
 from .search import find_by_norm, has_exact, search_products
 
 SETTING_DEFAULTS = {
@@ -34,6 +36,15 @@ SERVICE_CATEGORIES = ("تعمیرات و تعویض قطعه", "نصب و راه
 
 def categories_for(kind: str) -> tuple:
     return EXPENSE_CATEGORIES if kind == "expense" else SERVICE_CATEGORIES
+
+
+# ---------------------------------------------------------------- شمارهٔ اسناد
+# پیش‌شمارهٔ اسناد: خرید، فروش، هزینه و خدمت — هر نوع شماره‌گذاری جداگانه دارد
+INVOICE_PREFIXES = {"buy": "خرید", "sell": "فروش", "expense": "هزینه", "service": "خدمت"}
+
+# جدولی که هر نوع سند در آن ذخیره می‌شود
+_INVOICE_TABLES = {"buy": "invoices", "sell": "invoices",
+                   "expense": "cash_entries", "service": "cash_entries"}
 
 
 class StoreError(Exception):
@@ -75,6 +86,76 @@ class Store:
     def close(self):
         self.db.close()
 
+    # ------------------------------------------------------------ تراکنش
+    def _x(self, sql: str, params=()):
+        """اجرای یک دستور داخل تراکنش (بدون commit خودکار)."""
+        return self.db.conn.execute(sql, params)
+
+    @contextmanager
+    def _tx(self):
+        """تراکنش نوشتن + پاک کردن حافظهٔ کالاها در هر حالت.
+
+        داخل تراکنش، مقادیر هنوز commit نشده دیده می‌شوند؛ اگر خطایی رخ دهد و
+        تراکنش برگردد، حافظه هم باید خالی شود تا مقدار «ثبت‌نشده» در برنامه
+        نماند.
+        """
+        try:
+            with self.db.transaction():
+                yield
+        finally:
+            self._invalidate()
+
+    # -------------------------------------------------- شمارهٔ خودکار اسناد
+    @staticmethod
+    def _format_invoice_no(kind: str, jy: int, seq: int) -> str:
+        return f"{INVOICE_PREFIXES.get(kind, kind)}-{int(jy)}-{int(seq):04d}"
+
+    def _next_seq_key(self, kind: str, jy: int) -> str:
+        return f"invoice_seq_{kind}_{int(jy)}"
+
+    def peek_invoice_no(self, kind: str, jy: int) -> str:
+        """شماره‌ای که سند بعدی این نوع می‌گیرد (فقط برای نمایش در فرم)."""
+        key = self._next_seq_key(kind, jy)
+        try:
+            seq = int(self.db.meta_value(key, 0) or 0)
+        except (TypeError, ValueError):
+            seq = 0
+        return self._format_invoice_no(kind, jy, seq + 1)
+
+    def _allocate_invoice_no(self, kind: str, jy: int) -> str:
+        """شمارهٔ یکتای بعدی برای این نوع سند (داخل تراکنش جاری).
+
+        شمارنده در meta نگه داشته می‌شود، پس حتی اگر سندی حذف شود شماره‌اش
+        دوباره به سند جدید داده نمی‌شود و هیچ‌وقت شمارهٔ تکراری پیش نمی‌آید.
+        """
+        table = _INVOICE_TABLES.get(kind)
+        if not table:
+            raise StoreError("نوع سند نامعتبر است.")
+        key = self._next_seq_key(kind, jy)
+        try:
+            seq = int(self.db.meta_value(key, 0) or 0)
+        except (TypeError, ValueError):
+            seq = 0
+        while True:
+            seq += 1
+            candidate = self._format_invoice_no(kind, jy, seq)
+            row = self._x(f"SELECT 1 FROM {table} WHERE invoice_no=?", (candidate,)).fetchone()
+            if not row:
+                break
+        self._x("INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(seq)))
+        return candidate
+
+    def invoice_numbers(self, kind: str, limit: int = 5) -> List[str]:
+        """آخرین شماره‌های صادرشدهٔ یک نوع سند (برای نمایش در تنظیمات)."""
+        table = _INVOICE_TABLES.get(kind)
+        if not table:
+            return []
+        rows = self.db.query(
+            f"SELECT invoice_no FROM {table} WHERE invoice_no<>'' "
+            "ORDER BY id DESC LIMIT ?", (int(limit),))
+        return [str(r["invoice_no"]) for r in rows]
+
     # ------------------------------------------------------------ تنظیمات
     def setting(self, key: str, default: str | None = None) -> str:
         if key not in self._settings:
@@ -91,6 +172,18 @@ class Store:
             (key, str(value)),
         )
 
+    def reset_to_defaults(self) -> None:
+        """همهٔ داده‌های برنامه را به حالت کارخانه بازمی‌گرداند.
+
+        تمام تنظیمات، کالاها، فاکتورها و حرکات انبار پاک می‌شوند
+        و تنظیمات پیش‌فرض برنامه بازیابی می‌شود.
+        """
+        self._settings = {}
+        self.db.execute(
+            "DELETE FROM meta",
+        )
+        self._invalidate()
+
     def shop_name(self) -> str:
         return self.setting("shop_name") or ""
 
@@ -102,6 +195,50 @@ class Store:
             return int(self.setting("low_stock", "2") or 2)
         except ValueError:
             return 2
+
+    # ------------------------------------------------------------ رمز ورود
+    def has_pin(self) -> bool:
+        """آیا برای برنامه رمز ورود گذاشته شده است؟"""
+        return bool(self.db.meta_value(security.KEY_HASH))
+
+    def set_pin(self, new_pin: str, current_pin: Optional[str] = None) -> None:
+        """گذاشتن یا عوض کردن رمز ورود (رمز عددی، حداقل ۴ رقم)."""
+        if self.has_pin() and current_pin is not None and not self.verify_pin(current_pin):
+            raise StoreError("رمز فعلی درست نیست.")
+        try:
+            data = security.make_hash(new_pin)
+        except security.PinError as exc:
+            raise StoreError(str(exc))
+        with self.db.transaction():
+            for key, value in data.items():
+                self._x("INSERT INTO meta(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, value))
+            self._x("INSERT INTO meta(key, value) VALUES(?, ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                    (security.KEY_SET_AT, jalali.gdate_today_iso()))
+
+    def verify_pin(self, pin: str) -> bool:
+        """بررسی درستی رمز وارد‌شده."""
+        return security.check_hash(
+            pin,
+            self.db.meta_value(security.KEY_SALT),
+            self.db.meta_value(security.KEY_HASH),
+            self.db.meta_value(security.KEY_ITERATIONS),
+        )
+
+    def clear_pin(self, current_pin: str) -> None:
+        """برداشتن رمز (با دانستن رمز فعلی)."""
+        if not self.has_pin():
+            return
+        if not self.verify_pin(current_pin):
+            raise StoreError("رمز فعلی درست نیست.")
+        with self.db.transaction():
+            for key in (security.KEY_SALT, security.KEY_HASH,
+                        security.KEY_ITERATIONS, security.KEY_SET_AT):
+                self._x("DELETE FROM meta WHERE key=?", (key,))
+
+    def pin_set_at(self) -> str:
+        return str(self.db.meta_value(security.KEY_SET_AT, "") or "")
 
     # ------------------------------------------------------------ کالاها
     def products(self, refresh: bool = False) -> List[Dict[str, Any]]:
@@ -200,37 +337,34 @@ class Store:
             prepared.append({"product_id": int(pid), "qty": qty, "unit_price": price})
             total += qty * price
 
-        cur = self.db.execute(
-            "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, total) "
-            "VALUES('buy', ?, ?, ?, ?, ?, ?, ?, ?)",
-            (gdate, jdate, jy, jm, party.strip(), invoice_no.strip(), note.strip(), total))
-        invoice_id = int(cur.lastrowid)
+        # نوشتن فاکتور به‌صورت یک‌جا: اگر وسط کار خطایی رخ دهد هیچ سطری ثبت نمی‌شود
+        # و موجودی انبار به هم نمی‌ریزد.
+        with self._tx():
+            number = (to_latin_digits(invoice_no.strip())
+                      or self._allocate_invoice_no("buy", jy))
+            cur = self._x(
+                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, total) "
+                "VALUES('buy', ?, ?, ?, ?, ?, ?, ?, ?)",
+                (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total))
+            invoice_id = int(cur.lastrowid)
 
-        for row in prepared:
-            line_total = row["qty"] * row["unit_price"]
-            self.db.execute(
-                "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, unit_cost, total, profit) "
-                "VALUES(?, ?, ?, ?, 0, ?, 0)",
-                (invoice_id, row["product_id"], row["qty"], row["unit_price"], line_total))
-            self.db.execute(
-                "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                "gdate, jdate, jyear, jmonth, invoice_id, note) "
-                "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?)",
-                (row["product_id"], row["qty"], row["unit_price"], gdate, jdate, jy, jm,
-                 invoice_id, party.strip()))
-            prod = self.product(row["product_id"])
-            stock = int(prod["stock"]); avg = int(prod["avg_cost"])
-            new_stock = stock + row["qty"]
-            if new_stock > 0:
-                new_avg = int(round((stock * avg + row["qty"] * row["unit_price"]) / new_stock))
-            else:
-                new_avg = row["unit_price"]
-            self.db.execute(
-                "UPDATE products SET stock=?, avg_cost=?, last_buy_price=? WHERE id=?",
-                (new_stock, new_avg, row["unit_price"], row["product_id"]))
+            for row in prepared:
+                line_total = row["qty"] * row["unit_price"]
+                self._x(
+                    "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, unit_cost, total, profit) "
+                    "VALUES(?, ?, ?, ?, 0, ?, 0)",
+                    (invoice_id, row["product_id"], row["qty"], row["unit_price"], line_total))
+                self._x(
+                    "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                    "gdate, jdate, jyear, jmonth, invoice_id, note) "
+                    "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                    (row["product_id"], row["qty"], row["unit_price"], gdate, jdate, jy, jm,
+                     invoice_id, party.strip()))
+                # موجودی و میانگین از روی همان گردش‌های ثبت‌شده حساب می‌شود
+                self._recalc_with(int(row["product_id"]))
             self._invalidate()
-        return {"invoice_id": invoice_id, "total": total, "lines": len(prepared),
-                "new_products": new_products, "jdate": jdate}
+        return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
+                "lines": len(prepared), "new_products": new_products, "jdate": jdate}
 
     # -------------------------------------------------- فاکتور فروش
     def add_sale(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
@@ -283,32 +417,205 @@ class Store:
             total_cost += unit_cost * row["qty"]
             profit_total += row["profit"]
 
-        cur = self.db.execute(
-            "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, "
-            "total, total_cost, profit) VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (gdate, jdate, jy, jm, party.strip(), invoice_no.strip(), note.strip(),
-             total, total_cost, profit_total))
-        invoice_id = int(cur.lastrowid)
+        # نوشتن فاکتور به‌صورت یک‌جا (یا همهٔ سطرها ثبت می‌شود یا هیچ‌کدام)
+        with self._tx():
+            number = (to_latin_digits(invoice_no.strip())
+                      or self._allocate_invoice_no("sell", jy))
+            cur = self._x(
+                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, "
+                "total, total_cost, profit) VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (gdate, jdate, jy, jm, party.strip(), number, note.strip(),
+                 total, total_cost, profit_total))
+            invoice_id = int(cur.lastrowid)
 
-        for row in prepared:
-            self.db.execute(
-                "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, unit_cost, total, profit) "
-                "VALUES(?, ?, ?, ?, ?, ?, ?)",
-                (invoice_id, row["product_id"], row["qty"], row["unit_price"],
-                 row["unit_cost"], row["total"], row["profit"]))
-            self.db.execute(
-                "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                "gdate, jdate, jyear, jmonth, invoice_id, note) "
-                "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (row["product_id"], -row["qty"], row["unit_price"], row["unit_cost"],
-                 gdate, jdate, jy, jm, invoice_id, party.strip()))
-            self.db.execute(
-                "UPDATE products SET stock = stock + ?, last_sale_price=? WHERE id=?",
-                (-row["qty"], row["unit_price"], row["product_id"]))
+            for row in prepared:
+                self._x(
+                    "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, unit_cost, total, profit) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (invoice_id, row["product_id"], row["qty"], row["unit_price"],
+                     row["unit_cost"], row["total"], row["profit"]))
+                self._x(
+                    "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                    "gdate, jdate, jyear, jmonth, invoice_id, note) "
+                    "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (row["product_id"], -row["qty"], row["unit_price"], row["unit_cost"],
+                     gdate, jdate, jy, jm, invoice_id, party.strip()))
+                self._recalc_with(int(row["product_id"]))
             self._invalidate()
-        return {"invoice_id": invoice_id, "total": total, "profit": profit_total,
-                "cost": total_cost, "lines": len(prepared), "jdate": jdate,
-                "negative": bool(problems)}
+        return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
+                "profit": profit_total, "cost": total_cost, "lines": len(prepared),
+                "jdate": jdate, "negative": bool(problems)}
+
+    # -------------------------------------------------- ویرایش فاکتور خرید/فروش
+    def update_invoice(self, invoice_id: int, items: Sequence[Dict[str, Any]],
+                       jy: int, jm: int, jd: int, party: str = "", note: str = "",
+                       invoice_no: Optional[str] = None,
+                       allow_negative: bool = False) -> Dict[str, Any]:
+        """ویرایش فاکتور خرید یا فروش.
+
+        سطرهای قبلی پاک و سطرهای تازه نوشته می‌شوند؛ بعد موجودی و میانگین قیمت
+        همهٔ کالاهای درگیر از روی گردش‌های باقی‌مانده بازسازی می‌شود. پس سود ماه،
+        موجودی انبار و ارزش انبار همه با هم درست می‌مانند.
+        """
+        inv = self.invoice(int(invoice_id))
+        if not inv:
+            raise StoreError("فاکتور پیدا نشد.")
+        if not items:
+            raise StoreError("فاکتور هیچ سطری ندارد.")
+        kind = inv["kind"]
+        is_sell = kind == "sell"
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+        old_products = [int(r["product_id"]) for r in self.db.query(
+            "SELECT DISTINCT product_id FROM movements WHERE invoice_id=?", (int(invoice_id),))]
+
+        prepared: List[Dict[str, Any]] = []
+        new_products: List[str] = []
+        for item in items:
+            qty = int(item.get("qty") or 0)
+            price = int(item.get("unit_price") or 0)
+            if qty <= 0:
+                raise StoreError("تعداد هر سطر باید بزرگ‌تر از صفر باشد.")
+            if price < 0:
+                raise StoreError("قیمت نمی‌تواند منفی باشد.")
+            pid = item.get("product_id")
+            if is_sell and not pid:
+                raise StoreError("برای فروش باید کالا از فهرست انبار انتخاب شود.")
+            if not pid:
+                pid, created = self.resolve_product_id(
+                    item.get("name") or "", item.get("brand") or "",
+                    item.get("category") or "")
+                if created:
+                    new_products.append(clean_display_name(item.get("name") or ""))
+            prepared.append({"product_id": int(pid), "qty": qty, "unit_price": price})
+
+        total = 0
+        total_cost = 0
+        profit_total = 0
+        with self._tx():
+            # اثر فاکتور قبلی برداشته می‌شود تا موجودی واقعی (بدون این فاکتور) دیده شود
+            self._x("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
+            self._x("DELETE FROM invoice_lines WHERE invoice_id=?", (int(invoice_id),))
+            for pid in set(old_products) | {int(r["product_id"]) for r in prepared}:
+                self._recalc_with(pid)
+
+            if is_sell:
+                needed: Dict[int, int] = {}
+                for row in prepared:
+                    needed[row["product_id"]] = needed.get(row["product_id"], 0) + row["qty"]
+                problems = []
+                for pid, qty in needed.items():
+                    prod = self.product(pid)
+                    if int(prod["stock"]) < qty:
+                        problems.append({"name": prod["name"], "qty": qty,
+                                         "stock": int(prod["stock"])})
+                if problems and not allow_negative:
+                    raise InsufficientStock(problems)
+
+            for row in prepared:
+                if is_sell:
+                    prod = self.product(row["product_id"])
+                    unit_cost = int(prod["avg_cost"] or prod["last_buy_price"] or 0)
+                    row["unit_cost"] = unit_cost
+                    row["total"] = row["qty"] * row["unit_price"]
+                    row["profit"] = (row["unit_price"] - unit_cost) * row["qty"]
+                    total += row["total"]
+                    total_cost += unit_cost * row["qty"]
+                    profit_total += row["profit"]
+                    self._x(
+                        "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, "
+                        "unit_cost, total, profit) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                        (int(invoice_id), row["product_id"], row["qty"], row["unit_price"],
+                         row["unit_cost"], row["total"], row["profit"]))
+                    self._x(
+                        "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                        "gdate, jdate, jyear, jmonth, invoice_id, note) "
+                        "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        (row["product_id"], -row["qty"], row["unit_price"], row["unit_cost"],
+                         gdate, jdate, jy, jm, int(invoice_id), party.strip()))
+                else:
+                    row["total"] = row["qty"] * row["unit_price"]
+                    total += row["total"]
+                    self._x(
+                        "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, "
+                        "unit_cost, total, profit) VALUES(?, ?, ?, ?, 0, ?, 0)",
+                        (int(invoice_id), row["product_id"], row["qty"], row["unit_price"],
+                         row["total"]))
+                    self._x(
+                        "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                        "gdate, jdate, jyear, jmonth, invoice_id, note) "
+                        "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                        (row["product_id"], row["qty"], row["unit_price"], gdate, jdate, jy, jm,
+                         int(invoice_id), party.strip()))
+                self._recalc_with(int(row["product_id"]))
+
+            number = (invoice_no or inv["invoice_no"] or "").strip()
+            if not number:
+                number = self._allocate_invoice_no(kind, jy)
+            self._x(
+                "UPDATE invoices SET gdate=?, jdate=?, jyear=?, jmonth=?, party=?, invoice_no=?, "
+                "note=?, total=?, total_cost=?, profit=? WHERE id=?",
+                (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total,
+                 total_cost, profit_total, int(invoice_id)))
+            self._invalidate()
+        return {"invoice_id": int(invoice_id), "invoice_no": number, "kind": kind,
+                "total": total, "profit": profit_total, "cost": total_cost,
+                "lines": len(prepared), "jdate": jdate, "new_products": new_products}
+
+    # -------------------------------------------------- اطلاعات قیمت خرید
+    def buy_price_info(self, product_id: int, limit: int = 4) -> Dict[str, Any]:
+        """قیمت خرید جدید/قدیم یک کالا — برای نمایش هنگام فروش.
+
+        اگر آخرین فاکتور خرید با قیمت جدیدتری ثبت شده باشد، این تابع تفاوت را
+        برمی‌گرداند تا فروشنده بداند قیمت خرید عوض شده است.
+        """
+        rows = self.db.query(
+            "SELECT unit_price, qty_delta, jdate FROM movements "
+            "WHERE product_id=? AND kind='buy' ORDER BY id DESC LIMIT ?",
+            (int(product_id), int(limit)))
+        latest_price = int(rows[0]["unit_price"]) if rows else 0
+        previous_price = int(rows[1]["unit_price"]) if len(rows) > 1 else 0
+        product = self.product(int(product_id)) or {}
+        avg = int(product.get("avg_cost") or 0)
+        return {
+            "latest_price": latest_price,
+            "latest_jdate": rows[0]["jdate"] if rows else "",
+            "latest_qty": int(rows[0]["qty_delta"]) if rows else 0,
+            "previous_price": previous_price,
+            "avg_cost": avg,
+            "history": [{"unit_price": int(r["unit_price"]), "jdate": r["jdate"],
+                         "qty": int(r["qty_delta"])} for r in rows],
+            "changed": bool(latest_price and previous_price
+                            and latest_price != previous_price),
+            "differs_from_avg": bool(latest_price and avg and latest_price != avg),
+        }
+
+    # -------------------------------------------------- حذف کالا
+    def product_history_count(self, product_id: int) -> int:
+        return int(self.db.value("SELECT COUNT(*) FROM movements WHERE product_id=?",
+                                 (int(product_id),), 0))
+
+    def delete_product(self, product_id: int) -> Dict[str, Any]:
+        """حذف کالا از انبار — فقط اگر هیچ سابقه‌ای (فاکتور/اصلاح) نداشته باشد."""
+        prod = self.product(int(product_id))
+        if not prod:
+            raise StoreError("کالا پیدا نشد.")
+        history = self.product_history_count(int(product_id))
+        if history:
+            raise StoreError(
+                f"کالای «{prod['name']}» در {history} گردش انبار (فاکتور خرید/فروش یا "
+                "اصلاح موجودی) استفاده شده است و حذفش سابقهٔ فروش و سود را خراب می‌کند.\n\n"
+                "• اگر اشتباهی ثبت شده، اول همان فاکتور را از «تاریخچهٔ فاکتورها» حذف "
+                "یا ویرایش کن.\n"
+                "• اگر دیگر این جنس را کار نمی‌کنی، دکمهٔ «آرشیو» را بزن؛ از فهرست کنار "
+                "می‌رود ولی سابقه‌اش محفوظ می‌ماند.")
+        with self._tx():
+            self._x("DELETE FROM adjust WHERE product_id=?", (int(product_id),))
+            self._x("DELETE FROM movements WHERE product_id=?", (int(product_id),))
+            self._x("DELETE FROM products WHERE id=?", (int(product_id),))
+            self._invalidate()
+        return {"id": int(product_id), "name": prod["name"],
+                "stock": int(prod["stock"])}
 
     # -------------------------------------------------- اصلاح موجودی
     def add_adjustment(self, product_id: int, new_qty: Optional[int] = None,
@@ -330,18 +637,20 @@ class Store:
             jy, jm, jd = jalali.today()
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
-        cur = self.db.execute(
-            "INSERT INTO adjust(product_id, qty_delta, unit_cost, gdate, jdate, jyear, jmonth, note) "
-            "VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
-            (int(product_id), delta, int(unit_cost or 0), gdate, jdate, jy, jm, note.strip()))
-        adjust_id = int(cur.lastrowid)
-        self.db.execute(
-            "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-            "gdate, jdate, jyear, jmonth, adjust_id, note) "
-            "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (int(product_id), delta, int(unit_cost or 0), int(unit_cost or 0),
-             gdate, jdate, jy, jm, adjust_id, note.strip()))
-        self.recalc_product(int(product_id))
+        with self._tx():
+            cur = self._x(
+                "INSERT INTO adjust(product_id, qty_delta, unit_cost, gdate, jdate, jyear, "
+                "jmonth, note) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), delta, int(unit_cost or 0), gdate, jdate, jy, jm,
+                 note.strip()))
+            adjust_id = int(cur.lastrowid)
+            self._x(
+                "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                "gdate, jdate, jyear, jmonth, adjust_id, note) "
+                "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), delta, int(unit_cost or 0), int(unit_cost or 0),
+                 gdate, jdate, jy, jm, adjust_id, note.strip()))
+            self._recalc_with(int(product_id))
         return {"changed": True, "product": prod["name"], "delta": delta,
                 "stock": self.product(int(product_id))["stock"]}
 
@@ -353,12 +662,16 @@ class Store:
         data = self._validate_cash(kind, title, amount)
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
-        cur = self.db.execute(
-            "INSERT INTO cash_entries(kind, title, category, amount, party, invoice_no, note, "
-            "gdate, jdate, jyear, jmonth) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (data["kind"], data["title"], category.strip(), data["amount"], party.strip(),
-             invoice_no.strip(), note.strip(), gdate, jdate, jy, jm))
-        return {"id": int(cur.lastrowid), "kind": data["kind"],
+        with self._tx():
+            number = (to_latin_digits(invoice_no.strip())
+                      or self._allocate_invoice_no(data["kind"], jy))
+            cur = self._x(
+                "INSERT INTO cash_entries(kind, title, category, amount, party, invoice_no, note, "
+                "gdate, jdate, jyear, jmonth) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (data["kind"], data["title"], category.strip(), data["amount"], party.strip(),
+                 number, note.strip(), gdate, jdate, jy, jm))
+            entry_id = int(cur.lastrowid)
+        return {"id": entry_id, "kind": data["kind"], "invoice_no": number,
                 "kind_label": CASH_KINDS[data["kind"]], "title": data["title"],
                 "amount": data["amount"], "jdate": jdate,
                 "month": self.month_totals(jy, jm)}
@@ -367,17 +680,22 @@ class Store:
                           jy: int, jm: int, jd: int, category: str = "", party: str = "",
                           invoice_no: str = "", note: str = "") -> Dict[str, Any]:
         """ویرایش یک ثبت خدمات/هزینه (تاریخ و ماه هم قابل تغییر است)."""
-        if not self.cash_entry(entry_id):
+        existing = self.cash_entry(entry_id)
+        if not existing:
             raise StoreError("ثبت مورد نظر پیدا نشد.")
         data = self._validate_cash(kind, title, amount)
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
+        # شمارهٔ سند خودکار است؛ اگر ثبت قبلی شماره داشته باشد همان می‌ماند
+        number = (invoice_no or existing["invoice_no"] or "").strip()
+        if not number:
+            number = self.peek_invoice_no(data["kind"], jy)
         self.db.execute(
             "UPDATE cash_entries SET kind=?, title=?, category=?, amount=?, party=?, "
             "invoice_no=?, note=?, gdate=?, jdate=?, jyear=?, jmonth=? WHERE id=?",
             (data["kind"], data["title"], category.strip(), data["amount"], party.strip(),
-             invoice_no.strip(), note.strip(), gdate, jdate, jy, jm, int(entry_id)))
-        return {"id": int(entry_id), "kind": data["kind"],
+             number, note.strip(), gdate, jdate, jy, jm, int(entry_id)))
+        return {"id": int(entry_id), "kind": data["kind"], "invoice_no": number,
                 "kind_label": CASH_KINDS[data["kind"]], "title": data["title"],
                 "amount": data["amount"], "jdate": jdate,
                 "month": self.month_totals(jy, jm)}
@@ -471,12 +789,18 @@ class Store:
 
     # -------------------------------------------------- بازخوانی/بازپخش
     def recalc_product(self, product_id: int) -> Dict[str, Any]:
-        rows = self.db.query(
-            "SELECT * FROM movements WHERE product_id=? ORDER BY id", (int(product_id),))
+        with self._tx():
+            result = self._recalc_with(int(product_id))
+        return result
+
+    def _recalc_with(self, pid: int) -> Dict[str, Any]:
+        """بازسازی موجودی/قیمت یک کالا با اتصال جاری (برای استفاده داخل تراکنش)."""
+        rows = self._x("SELECT * FROM movements WHERE product_id=? ORDER BY id",
+                       (int(pid),)).fetchall()
         stock, avg, last_buy, last_sale = self._replay(rows)
-        self.db.execute(
-            "UPDATE products SET stock=?, avg_cost=?, last_buy_price=?, last_sale_price=? WHERE id=?",
-            (stock, avg, last_buy, last_sale, int(product_id)))
+        self._x("UPDATE products SET stock=?, avg_cost=?, last_buy_price=?, "
+                "last_sale_price=? WHERE id=?",
+                (stock, avg, last_buy, last_sale, int(pid)))
         self._invalidate()
         return {"stock": stock, "avg_cost": avg, "last_buy_price": last_buy,
                 "last_sale_price": last_sale}
@@ -581,14 +905,17 @@ class Store:
         inv = self.invoice(invoice_id)
         if not inv:
             raise StoreError("فاکتور پیدا نشد.")
-        affected = [int(r["product_id"]) for r in self.db.query(
-            "SELECT DISTINCT product_id FROM movements WHERE invoice_id=?", (int(invoice_id),))]
-        self.db.execute("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
-        self.db.execute("DELETE FROM invoices WHERE id=?", (int(invoice_id),))
-        for pid in affected:
-            self.recalc_product(pid)
+        with self._tx():
+            affected = [int(r["product_id"]) for r in self._x(
+                "SELECT DISTINCT product_id FROM movements WHERE invoice_id=?",
+                (int(invoice_id),)).fetchall()]
+            self._x("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
+            self._x("DELETE FROM invoice_lines WHERE invoice_id=?", (int(invoice_id),))
+            self._x("DELETE FROM invoices WHERE id=?", (int(invoice_id),))
+            for pid in affected:
+                self._recalc_with(pid)
         return {"kind": inv["kind"], "jdate": inv["jdate"], "total": inv["total"],
-                "products": len(affected)}
+                "invoice_no": inv["invoice_no"], "products": len(affected)}
 
     # -------------------------------------------------- کاردکس کالا
     def product_history(self, product_id: int, limit: int = 500) -> List[Dict[str, Any]]:
@@ -823,8 +1150,8 @@ class Store:
     def export_sales_csv(self, path: str | Path, jy: Optional[int] = None,
                          jm: Optional[int] = None) -> Path:
         path = Path(path)
-        sql = ("SELECT i.jdate, i.party, i.id AS invoice_id, p.name, l.qty, l.unit_price,"
-               " l.unit_cost, l.total, l.profit FROM invoice_lines l"
+        sql = ("SELECT i.jdate, i.party, i.invoice_no, i.id AS invoice_id, p.name, l.qty,"
+               " l.unit_price, l.unit_cost, l.total, l.profit FROM invoice_lines l"
                " JOIN invoices i ON i.id=l.invoice_id JOIN products p ON p.id=l.product_id"
                " WHERE i.kind='sell'")
         params: List[Any] = []
@@ -841,8 +1168,9 @@ class Store:
             w.writerow(["تاریخ", "خریدار", "شماره فاکتور", "کالا", "تعداد",
                         "قیمت فروش", "قیمت خرید", "جمع فروش", "سود"])
             for r in rows:
-                w.writerow([r["jdate"], r["party"], r["invoice_id"], r["name"], r["qty"],
-                            r["unit_price"], r["unit_cost"], r["total"], r["profit"]])
+                w.writerow([r["jdate"], r["party"], r["invoice_no"] or r["invoice_id"],
+                            r["name"], r["qty"], r["unit_price"], r["unit_cost"],
+                            r["total"], r["profit"]])
         return path
 
     def backup_to(self, path: str | Path) -> Path:

@@ -118,7 +118,11 @@ def parse_int(text, default: Optional[int] = None) -> Optional[int]:
 
 
 def format_num(value, fa: bool = False) -> str:
-    """عدد با جداکنندهٔ هزارگان: 1,250,000 (یا ۱٬۲۵۰٬۰۰۰)"""
+    """عدد با جداکنندهٔ هزارگان: 1,250,000 (یا ۱٬۲۵۰٬۰۰۰)
+
+    وقتی فارسی فعال است، اعداد لاتین به فارسی تبدیل می‌شوند
+    و جداکننده هزارگان فارسی (‏٬) قرار می‌گیرد.
+    """
     if value is None:
         return "0"
     try:
@@ -129,6 +133,8 @@ def format_num(value, fa: bool = False) -> str:
     out = f"{abs(n):,}"
     if fa:
         out = fa_digits(out).replace(",", "٬")
+    #Adding extra spaces around Persian comma for better readability
+    out = out.replace("٬", " , ").strip().replace(" , ", "٬")
     return ("-" if negative else "") + out
 
 
