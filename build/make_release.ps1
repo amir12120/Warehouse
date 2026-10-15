@@ -1,0 +1,138 @@
+﻿# ساخت بستهٔ توزیع برنامهٔ حسابداری و انبارداری امیر
+# اجرا:  powershell -ExecutionPolicy Bypass -File build\make_release.ps1
+#
+# کارهایی که انجام می‌دهد:
+#   ۱) خواندن شمارهٔ نسخه از amirhesab\__init__.py (تنها جای تغییر نسخه)
+#   ۲) ساخت آیکون   ۳) تست‌های منطق   ۴) آزمون رابط کاربری از سورس
+#   ۵) ساخت exe با PyInstaller   ۶) آزمون exe ساخته‌شده
+#   ۷) چیدن پوشهٔ نصب (با نسخهٔ درست در نصب‌کننده)   ۸) فشرده‌سازی zip
+#
+# روی سرور ساخت بدون محیط گرافیکی: -SkipGuiSelftest را بدهید تا جای آزمون
+# رابط کاربری، آزمون منطق (--selftest-core) اجرا شود.
+#
+# برای انتشار نسخهٔ بعدی فقط VERSION را در amirhesab\__init__.py عوض کنید؛
+# بقیهٔ جاها خودکار به‌روز می‌شود. راهنمای کامل به‌روزرسانی: docs\UPDATE.md
+
+param(
+    # روی سرور ساخت (GitHub Actions) که پنجرهٔ گرافیکی وجود ندارد،
+    # آزمون‌های رابط کاربری با آزمون منطق (--selftest-core) جایگزین می‌شوند.
+    [switch]$SkipGuiSelftest
+)
+
+$ErrorActionPreference = 'Stop'
+try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
+$root = Split-Path -Parent $PSScriptRoot
+Set-Location $root
+
+# اگر محیط مجازی هست از آن استفاده کن، وگرنه پایتون نصب‌شده روی سیستم
+$python = Join-Path $root '.venv\Scripts\python.exe'
+if (-not (Test-Path $python)) {
+    $found = Get-Command python -ErrorAction SilentlyContinue
+    if (-not $found) {
+        Write-Host 'پایتون پیدا نشد. اول این را اجرا کنید:' -ForegroundColor Red
+        Write-Host '   python -m venv .venv' -ForegroundColor Yellow
+        Write-Host '   .venv\Scripts\python.exe -m pip install pyinstaller pillow' -ForegroundColor Yellow
+        exit 1
+    }
+    $python = $found.Source
+}
+Write-Host "   پایتون: $python" -ForegroundColor DarkGray
+
+function Copy-Utf8Bom($src, $dst) {
+    $text = Get-Content -Raw -Encoding UTF8 $src
+    [System.IO.File]::WriteAllText($dst, $text, (New-Object System.Text.UTF8Encoding($true)))
+}
+
+function Fail($message) {
+    Write-Host $message -ForegroundColor Red
+    exit 1
+}
+
+Write-Host '۱/۸ خواندن شمارهٔ نسخه...' -ForegroundColor Cyan
+$initText = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'amirhesab\__init__.py')
+if ($initText -notmatch 'VERSION\s*=\s*.([0-9]+\.[0-9]+\.[0-9]+).') {
+    Fail 'شمارهٔ نسخه در amirhesab\__init__.py پیدا نشد.'
+}
+$version = $Matches[1]
+Write-Host "   نسخهٔ این انتشار: $version" -ForegroundColor Green
+
+Write-Host '۲/۸ ساخت آیکون...' -ForegroundColor Cyan
+& $python tools\make_icon.py
+
+Write-Host '۳/۸ تست‌های منطق و مهاجرت...' -ForegroundColor Cyan
+& $python -m unittest discover -s tests
+if ($LASTEXITCODE -ne 0) { Fail 'تست‌ها رد شدند؛ ساخت متوقف شد.' }
+
+if ($SkipGuiSelftest) {
+    Write-Host '۴/۸ آزمون منطق از سورس (بدون رابط گرافیکی)...' -ForegroundColor Cyan
+    & $python main.py --selftest-core
+    if ($LASTEXITCODE -ne 0) { Fail 'آزمون منطق رد شد؛ ساخت متوقف شد.' }
+} else {
+    Write-Host '۴/۸ آزمون رابط کاربری از سورس...' -ForegroundColor Cyan
+    & $python main.py --selftest
+    if ($LASTEXITCODE -ne 0) { Fail 'آزمون رابط کاربری رد شد؛ ساخت متوقف شد.' }
+}
+
+Write-Host '۵/۸ ساخت فایل اجرایی (exe)...' -ForegroundColor Cyan
+& $python -m PyInstaller --noconfirm --clean --distpath dist --workpath build\work build\AmirHesab.spec
+if ($LASTEXITCODE -ne 0) { Fail 'ساخت exe ناموفق بود.' }
+
+$exe = Join-Path $root 'dist\AmirHesab\AmirHesab.exe'
+
+if ($SkipGuiSelftest) {
+    Write-Host '۶/۸ آزمون نسخهٔ ساخته‌شده (نسخه + بررسی منطق بدون رابط گرافیکی)...' `
+        -ForegroundColor Cyan
+    $selftestArg = '--selftest-core'
+} else {
+    Write-Host '۶/۸ آزمون نسخهٔ ساخته‌شده (نسخه + ۲۶ بررسی رابط کاربری)...' -ForegroundColor Cyan
+    $selftestArg = '--selftest'
+}
+$versionReport = Join-Path $root 'dist\exe-version.txt'
+$reportPath = Join-Path $root 'dist\selftest-report.txt'
+Remove-Item $versionReport, $reportPath -ErrorAction SilentlyContinue
+$env:AMIRHESAB_OUTPUT_FILE = $versionReport
+$versionProcess = Start-Process -FilePath $exe -ArgumentList '--version' -Wait -PassThru `
+    -WindowStyle Hidden
+if ($versionProcess.ExitCode -ne 0) { Fail 'اجرای exe برای خواندن نسخه ناموفق بود.' }
+if (-not (Select-String -Path $versionReport -SimpleMatch $version -Quiet)) {
+    Fail "نسخهٔ گزارش‌شده توسط exe با $version نمی‌خواند؛ فایل: dist\exe-version.txt"
+}
+$env:AMIRHESAB_SELFTEST_REPORT = $reportPath
+$process = Start-Process -FilePath $exe -ArgumentList $selftestArg -Wait -PassThru `
+    -WindowStyle Hidden
+if ($process.ExitCode -ne 0) {
+    Fail "آزمون خودکار نسخهٔ بسته‌بندی‌شده رد شد (کد $($process.ExitCode)). گزارش: $reportPath"
+}
+if (-not (Test-Path $reportPath)) { Fail "گزارش آزمون ساخته نشد: $reportPath" }
+$reportText = Get-Content -Raw -Encoding UTF8 $reportPath
+if ($reportText -match '\[FAIL\]') { Fail "در گزارش آزمون، بررسی ناموفق وجود دارد: $reportPath" }
+Write-Host '   آزمون نسخهٔ بسته‌بندی‌شده پاس شد.' -ForegroundColor Green
+
+Write-Host '۷/۸ چیدن پوشهٔ نصب...' -ForegroundColor Cyan
+$release = Join-Path $root "dist\AmirHesab-Setup-$version"
+if (Test-Path $release) { Remove-Item $release -Recurse -Force }
+New-Item -ItemType Directory -Path (Join-Path $release 'app') | Out-Null
+Copy-Item -Path (Join-Path $root 'dist\AmirHesab\*') -Destination (Join-Path $release 'app') -Recurse -Force
+Copy-Utf8Bom (Join-Path $root 'installer\uninstall.ps1') (Join-Path $release 'uninstall.ps1')
+Copy-Utf8Bom (Join-Path $root 'installer\README-نصب.txt') (Join-Path $release 'README-نصب.txt')
+Copy-Item (Join-Path $root 'installer\install.cmd') $release -Force
+Copy-Item (Join-Path $root 'installer\uninstall.cmd') $release -Force
+
+# نصب‌کننده با شمارهٔ نسخهٔ همین انتشار نوشته می‌شود تا در «برنامه‌ها و ویژگی‌ها»
+# و پیام‌های نصب/به‌روزرسانی، نسخهٔ درست نمایش داده شود.
+$installer = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'installer\install.ps1')
+$installer = [regex]::Replace($installer, "\`$Version = '[0-9]+\.[0-9]+\.[0-9]+'",
+                              "`$Version = '$version'")
+[System.IO.File]::WriteAllText((Join-Path $release 'install.ps1'), $installer,
+                               (New-Object System.Text.UTF8Encoding($true)))
+
+Write-Host '۸/۸ فشرده‌سازی بستهٔ نصب...' -ForegroundColor Cyan
+$zip = Join-Path $root "dist\AmirHesab-Setup-$version-win-x64.zip"
+if (Test-Path $zip) { Remove-Item $zip -Force }
+Compress-Archive -Path (Join-Path $release '*') -DestinationPath $zip -Force
+
+$size = [math]::Round((Get-Item $zip).Length / 1MB, 1)
+Write-Host ''
+Write-Host "✅ بستهٔ نصب نسخهٔ $version آماده شد: $zip ($size مگابایت)" -ForegroundColor Green
+Write-Host '   نصب اول: پوشهٔ فشرده را باز کنید و روی install.cmd دوبار کلیک کنید.' -ForegroundColor Green
+Write-Host '   به‌روزرسانی نسخهٔ قبلی: همان install.cmd را اجرا کنید؛ اطلاعات حفظ می‌شود.' -ForegroundColor Green

@@ -1,0 +1,772 @@
+"""ویجت‌های اختصاصی برنامه.
+
+مهم‌ترینشان «انتخابگر کالا» است: همان مکانیزمی که کاربر خواسته —
+با تایپ «کلگی» فهرست همهٔ کلگی‌ها و با تایپ «25 وات» همهٔ ۲۵ وات‌ها را نشان می‌دهد
+و اگر جنس نبود، اجازهٔ ساخت کالای جدید می‌دهد.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Any, Callable, Dict, List, Optional
+
+from ..core import jalali
+from ..core.ptext import format_num, parse_int
+from .theme import COLORS, fonts
+
+POPUP_MAX_ROWS = 10
+
+
+# ------------------------------------------------------------------ کارت‌ها
+
+class Card(ttk.Frame):
+    """قاب سفید با تیتر دلخواه."""
+
+    def __init__(self, parent, title: str = "", padding: int = 12, style: str = "Card.TFrame"):
+        super().__init__(parent, style=style, padding=padding)
+        self.style_name = style
+        self._title = ttk.Label(self, text=title, style="CardTitle.TLabel")
+        if title:
+            self._title.pack(anchor="e", pady=(0, 8))
+        self.body = ttk.Frame(self, style=style)
+        self.body.pack(fill="both", expand=True)
+
+    def set_title(self, text: str):
+        self._title.configure(text=text)
+        if text and not self._title.winfo_ismapped():
+            self._title.pack(anchor="e", pady=(0, 8), before=self.body)
+
+
+class StatCard(ttk.Frame):
+    """کارت آمار داشبورد."""
+
+    def __init__(self, parent, title: str):
+        super().__init__(parent, style="Card.TFrame", padding=12)
+        ttk.Label(self, text=title, style="StatTitle.TLabel").pack(anchor="e")
+        self.value = ttk.Label(self, text="—", style="Stat.TLabel")
+        self.value.pack(anchor="e", pady=(4, 0))
+        self.hint = ttk.Label(self, text="", style="CardMuted.TLabel")
+        self.hint.pack(anchor="e")
+
+    def set(self, value: str, hint: str = "", color: Optional[str] = None):
+        self.value.configure(text=value)
+        if color:
+            self.value.configure(foreground=color)
+        else:
+            self.value.configure(foreground=COLORS["text"])
+        self.hint.configure(text=hint)
+
+
+def make_scroll_tree(parent, columns: List[Dict[str, Any]], height: int = 12,
+                     selectmode: str = "browse"):
+    """Treeview با اسکرول‌بار (چیدمان ساده)."""
+    frame = ttk.Frame(parent, style="Card.TFrame")
+    keys = [c["key"] for c in columns]
+    tree = ttk.Treeview(frame, columns=keys, show="headings", height=height,
+                        selectmode=selectmode)
+    for col in columns:
+        tree.heading(col["key"], text=col["title"], anchor=col.get("anchor", "e"))
+        tree.column(col["key"], width=col.get("width", 110),
+                    anchor=col.get("anchor", "e"), stretch=col.get("stretch", False),
+                    minwidth=col.get("minwidth", 60))
+    vsb = ttk.Scrollbar(frame, orient="vertical", command=tree.yview)
+    hsb = ttk.Scrollbar(frame, orient="horizontal", command=tree.xview)
+    tree.configure(yscrollcommand=vsb.set, xscrollcommand=hsb.set)
+    tree.grid(row=0, column=0, sticky="nsew")
+    vsb.grid(row=0, column=1, sticky="ns")
+    hsb.grid(row=1, column=0, sticky="ew")
+    frame.rowconfigure(0, weight=1)
+    frame.columnconfigure(0, weight=1)
+    return frame, tree
+
+
+class SortableTree(ttk.Frame):
+    """جدول با هدرهای قابل کلیک برای مرتب‌سازی و نگه‌داشتن دادهٔ خام هر سطر."""
+
+    def __init__(self, parent, columns: List[Dict[str, Any]], height: int = 12,
+                 on_double: Optional[Callable[[Dict[str, Any]], None]] = None,
+                 on_select: Optional[Callable[[Dict[str, Any]], None]] = None,
+                 selectmode: str = "browse"):
+        super().__init__(parent, style="Card.TFrame")
+        self.columns = columns
+        self._raw: Dict[str, Dict[str, Any]] = {}
+        self._on_double = on_double
+        self._on_select = on_select
+        self._sort_key: Optional[str] = None
+        self._sort_desc = False
+        self._rows: List[Dict[str, Any]] = []
+
+        container, self.tree = make_scroll_tree(self, columns, height=height,
+                                                selectmode=selectmode)
+        container.pack(fill="both", expand=True)
+        self.container = container
+        for col in columns:
+            key = col["key"]
+            if col.get("sortable", True):
+                self.tree.heading(key, command=lambda k=key: self.sort_by(k))
+        self.tree.bind("<Double-1>", self._handle_double)
+        self.tree.bind("<<TreeviewSelect>>", self._handle_select)
+
+    # ---------------------------------------------------------- داده‌ها
+    def set_rows(self, rows: List[Dict[str, Any]]):
+        """rows: هر سطر یک دیکشنری با کلیدهای ستون‌ها + '__iid' و '__tags' اختیاری."""
+        self._rows = list(rows)
+        self._render()
+
+    def _render(self):
+        selected = self.selected()
+        selected_iid = selected.get("__iid") if selected else None
+        self.tree.delete(*self.tree.get_children())
+        self._raw = {}
+        for index, row in enumerate(self._rows):
+            iid = str(row.get("__iid", index))
+            values = [row.get(col["key"], "") for col in self.columns]
+            tags = tuple(row.get("__tags", ()))
+            self.tree.insert("", "end", iid=iid, values=values, tags=tags)
+            self._raw[iid] = row
+        self._apply_sort()
+        if selected_iid is not None and str(selected_iid) in self._raw:
+            self.tree.selection_set(str(selected_iid))
+
+    def sort_by(self, key: str, desc: Optional[bool] = None):
+        if desc is None:
+            if self._sort_key == key:
+                self._sort_desc = not self._sort_desc
+            else:
+                self._sort_desc = False
+        else:
+            self._sort_desc = desc
+        self._sort_key = key
+        self._apply_sort()
+
+    def _apply_sort(self):
+        key = self._sort_key
+        if not key:
+            return
+        col = next((c for c in self.columns if c["key"] == key), None)
+        if not col:
+            return
+        sort_field = col.get("sort", key)
+        numeric = col.get("numeric", False)
+
+        def sort_key(row: Dict[str, Any]):
+            value = row.get(sort_field if sort_field in row else key, "")
+            if numeric:
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    return float("-inf")
+            return str(value)
+
+        ordered = sorted(self._rows, key=sort_key, reverse=self._sort_desc)
+        self._rows = ordered
+        for index, row in enumerate(ordered):
+            iid = str(row.get("__iid", index))
+            self.tree.move(iid, "", index)
+        # نشانگر مرتب‌سازی روی هدر
+        for col_def in self.columns:
+            base = col_def["title"]
+            if col_def["key"] == key:
+                base = f"{base} {'▼' if self._sort_desc else '▲'}"
+            self.tree.heading(col_def["key"], text=base)
+
+    # ---------------------------------------------------------- رخدادها
+    def _handle_double(self, _event=None):
+        row = self.selected()
+        if row and self._on_double:
+            self._on_double(row)
+
+    def _handle_select(self, _event=None):
+        row = self.selected()
+        if row and self._on_select:
+            self._on_select(row)
+
+    def selected(self) -> Optional[Dict[str, Any]]:
+        sel = self.tree.selection()
+        if not sel:
+            return None
+        return self._raw.get(sel[0])
+
+    def select_first(self):
+        children = self.tree.get_children()
+        if children:
+            self.tree.selection_set(children[0])
+            self.tree.focus(children[0])
+
+    def row_count(self) -> int:
+        return len(self.tree.get_children())
+
+    def clear(self):
+        self._rows = []
+        self._render()
+
+
+# ------------------------------------------------------------------ تقویم
+
+class CalendarPopup(tk.Toplevel):
+    """تقویم کوچک شمسی برای انتخاب سریع تاریخ."""
+
+    def __init__(self, parent, on_pick, jy=None, jm=None):
+        super().__init__(parent)
+        self.on_pick = on_pick
+        self.overrideredirect(True)
+        self.configure(bg=COLORS["line"])
+        self.transient(parent.winfo_toplevel())
+        jy_today, jm_today, jd_today = jalali.today()
+        self.jy = jy or jy_today
+        self.jm = jm or jm_today
+        self.selected = (jy_today, jm_today, jd_today)
+
+        outer = tk.Frame(self, bg=COLORS["card"], bd=0)
+        outer.pack(fill="both", expand=True, padx=1, pady=1)
+
+        header = tk.Frame(outer, bg=COLORS["card"])
+        header.pack(fill="x", padx=6, pady=(6, 2))
+        self.next_btn = ttk.Button(header, text="›", width=3, command=lambda: self._shift(1))
+        self.next_btn.pack(side="right")
+        self.month_label = ttk.Label(header, text="", style="CardTitle.TLabel")
+        self.month_label.pack(side="right", expand=True, padx=8)
+        self.prev_btn = ttk.Button(header, text="‹", width=3, command=lambda: self._shift(-1))
+        self.prev_btn.pack(side="right")
+
+        self.grid_frame = tk.Frame(outer, bg=COLORS["card"])
+        self.grid_frame.pack(padx=6, pady=2)
+
+        footer = tk.Frame(outer, bg=COLORS["card"])
+        footer.pack(fill="x", padx=6, pady=(2, 6))
+        ttk.Button(footer, text="امروز", width=8,
+                   command=self._pick_today).pack(side="right")
+        ttk.Button(footer, text="بستن", width=6, command=self.destroy).pack(side="right", padx=4)
+
+        self._build()
+        self.bind("<Escape>", lambda e: self.destroy())
+
+    def _shift(self, delta: int):
+        self.jy, self.jm = jalali.add_months(self.jy, self.jm, delta)
+        self._build()
+
+    def _build(self):
+        for child in self.grid_frame.winfo_children():
+            child.destroy()
+        self.month_label.configure(text=f"{jalali.month_name(self.jm)} {self.jy}")
+        for col, name in enumerate(jalali.WEEKDAYS):
+            tk.Label(self.grid_frame, text=name[0], bg=COLORS["card"], width=4,
+                     fg=COLORS["muted"], font=fonts()["small"]).grid(row=0, column=col,
+                                                                     padx=1, pady=1)
+        length = jalali.month_length(self.jy, self.jm)
+        first_wd = jalali.weekday(self.jy, self.jm, 1)
+        today = jalali.today()
+        row = 1
+        col = first_wd
+        for day in range(1, length + 1):
+            is_today = (self.jy, self.jm, day) == today
+            bg = COLORS["primary_soft"] if is_today else COLORS["card"]
+            btn = tk.Button(self.grid_frame, text=str(day), width=3, bd=0,
+                            bg=bg, activebackground=COLORS["sel"], relief="flat",
+                            font=fonts()["small"],
+                            command=lambda d=day: self._pick(d))
+            btn.grid(row=row, column=col, padx=1, pady=1)
+            col += 1
+            if col > 6:
+                col = 0
+                row += 1
+
+    def _pick(self, day: int):
+        self.selected = (self.jy, self.jm, day)
+        self.on_pick(*self.selected)
+        self.destroy()
+
+    def _pick_today(self):
+        jy, jm, jd = jalali.today()
+        self.selected = (jy, jm, jd)
+        self.on_pick(jy, jm, jd)
+        self.destroy()
+
+
+class DateEntry(ttk.Frame):
+    """ورودی تاریخ شمسی با تقویم بازشو (ویندوز: تایپ 1405/07/22 هم قبول است)."""
+
+    def __init__(self, parent, allow_empty: bool = False, width: int = 12,
+                 on_change: Optional[Callable[[], None]] = None):
+        super().__init__(parent, style="Card.TFrame")
+        self.allow_empty = allow_empty
+        self.on_change = on_change
+        self.var = tk.StringVar()
+        self.entry = tk.Entry(self, textvariable=self.var, width=width, justify="center",
+                              font=fonts()["base"], bd=1, relief="solid",
+                              highlightthickness=1, highlightbackground=COLORS["line"],
+                              highlightcolor=COLORS["primary"], bg="white")
+        self.entry.pack(side="right", fill="x", expand=True)
+        self.btn = ttk.Button(self, text="📅", width=3, command=self.open_calendar)
+        self.btn.pack(side="right", padx=(4, 0))
+        self.var.trace_add("write", lambda *_: self._check())
+        self.set_today()
+
+    # ---------------------------------------------------------- API
+    def set_today(self):
+        jy, jm, jd = jalali.today()
+        self.set(jy, jm, jd)
+
+    def set(self, jy: int, jm: int, jd: int):
+        self.var.set(jalali.format_j(jy, jm, jd))
+
+    def clear(self):
+        self.var.set("")
+
+    def get(self) -> Optional[tuple]:
+        text = self.var.get().strip()
+        if not text:
+            return None
+        return jalali.parse_j(text)
+
+    def is_valid(self) -> bool:
+        if not self.var.get().strip():
+            return self.allow_empty
+        return self.get() is not None
+
+    def _check(self):
+        ok = self.is_valid()
+        self.entry.configure(highlightbackground=COLORS["line"] if ok else COLORS["bad"])
+        if self.on_change:
+            self.on_change()
+
+    def open_calendar(self):
+        current = self.get() or jalali.today()
+        popup = CalendarPopup(self, on_pick=self._picked, jy=current[0], jm=current[1])
+        popup.update_idletasks()
+        x = self.winfo_rootx() + max(self.winfo_width() - popup.winfo_width(), 0)
+        y = self.winfo_rooty() + self.winfo_height() + 2
+        popup.geometry(f"+{int(x)}+{int(y)}")
+        popup.focus_set()
+        self._popup = popup
+
+    def _picked(self, jy, jm, jd):
+        self.set(jy, jm, jd)
+        if self.on_change:
+            self.on_change()
+
+
+# ------------------------------------------------------------------ انتخاب کالا
+
+class ProductPicker(ttk.Frame):
+    """ورودی نام کالا با فهرست پیشنهاد زنده.
+
+    - تایپ «کلگی» → همهٔ کلگی‌ها
+    - تایپ «25 وات» → همهٔ ۲۵ وات‌ها (حتی اگر «25W» نوشته شده باشد)
+    - اگر کالای تازه‌ای باشد، گزینهٔ «ایجاد کالای جدید» نشان داده می‌شود
+    """
+
+    def __init__(self, parent, store, fmt, on_pick=None, on_new=None,
+                 allow_new: bool = False, width: int = 40, height: int = POPUP_MAX_ROWS,
+                 on_change=None, on_enter=None,
+                 extra_text: Optional[Callable[[Dict[str, Any]], str]] = None):
+        super().__init__(parent, style="Card.TFrame")
+        self.store = store
+        self.fmt = fmt
+        self.on_pick = on_pick
+        self.on_new = on_new
+        self.on_change = on_change
+        self.on_enter = on_enter
+        self.extra_text = extra_text
+        self.allow_new = allow_new
+        self.max_rows = height
+        self.selected: Optional[Dict[str, Any]] = None
+        self.matches: List[Dict[str, Any]] = []
+        self._popup = None
+        self._tree = None
+        self._timer = None
+        self._new_iid = "__new__"
+
+        self.entry = tk.Entry(self, width=width, justify="right", font=fonts()["base"],
+                              bd=1, relief="solid", highlightthickness=1,
+                              highlightbackground=COLORS["line"],
+                              highlightcolor=COLORS["primary"], bg="white")
+        self.entry.pack(fill="x", ipady=4)
+        self.entry.bind("<KeyRelease>", self._on_key_release)
+        self.entry.bind("<Down>", self._focus_popup)
+        self.entry.bind("<Return>", self._on_return)
+        self.entry.bind("<KP_Enter>", self._on_return)
+        self.entry.bind("<Escape>", lambda e: self._hide())
+        self.entry.bind("<FocusIn>", lambda e: self._schedule())
+        self.entry.bind("<FocusOut>", lambda e: self.after(150, self._hide_if_unfocused))
+        self.bind("<Destroy>", self._on_destroy)
+
+    # ---------------------------------------------------------- API عمومی
+    def text(self) -> str:
+        return self.entry.get().strip()
+
+    def set_product(self, product: Optional[Dict[str, Any]], notify: bool = True):
+        self._hide()
+        if not product:
+            self.selected = None
+            self.entry.delete(0, "end")
+            return
+        self.selected = product
+        self.entry.delete(0, "end")
+        self.entry.insert(0, product["name"])
+        self._mark_ok(True)
+        if notify and self.on_pick:
+            self.on_pick(product)
+
+    def clear(self, keep_focus: bool = True):
+        self._hide()
+        self.selected = None
+        self.entry.delete(0, "end")
+        self.matches = []
+        if keep_focus:
+            self.entry.focus_set()
+
+    def focus_input(self):
+        self.entry.focus_set()
+
+    def refresh_selection(self):
+        """بعد از تغییر موجودی/قیمت، اطلاعات کالای انتخاب‌شده را تازه کن."""
+        if self.selected:
+            fresh = self.store.product(int(self.selected["id"]))
+            if fresh:
+                self.selected = fresh
+
+    # ---------------------------------------------------------- جست‌وجو
+    def _on_key_release(self, event):
+        if event.keysym in ("Up", "Down", "Return", "KP_Enter", "Escape", "Tab",
+                            "ISO_Left_Tab", "Shift_L", "Shift_R", "Control_L",
+                            "Control_R", "Alt_L", "Alt_R"):
+            return
+        self._schedule()
+
+    def _schedule(self):
+        if self._timer:
+            try:
+                self.after_cancel(self._timer)
+            except Exception:
+                pass
+        self._timer = self.after(120, self._run_search)
+
+    def _run_search(self):
+        self._timer = None
+        text = self.text()
+        if not text:
+            self.selected = None
+            self._mark_ok(True)
+            self._hide()
+            if self.on_change:
+                self.on_change(None)
+            return
+        self.matches = self.store.search(text, limit=30)
+        exact = self.store.find_product(text)
+        self.selected = exact
+        self._mark_ok(True)
+        if self.on_change:
+            self.on_change(self.selected)
+        self._show_popup(text, exact)
+
+    # ---------------------------------------------------------- پنجرهٔ پیشنهاد
+    def _ensure_popup(self):
+        if self._popup and self._popup.winfo_exists():
+            return
+        self._popup = tk.Toplevel(self)
+        self._popup.overrideredirect(True)
+        self._popup.configure(bg=COLORS["primary"])
+        self._popup.transient(self.winfo_toplevel())
+        holder = tk.Frame(self._popup, bg=COLORS["card"])
+        holder.pack(fill="both", expand=True, padx=1, pady=1)
+        columns = ("name", "brand", "stock", "price")
+        self._tree = ttk.Treeview(holder, columns=columns, show="headings",
+                                  height=self.max_rows, selectmode="browse")
+        self._tree.heading("name", text="کالا", anchor="e")
+        self._tree.heading("brand", text="برند / دسته", anchor="e")
+        self._tree.heading("stock", text="موجودی", anchor="center")
+        self._tree.heading("price", text="آخرین خرید", anchor="e")
+        self._tree.column("name", width=250, anchor="e", stretch=False)
+        self._tree.column("brand", width=140, anchor="e", stretch=False)
+        self._tree.column("stock", width=70, anchor="center", stretch=False)
+        self._tree.column("price", width=110, anchor="e", stretch=False)
+        self._tree.tag_configure("new", background="#eafaf1", foreground=COLORS["ok"])
+        self._tree.tag_configure("exact", background=COLORS["primary_soft"])
+        self._tree.pack(fill="both", expand=True)
+        hint = tk.Label(holder, bg=COLORS["card"], fg=COLORS["muted"], anchor="e",
+                        font=fonts()["small"],
+                        text="Enter = انتخاب ٭ ↓ = رفتن به فهرست ٭ Esc = بستن")
+        hint.pack(fill="x", padx=6, pady=(0, 4))
+        self._tree.bind("<Return>", self._pick_current)
+        self._tree.bind("<KP_Enter>", self._pick_current)
+        self._tree.bind("<ButtonRelease-1>", self._pick_current)
+        self._tree.bind("<Double-1>", self._pick_current)
+        self._tree.bind("<Escape>", lambda e: self._hide())
+        self._tree.bind("<FocusOut>", lambda e: self.after(150, self._hide_if_unfocused))
+        self._tree.bind("<Up>", self._leave_popup)
+
+    def _show_popup(self, text: str, exact: Optional[Dict[str, Any]]):
+        matches = self.matches
+        show_new = self.allow_new and not exact
+        if not matches and not show_new:
+            self._hide()
+            return
+        self._ensure_popup()
+        tree = self._tree
+        tree.delete(*tree.get_children())
+        rows = matches[: self.max_rows]
+        for match in rows:
+            product = match["product"]
+            extra = ""
+            if self.extra_text:
+                try:
+                    extra = self.extra_text(product)
+                except Exception:
+                    extra = ""
+            brand = product["brand"] or product["category"] or extra or "—"
+            tags = ("exact",) if match["exact"] else ()
+            tree.insert("", "end", iid=str(product["id"]),
+                        values=(product["name"], brand,
+                                self.fmt.qty(product["stock"]),
+                                self.fmt.money(product["last_buy_price"])),
+                        tags=tags)
+        if show_new:
+            tree.insert("", "end", iid=self._new_iid,
+                        values=(f"➕ کالای جدید: {text}", "ثبت خودکار در انبار", "", ""),
+                        tags=("new",))
+        self._position()
+        self._popup.deiconify()
+        self._popup.lift()
+        if rows or show_new:
+            first = tree.get_children()[0]
+            tree.selection_set(first)
+            tree.focus(first)
+
+    def _position(self):
+        try:
+            width = max(self.entry.winfo_width(), 620)
+            x = self.entry.winfo_rootx() + self.entry.winfo_width() - width
+            y = self.entry.winfo_rooty() + self.entry.winfo_height() + 2
+            rows = min(max(len(self._tree.get_children()), 2), self.max_rows)
+            height = 34 + rows * 29
+            self._popup.geometry(f"{int(width)}x{int(height)}+{int(max(x, 0))}+{int(y)}")
+        except tk.TclError:
+            pass
+
+    def _hide(self):
+        if self._popup and self._popup.winfo_exists():
+            self._popup.withdraw()
+
+    def _hide_if_unfocused(self):
+        if not self._popup or not self._popup.winfo_exists() or not self.winfo_exists():
+            return
+        try:
+            focused = self.focus_get()
+        except (KeyError, tk.TclError):
+            focused = None
+        if focused is None:
+            self._hide()
+            return
+        path = str(focused)
+        if path.startswith(str(self._tree)) or path.startswith(str(self.entry)) or \
+                path.startswith(str(self._popup)):
+            return
+        self._hide()
+
+    def _focus_popup(self, _event=None):
+        if self._popup and self._popup.winfo_exists() and self._popup.winfo_viewable():
+            self._tree.focus_set()
+            if not self._tree.selection() and self._tree.get_children():
+                first = self._tree.get_children()[0]
+                self._tree.selection_set(first)
+            return "break"
+        self._run_search()
+        return None
+
+    def _leave_popup(self, _event=None):
+        self.entry.focus_set()
+        return "break"
+
+    def _pick_current(self, _event=None):
+        if not self._tree:
+            return
+        sel = self._tree.selection()
+        if not sel:
+            return
+        iid = sel[0]
+        self._accept(iid)
+
+    def _accept(self, iid: str):
+        if iid == self._new_iid:
+            text = self.text()
+            self._hide()
+            if self.on_new:
+                self.on_new(text)
+            return
+        product = self.store.product(int(iid))
+        if not product:
+            return
+        self.set_product(product)
+        self._hide()
+
+    # ---------------------------------------------------------- کلیدها
+    def _on_return(self, _event=None):
+        if self._popup and self._popup.winfo_exists() and self._popup.winfo_viewable():
+            sel = self._tree.selection()
+            if sel:
+                self._accept(sel[0])
+                if self.on_enter:
+                    self.on_enter()
+                return "break"
+        text = self.text()
+        if not text:
+            return "break"
+        if self.selected:
+            if self.on_pick:
+                self.on_pick(self.selected)
+        elif self.matches:
+            product = self.matches[0]["product"]
+            self.set_product(product)
+        elif self.allow_new and self.on_new:
+            self._hide()
+            self.on_new(text)
+        if self.on_enter:
+            self.on_enter()
+        return "break"
+
+    def _mark_ok(self, ok: bool):
+        self.entry.configure(highlightbackground=COLORS["line"] if ok else COLORS["bad"])
+
+    def _on_destroy(self, _event=None):
+        if self._popup and self._popup.winfo_exists():
+            try:
+                self._popup.destroy()
+            except tk.TclError:
+                pass
+
+
+# ------------------------------------------------------------------ ورودی‌ها
+
+class MoneyEntry(tk.Entry):
+    """ورودی مبلغ: ارقام فارسی/کاما را می‌فهمد و در خروج از فوکوس مرتب می‌کند."""
+
+    def __init__(self, parent, value: int = 0, width: int = 14, on_enter=None):
+        super().__init__(parent, width=width, justify="center", font=fonts()["base"],
+                         bd=1, relief="solid", highlightthickness=1,
+                         highlightbackground=COLORS["line"],
+                         highlightcolor=COLORS["primary"], bg="white")
+        self.on_enter = on_enter
+        self.bind("<FocusIn>", self._on_focus_in)
+        self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<Return>", self._on_enter_pressed)
+        self.bind("<KP_Enter>", self._on_enter_pressed)
+        self.set_value(value)
+
+    def _on_enter_pressed(self, _event=None):
+        self._on_focus_out()
+        if self.on_enter:
+            self.on_enter()
+        return "break"
+
+    def get_value(self, default: Optional[int] = None) -> Optional[int]:
+        return parse_int(self.get(), default)
+
+    def set_value(self, value: Optional[int]):
+        self.delete(0, "end")
+        if value is None:
+            return
+        self.insert(0, str(int(value)))
+
+    def _on_focus_in(self, _event=None):
+        text = self.get()
+        self.delete(0, "end")
+        self.insert(0, str(parse_int(text, 0)))
+
+    def _on_focus_out(self, _event=None):
+        value = self.get_value(0) or 0
+        self.delete(0, "end")
+        self.insert(0, str(value))
+
+
+class QtyEntry(MoneyEntry):
+    def __init__(self, parent, value: int = 1, width: int = 8, on_enter=None):
+        super().__init__(parent, value=value, width=width, on_enter=on_enter)
+
+
+# ------------------------------------------------------------------ دیالوگ‌ها
+
+class Dialog(tk.Toplevel):
+    """پایهٔ همهٔ پنجره‌های مودال برنامه (فارسی و راست‌چین)."""
+
+    def __init__(self, parent, title: str, width: Optional[int] = None, height: Optional[int] = None):
+        super().__init__(parent)
+        self.parent = parent
+        self.result = None
+        self.title(title)
+        self.configure(bg=COLORS["card"])
+        self.transient(parent.winfo_toplevel())
+        self.resizable(False, False)
+        self.body = tk.Frame(self, bg=COLORS["card"], padx=16, pady=14)
+        self.body.pack(fill="both", expand=True)
+        self.footer = tk.Frame(self, bg=COLORS["card"], padx=16, pady=10)
+        self.footer.pack(fill="x")
+        ttk.Label(self.body, text=title, style="CardTitle.TLabel").pack(anchor="e",
+                                                                       pady=(0, 10))
+        if width:
+            self.geometry(f"{width}x{height}" if height else f"{width}")
+        self.bind("<Escape>", lambda e: self.on_cancel())
+
+    def add_buttons(self, ok_text: str = "ثبت", cancel_text: Optional[str] = "انصراف",
+                    danger: bool = False, on_ok=None):
+        if cancel_text:
+            ttk.Button(self.footer, text=cancel_text,
+                       command=self.on_cancel).pack(side="right", padx=(6, 0))
+        if ok_text:
+            style = "Danger.TButton" if danger else "Primary.TButton"
+            ttk.Button(self.footer, text=ok_text, style=style,
+                       command=on_ok or self.on_ok).pack(side="right")
+        return self
+
+    def show(self, focus_widget=None) -> Any:
+        self.update_idletasks()
+        self._center()
+        self.deiconify()
+        self.grab_set()
+        if focus_widget is not None:
+            focus_widget.focus_set()
+        self.wait_window(self)
+        return self.result
+
+    def _center(self):
+        try:
+            parent = self.parent.winfo_toplevel()
+            x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_width()) // 2
+            y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_height()) // 3
+            self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+        except tk.TclError:
+            pass
+
+    def on_ok(self):
+        self.result = True
+        self.destroy()
+
+    def on_cancel(self):
+        self.result = None
+        self.destroy()
+
+
+def info(parent, title: str, message: str, ok_text: str = "باشه"):
+    dlg = Dialog(parent, title)
+    ttk.Label(dlg.body, text=message, style="Card.TLabel", justify="right",
+              wraplength=460).pack(anchor="e", fill="x")
+    dlg.add_buttons(ok_text=ok_text, cancel_text=None)
+    dlg.show()
+
+
+def error(parent, title: str, message: str):
+    info(parent, title, message, ok_text="متوجه شدم")
+
+
+def warn(parent, title: str, message: str):
+    info(parent, title, message, ok_text="باشه")
+
+
+def confirm(parent, title: str, message: str, ok_text: str = "بله، انجام بده",
+            danger: bool = False) -> bool:
+    dlg = Dialog(parent, title)
+    ttk.Label(dlg.body, text=message, style="Card.TLabel", justify="right",
+              wraplength=460).pack(anchor="e", fill="x")
+    dlg.add_buttons(ok_text=ok_text, danger=danger)
+    return bool(dlg.show())

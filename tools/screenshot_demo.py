@@ -1,0 +1,145 @@
+"""عکس‌برداری از صفحه‌های برنامه با دادهٔ نمونه (ابزار توسعه، داخل بستهٔ نهایی نمی‌رود).
+
+اجرا:  .venv\\Scripts\\python.exe tools\\screenshot_demo.py
+خروجی: docs/shot-*.png
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+# خروجی UTF-8 تا چاپ متن فارسی روی کنسول‌های غیرفارسی خطا ندهد
+try:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    sys.stderr.reconfigure(encoding="utf-8", errors="replace")
+except Exception:
+    pass
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+os.environ["AMIRHESAB_DATA_DIR"] = str(Path(tempfile.mkdtemp(prefix="amirhesab-shot-")))
+
+from PIL import ImageGrab  # noqa: E402
+
+from amirhesab.core import jalali  # noqa: E402
+from amirhesab.ui.app import AmirApp  # noqa: E402
+
+OUT = ROOT / "docs"
+OUT.mkdir(exist_ok=True)
+
+
+def seed(store):
+    jy, jm, jd = jalali.today()
+    prev_y, prev_m = jalali.add_months(jy, jm, -1)
+    products = [
+        ("کلگی 25 وات شرکت اکس", "شرکت اکس", "کلگی", 12, 45000),
+        ("کلگی 25 وات شرکت وای", "شرکت وای", "کلگی", 6, 52000),
+        ("کلگی 45 وات شرکت اکس", "شرکت اکس", "کلگی", 3, 61000),
+        ("باتری آیفون 11 اورجینال", "اپل", "باتری", 8, 320000),
+        ("باتری آیفون 12", "اپل", "باتری", 5, 410000),
+        ("شارژر 20 وات تایپ سی", "انکر", "شارژر", 15, 180000),
+        ("هندزفری بلوتوث ایرباد", "سامسونگ", "هندزفری", 4, 950000),
+        ("گلس محافظ صفحه", "متفرقه", "گلس", 40, 25000),
+    ]
+    store.add_purchase([{"name": name, "brand": brand, "category": cat, "qty": qty,
+                         "unit_price": price}
+                        for name, brand, cat, qty, price in products],
+                       prev_y, prev_m, 12, party="پخش موبایل تهران")
+    # فروش‌های ماه گذشته
+    for name, qty, price in [("کلگی 25 وات شرکت اکس", 6, 62000),
+                             ("گلس محافظ صفحه", 18, 45000),
+                             ("باتری آیفون 11 اورجینال", 3, 420000)]:
+        pid = int(store.find_product(name)["id"])
+        store.add_sale([{"product_id": pid, "qty": qty, "unit_price": price}],
+                       prev_y, prev_m, 20, party="آقای رضایی")
+    # خرید و فروش ماه جاری
+    store.add_purchase([{"name": "کلگی 25 وات شرکت ماکان", "brand": "شرکت ماکان",
+                         "category": "کلگی", "qty": 10, "unit_price": 47000},
+                        {"name": "شارژر 20 وات تایپ سی", "brand": "انکر",
+                         "category": "شارژر", "qty": 10, "unit_price": 175000}],
+                       jy, jm, max(jd - 1, 1), party="پخش البرز")
+    for name, qty, price in [("کلگی 25 وات شرکت ماکان", 4, 65000),
+                             ("شارژر 20 وات تایپ سی", 5, 240000),
+                             ("باتری آیفون 12", 1, 520000)]:
+        pid = int(store.find_product(name)["id"])
+        store.add_sale([{"product_id": pid, "qty": qty, "unit_price": price}],
+                       jy, jm, jd, party="مشتری حضوری")
+    # هزینه‌ها و خدمات ماه جاری (برای صفحهٔ «خدمات و هزینه‌ها»)
+    store.add_cash_entry("expense", "اجاره مغازه (ماه جاری)", 4500000, jy, jm, 1,
+                         category="اجاره", party="مالک ساختمان")
+    store.add_cash_entry("expense", "قبض برق و آب", 380000, jy, jm, 5,
+                         category="آب و برق و گاز")
+    store.add_cash_entry("service", "تعمیر نمایشگر آیفون 12", 650000, jy, jm, max(jd - 2, 1),
+                         category="تعمیرات و تعویض قطعه", party="آقای کریمی")
+    store.add_cash_entry("service", "فلش و نصب نرم‌افزار", 250000, jy, jm, max(jd - 3, 1),
+                         category="فلش و نرم‌افزار", party="مشتری حضوری")
+    store.add_cash_entry("service", "تعویض گلس", 300000, jy, jm, max(jd - 4, 1),
+                         category="تعمیرات و تعویض قطعه", party="خانم موسوی")
+    store.add_cash_entry("expense", "اینترنت و تلفن مغازه", 220000, prev_y, prev_m, 10,
+                         category="تلفن و اینترنت")
+
+
+def main() -> int:
+    app = AmirApp(start_hidden=False)
+    seed(app.store)
+    app.refresh_all()
+    app.root.geometry("1340x830+40+20")
+    app.root.update()
+    time.sleep(1.0)
+
+    shots = [("dashboard", "shot-1-dashboard.png"),
+             ("purchase", "shot-2-purchase.png"),
+             ("sale", "shot-3-sale.png"),
+             ("cash", "shot-6-cash.png"),
+             ("inventory", "shot-4-inventory.png"),
+             ("reports", "shot-5-reports.png")]
+
+    # پیش‌پُر کردن صفحهٔ خرید برای عکس جذاب‌تر
+    purchase = app.tabs["purchase"]
+    picker = purchase.picker
+    picker.entry.insert(0, "کلگی 25 وات شرکت وای")
+    picker._run_search()
+    purchase.qty.set_value(5)
+    purchase.add_line()
+    purchase.picker.entry.insert(0, "هندزفری")
+    purchase.picker._run_search()
+
+    results = []
+    for key, filename in shots:
+        app.select_tab(key)
+        app.root.update()
+        time.sleep(0.5)
+        if key != "purchase":
+            tab = app.tabs[key]
+            picker_popup = getattr(tab, "picker", None)
+            if picker_popup:
+                picker_popup._hide()
+        app.root.lift()
+        app.root.attributes("-topmost", True)
+        app.root.update()
+        time.sleep(0.35)
+        x = app.root.winfo_rootx()
+        y = app.root.winfo_rooty()
+        w = app.root.winfo_width()
+        h = app.root.winfo_height()
+        image = ImageGrab.grab(bbox=(x, y, x + w, y + h))
+        path = OUT / filename
+        image.save(path)
+        app.root.attributes("-topmost", False)
+        results.append((filename, image.size, len(set(image.convert("RGB").getdata()))))
+
+    print("عکس‌ها ذخیره شد:")
+    for filename, size, colors in results:
+        print(f"  {filename}: {size[0]}x{size[1]} — {colors} رنگ یکتا")
+
+    app.on_close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

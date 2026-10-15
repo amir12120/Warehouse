@@ -1,0 +1,537 @@
+"""برنامه حسابداری و انبارداری امیر — نقطهٔ ورود.
+
+اجرا:
+    python main.py                    اجرای معمولی
+    python main.py --selftest         آزمون خودکار همهٔ صفحه‌ها (نیاز به محیط گرافیکی)
+    python main.py --selftest-core    آزمون منطق برنامه بدون رابط گرافیکی
+    python main.py --data-dir PATH    ذخیرهٔ اطلاعات در مسیر دلخواه
+    python main.py --data-info        گزارش وضعیت فایل اطلاعات (بدون تغییر)
+    python main.py --upgrade-data     به‌روزرسانی ساختار اطلاعات + پشتیبان خودکار
+    python main.py --version          نمایش نسخهٔ برنامه و نسخهٔ ساختار اطلاعات
+
+نکته: در نسخهٔ بسته‌بندی‌شده (exe) پنجرهٔ کنسول وجود ندارد؛ پس گزارش آزمون
+خودکار در فایل مقصد متغیر محیطی AMIRHESAB_SELFTEST_REPORT نوشته می‌شود.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import traceback
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+
+def _dpi_aware():
+    """وضوح متن روی نمایشگرهای با مقیاس بالاتر از ۱۰۰٪ در ویندوز."""
+    if sys.platform.startswith("win"):
+        try:
+            import ctypes
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)   # type: ignore[attr-defined]
+        except Exception:
+            try:
+                ctypes.windll.user32.SetProcessDPIAware()    # type: ignore[attr-defined]
+            except Exception:
+                pass
+
+
+def _emit(text: str):
+    """چاپ در کنسول (اگر باشد) — در حالت پنجره‌ای stdout وجود ندارد.
+
+    اگر متغیر محیطی AMIRHESAB_OUTPUT_FILE تنظیم شده باشد، متن داخل آن فایل هم
+    نوشته می‌شود (برای نصب‌کننده/اسکریپت انتشار و پشتیبانی در نسخهٔ پنجره‌ای).
+    """
+    try:
+        if sys.stdout is not None:
+            sys.stdout.write(text + "\n")
+            sys.stdout.flush()
+    except Exception:
+        pass
+    target = os.environ.get("AMIRHESAB_OUTPUT_FILE")
+    if target:
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "a", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        except OSError:
+            pass
+
+
+def _parse_args(argv):
+    """پارامترهای خط فرمان: --data-dir، --selftest، --data-info، --version"""
+    options = {"data_dir": None, "selftest": False, "selftest_core": False,
+               "data_info": False, "upgrade_data": False, "version": False}
+    for index, arg in enumerate(argv):
+        if arg == "--selftest-core":
+            options["selftest_core"] = True
+        elif arg == "--selftest":
+            options["selftest"] = True
+        elif arg == "--data-info":
+            options["data_info"] = True
+        elif arg == "--upgrade-data":
+            options["upgrade_data"] = True
+        elif arg in ("--version", "-v"):
+            options["version"] = True
+        elif arg == "--data-dir" and index + 1 < len(argv):
+            options["data_dir"] = argv[index + 1]
+        elif arg.startswith("--data-dir="):
+            options["data_dir"] = arg.split("=", 1)[1]
+    return options
+
+
+def _data_problem_message(exc) -> tuple[str, str]:
+    """(تیتر، متن) پیام فارسی برای خطاهای فایل اطلاعات."""
+    from amirhesab.core.db import DataTooNewError, MigrationError, backups_dir
+
+    if isinstance(exc, DataTooNewError):
+        return ("فایل اطلاعات جدیدتر است",
+                "اطلاعات فروشگاه تو با نسخهٔ جدیدتری از برنامه ذخیره شده است.\n\n"
+                f"ساختار فایل: نسخهٔ {exc.db_version}\n"
+                f"این برنامه: تا نسخهٔ {exc.app_version}\n\n"
+                "برای اینکه اطلاعات خراب نشود برنامه باز نمی‌شود. لطفاً آخرین نسخهٔ "
+                "برنامه را نصب کن. (نسخهٔ فعلی فایل حفظ می‌شود.)")
+    if isinstance(exc, MigrationError):
+        parts = ["به‌روزرسانی ساختار اطلاعات انجام نشد و هیچ تغییری روی اطلاعات ثبت نشد.\n",
+                 str(exc)]
+        if exc.backup:
+            parts.append("\nپشتیبان گرفته‌شده:\n" + str(exc.backup))
+        parts.append("\nپوشهٔ پشتیبان‌ها: " + str(backups_dir()))
+        return ("به‌روزرسانی اطلاعات ناتمام ماند", "\n".join(parts))
+    return ("خطای برنامه", str(exc))
+
+
+def _report_problem(exc) -> None:
+    title, message = _data_problem_message(exc)
+    try:
+        log_dir = os.path.join(os.environ.get("LOCALAPPDATA", "."), "AmirHesab")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "error.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"[{title}]\n{message}\n{traceback.format_exc()}\n")
+    except Exception:
+        pass
+    try:
+        import tkinter.messagebox as mb
+        mb.showerror(title, message)
+    except Exception:
+        _emit(f"{title}\n{message}")
+
+
+def run_app(data_dir: str | None = None) -> int:
+    from amirhesab.core.db import DataTooNewError, MigrationError
+    from amirhesab.ui.app import AmirApp
+
+    try:
+        app = AmirApp(db_path=Path(data_dir) / "amirhesab.db" if data_dir else None)
+    except (MigrationError, DataTooNewError) as exc:
+        _report_problem(exc)
+        return 2
+    app.run()
+    return 0
+
+
+def run_selftest() -> int:
+    """همهٔ صفحه‌ها را می‌سازد، دادهٔ نمونه می‌ریزد و مسیرهای اصلی را می‌آزماید."""
+    import tempfile
+
+    from amirhesab.core import jalali
+    from amirhesab.core.services import Store
+    from amirhesab.core import db as db_module
+    from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_purchase,
+                              tab_reports, tab_sale, tab_settings)
+    from amirhesab.ui.app import AmirApp
+
+    tmp = Path(tempfile.mkdtemp(prefix="amirhesab-selftest-"))
+    checks = []
+    crashed = ""
+    app = None
+
+    try:
+        # در آزمون خودکار، پنجره‌های پیام نباید منتظر کاربر بمانند
+        def _noop(*_args, **_kwargs):
+            return True
+
+        for module in (tab_purchase, tab_sale, tab_cash, tab_inventory, tab_reports,
+                       tab_history, tab_settings):
+            for name in ("info", "warn", "error"):
+                setattr(module, name, _noop)
+            setattr(module, "confirm", _noop)
+
+        app = AmirApp(db_path=tmp / "selftest.db", start_hidden=True)
+        store: Store = app.store
+
+        jy, jm, jd = jalali.today()
+        store.add_purchase([
+            {"name": "کلگی 25 وات شرکت اکس", "brand": "شرکت اکس", "category": "کلگی",
+             "qty": 10, "unit_price": 45000},
+            {"name": "کلگی 25 وات شرکت وای", "brand": "شرکت وای", "category": "کلگی",
+             "qty": 4, "unit_price": 52000},
+            {"name": "باتری آیفون 11", "brand": "اپل", "category": "باتری",
+             "qty": 3, "unit_price": 320000},
+        ], jy, jm, jd, party="پخش تست")
+        checks.append(("ثبت فاکتور خرید", len(store.products()) == 3))
+
+        for key in app.tabs:
+            app.select_tab(key)
+            app.root.update()
+        checks.append(("ساخت و بروزرسانی همهٔ صفحه‌ها", True))
+
+        # --- انتخابگر کالا: همان رفتاری که کاربر خواسته
+        purchase = app.tabs["purchase"]
+        picker = purchase.picker
+        picker.entry.delete(0, "end")
+        picker.entry.insert(0, "کلگی")
+        picker._run_search()
+        names = [m["product"]["name"] for m in picker.matches]
+        picker._hide()
+        checks.append(("تایپ «کلگی» فهرست کلگی‌ها را می‌آورد",
+                       len(names) == 2 and all("کلگی" in n for n in names)))
+
+        picker.entry.delete(0, "end")
+        picker.entry.insert(0, "25 وات")
+        picker._run_search()
+        names = [m["product"]["name"] for m in picker.matches]
+        picker._hide()
+        checks.append(("تایپ «25 وات» همهٔ ۲۵ وات‌ها را می‌آورد", len(names) == 2))
+
+        picker.entry.delete(0, "end")
+        picker.entry.insert(0, "کلگی 25 وات شرکت اکس")
+        picker._run_search()
+        picked = picker.selected
+        picker._hide()
+        checks.append(("نام کامل، کالای موجود را انتخاب می‌کند",
+                       picked is not None and picked["name"] == "کلگی 25 وات شرکت اکس"))
+
+        # --- کالای جدید از راه صفحهٔ خرید ساخته شود
+        picker.entry.delete(0, "end")
+        picker.entry.insert(0, "کلگی 25 وات شرکت ماکان")
+        picker._run_search()
+        picker._hide()
+        purchase.qty.set_value(3)
+        purchase.price.set_value(48000)
+        purchase.add_line()
+        purchase.save()
+        app.root.update()
+        new_product = store.find_product("کلگی 25 وات شرکت ماکان")
+        checks.append(("کالای تازه خودکار در انبار ساخته شد", new_product is not None))
+        checks.append(("موجودی کالای جدید درست ثبت شد",
+                       new_product is not None and
+                       int(store.product(int(new_product["id"]))["stock"]) == 3))
+
+        # --- فروش از راه صفحهٔ فروش
+        sale = app.tabs["sale"]
+        klg = store.find_product("کلگی 25 وات شرکت اکس")
+        sale.preset_product(klg)
+        sale.qty.set_value(2)
+        sale.price.set_value(60000)
+        sale.add_line()
+        sale.save()
+        app.root.update()
+        after_stock = int(store.product(int(klg["id"]))["stock"])
+        month = store.month_totals(jy, jm)
+        checks.append(("فروش، موجودی انبار را کم کرد", after_stock == 8))
+        checks.append(("سود به سود همین ماه اضافه شد",
+                       int(month["profit"]) == (60000 - 45000) * 2))
+
+        # --- داشبورد و گزارش‌ها با داده‌های واقعی بالا بیایند
+        app.select_tab("dashboard")
+        app.tabs["dashboard"].refresh()
+        checks.append(("داشبورد بدون خطا بروزرسانی شد", True))
+        app.select_tab("reports")
+        reports = app.tabs["reports"]
+        reports.refresh()
+        reports.months_tree.select_first()
+        app.root.update()
+        checks.append(("گزارش سود ماهانه ساخته شد", True))
+
+        # --- حذف فاکتور از راه تاریخچه
+        app.tabs["history"].refresh()
+        invoices = store.list_invoices(kind="sell")
+        if invoices:
+            store.delete_invoice(int(invoices[0]["id"]))
+            app.refresh_all()
+            app.root.update()
+        checks.append(("حذف فاکتور، موجودی را برگرداند",
+                       int(store.product(int(klg["id"]))["stock"]) == 10))
+        checks.append(("محاسبات انبار سالم است", store.consistency_check() == []))
+
+        # --- انبار: فیلتر و مرتب‌سازی
+        inventory = app.tabs["inventory"]
+        inventory.search_entry.delete(0, "end")
+        inventory.search_entry.insert(0, "25 وات")
+        inventory.refresh()
+        filtered = inventory.tree.row_count()
+        inventory.search_entry.delete(0, "end")
+        inventory.refresh()
+        checks.append(("فیلتر انبار بر اساس «25 وات»", filtered == 3))
+
+        # --- خدمات و هزینه‌ها: ثبت هزینه و خدمت از رابط کاربری
+        cash = app.tabs["cash"]
+        app.select_tab("cash")
+        profit_before = int(store.month_totals(jy, jm)["profit"])
+        cash.kind_combo.current(0)          # هزینه
+        cash._kind_changed()
+        cash.date.set(jy, jm, jd)
+        cash.title_entry.insert(0, "اجاره مغازه")
+        cash.category.set("اجاره")
+        cash.amount.set_value(5000000)
+        cash.save()
+        app.root.update()
+        month = store.month_totals(jy, jm)
+        checks.append(("ثبت هزینه از تب خدمات و هزینه‌ها",
+                       int(month["expense_total"]) == 5000000))
+        checks.append(("هزینه از سود همان ماه کم شد",
+                       int(month["net_profit"]) == profit_before - 5000000))
+
+        cash.kind_combo.current(1)          # خدمت
+        cash._kind_changed()
+        cash.title_entry.insert(0, "تعمیر نمایشگر")
+        cash.category.set("تعمیرات و تعویض قطعه")
+        cash.amount.set_value(350000)
+        cash.save()
+        app.root.update()
+        month = store.month_totals(jy, jm)
+        checks.append(("ثبت خدمت و اضافه شدن به درآمد همان ماه",
+                       int(month["service_total"]) == 350000))
+        checks.append(("سود خالص ماه = کالا + خدمات − هزینه",
+                       int(month["net_profit"]) == profit_before + 350000 - 5000000))
+
+        cash.refresh()
+        checks.append(("فهرست خدمات و هزینه‌ها پر شد", cash.tree.row_count() == 2))
+        cash.tree.select_first()
+        first = cash.tree.selected()
+        cash._load_entry(first)
+        cash.amount.set_value(400000)
+        cash.save()
+        app.root.update()
+        edited = store.cash_entry(int(first["__entry_id"]))
+        checks.append(("ویرایش ثبت خدمات/هزینه",
+                       edited is not None and int(edited["amount"]) == 400000))
+
+        cash.refresh()
+        cash.tree.select_first()
+        row = cash.tree.selected()
+        entry_id = int(row["__entry_id"])
+        cash.delete_selected()
+        app.root.update()
+        checks.append(("حذف ثبت خدمات/هزینه", store.cash_entry(entry_id) is None))
+
+        # --- گزارش ماهانه باید خدمات و هزینه ماه را نشان بدهد
+        app.select_tab("reports")
+        reports = app.tabs["reports"]
+        reports.refresh()
+        reports.months_tree.select_first()
+        app.root.update()
+        selected = reports.months_tree.selected() or {}
+        month_row = store.month_totals(*selected.get("__ym", (jy, jm)))
+        checks.append(("ستون خدمات و هزینه در گزارش ماهانه هست",
+                       "service" in selected and "expense" in selected and "net" in selected))
+        checks.append(("ریز خدمات/هزینه‌های ماه در گزارش دیده می‌شود",
+                       reports.cash_tree.row_count() ==
+                       len(store.month_cash_entries(*selected.get("__ym", (jy, jm))))))
+        checks.append(("سود خالص گزارش با فرمول کالا+خدمات−هزینه می‌خواند",
+                       int(month_row["net_profit"]) == int(month_row["profit"])
+                       + int(month_row["service_total"]) - int(month_row["expense_total"])))
+        checks.append(("ساختار اطلاعات با نسخهٔ برنامه هماهنگ است",
+                       store.db.schema_version == db_module.SCHEMA_VERSION))
+        checks.append(("فایل اطلاعات سالم و بدون اختلاف است",
+                       store.consistency_check() == []))
+    except Exception:
+        crashed = traceback.format_exc()
+        checks.append(("اجرای بدون خطا", False))
+    finally:
+        if app is not None:
+            try:
+                app.on_close()
+            except Exception:
+                pass
+
+    ok = all(bool(passed) for _name, passed in checks) and not crashed
+    report = ["=== آزمون خودکار رابط کاربری ==="]
+    report += [("[OK]   " if passed else "[FAIL] ") + name for name, passed in checks]
+    if crashed:
+        report += ["", "--- متن خطا ---", crashed]
+    report += [f"محل دادهٔ آزمون: {tmp}",
+               "نتیجه: " + ("همه‌چیز درست است." if ok else "ایراد پیدا شد!")]
+    text = "\n".join(report)
+    _emit(text)
+    target = os.environ.get("AMIRHESAB_SELFTEST_REPORT")
+    if target:
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        except OSError:
+            pass
+    return 0 if ok else 1
+
+
+def _emit_report(title: str, checks, crashed: str = "") -> int:
+    """نوشتن گزارش یک آزمون خودکار و برگرداندن کد خروج."""
+    ok = all(bool(passed) for _name, passed in checks) and not crashed
+    report = [f"=== {title} ==="]
+    report += [("[OK]   " if passed else "[FAIL] ") + name for name, passed in checks]
+    if crashed:
+        report += ["", "--- متن خطا ---", crashed]
+    report += ["نتیجه: " + ("همه‌چیز درست است." if ok else "ایراد پیدا شد!")]
+    text = "\n".join(report)
+    _emit(text)
+    target = os.environ.get("AMIRHESAB_SELFTEST_REPORT")
+    if target:
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(text + "\n")
+        except OSError:
+            pass
+    return 0 if ok else 1
+
+
+def run_core_selftest() -> int:
+    """آزمون بدون رابط گرافیکی: منطق انبار، سود، خدمات/هزینه‌ها و فایل اطلاعات.
+
+    روی سرورهای ساخت (CI) که پنجرهٔ گرافیکی ندارند و برای بررسی سریع نسخهٔ
+    نصب‌شده مناسب است (به Tkinter نیازی ندارد).
+    """
+    import tempfile
+
+    from amirhesab.core import db as db_module
+    from amirhesab.core import jalali
+    from amirhesab.core.services import Store, StoreError
+
+    tmp = Path(tempfile.mkdtemp(prefix="amirhesab-core-selftest-"))
+    previous = os.environ.get("AMIRHESAB_DATA_DIR")
+    os.environ["AMIRHESAB_DATA_DIR"] = str(tmp)
+    checks = []
+    crashed = ""
+    store = None
+    try:
+        store = Store(tmp / "amirhesab.db", auto_backup=False)
+        checks.append(("نسخهٔ ساختار اطلاعات با نسخهٔ برنامه هماهنگ است",
+                       store.db.schema_version == db_module.SCHEMA_VERSION))
+        checks.append(("جدول خدمات و هزینه‌ها ساخته شده است",
+                       "cash_entries" in store.db._table_names()))
+
+        jy, jm, jd = jalali.today()
+        store.add_purchase([
+            {"name": "کلگی 25 وات شرکت تست", "qty": 10, "unit_price": 45000},
+            {"name": "باتری آیفون 11 تست", "qty": 5, "unit_price": 320000},
+        ], jy, jm, jd, party="تأمین‌کنندهٔ آزمون")
+        checks.append(("کالاها با میانگین قیمت خرید ثبت شدند",
+                       len(store.products()) == 2 and
+                       int(store.find_product("کلگی 25 وات شرکت تست")["avg_cost"]) == 45000))
+
+        pid = int(store.find_product("کلگی 25 وات شرکت تست")["id"])
+        sale = store.add_sale([{"product_id": pid, "qty": 2, "unit_price": 60000}],
+                              jy, jm, jd, party="مشتری آزمون")
+        checks.append(("فروش، سود و موجودی را درست حساب کرد",
+                       int(sale["profit"]) == 30000 and
+                       int(store.product(pid)["stock"]) == 8))
+
+        store.add_cash_entry("expense", "اجاره مغازه (آزمون)", 5000000, jy, jm, 1)
+        store.add_cash_entry("service", "تعمیر نمایشگر (آزمون)", 350000, jy, jm, 2)
+        month = store.month_totals(jy, jm)
+        checks.append(("سود خالص ماه = کالا + خدمات − هزینه",
+                       int(month["net_profit"]) == int(month["profit"])
+                       + int(month["service_total"]) - int(month["expense_total"])))
+        checks.append(("خدمات و هزینه‌ها روی انبار اثر ندارند",
+                       int(store.product(pid)["stock"]) == 8))
+
+        invoice = store.list_invoices(kind="sell")[0]
+        store.delete_invoice(int(invoice["id"]))
+        checks.append(("حذف فاکتور، موجودی و سود را برگرداند",
+                       int(store.product(pid)["stock"]) == 10 and
+                       int(store.month_totals(jy, jm)["profit"]) == 0))
+        checks.append(("محاسبات انبار سالم است", store.consistency_check() == []))
+
+        try:
+            store.add_cash_entry("expense", "", 0, jy, jm, 1)
+            checks.append(("جلوی ثبت نادرست خدمات/هزینه گرفته می‌شود", False))
+        except StoreError:
+            checks.append(("جلوی ثبت نادرست خدمات/هزینه گرفته می‌شود", True))
+
+        backup = store.backup_to(tmp / "backup-test.db")
+        info = db_module.inspect_db(backup)
+        checks.append(("پشتیبان‌گیری و خواندن فایل اطلاعات درست کار می‌کند",
+                       info["readable"] and info["integrity"] == "ok" and
+                       info["counts"].get("cash_entries") == 2))
+        checks.append(("گزارش ماهانه خدمات و هزینه‌ها را نشان می‌دهد",
+                       any(int(m["service_total"]) or int(m["expense_total"])
+                           for m in store.months_summary())))
+    except Exception:
+        crashed = traceback.format_exc()
+        checks.append(("اجرای بدون خطا", False))
+    finally:
+        if store is not None:
+            try:
+                store.close()
+            except Exception:
+                pass
+        if previous is None:
+            os.environ.pop("AMIRHESAB_DATA_DIR", None)
+        else:
+            os.environ["AMIRHESAB_DATA_DIR"] = previous
+    return _emit_report("آزمون خودکار منطق برنامه (بدون رابط گرافیکی)", checks, crashed)
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    options = _parse_args(argv)
+    data_dir = options["data_dir"]
+    if data_dir:
+        os.environ["AMIRHESAB_DATA_DIR"] = data_dir
+
+    if options["version"]:
+        from amirhesab import VERSION
+        from amirhesab.core.db import SCHEMA_VERSION
+        _emit(f"AmirHesab {VERSION} — نسخهٔ ساختار اطلاعات: {SCHEMA_VERSION}")
+        return 0
+    if options["data_info"]:
+        from amirhesab.core.db import data_info_text
+        _emit(data_info_text())
+        return 0
+    if options["upgrade_data"]:
+        # به‌روزرسانی ساختار اطلاعات بدون باز کردن پنجرهٔ برنامه (برای نصب‌کننده و پشتیبانی)
+        from amirhesab.core.db import Database, data_info_text
+        try:
+            database = Database()
+        except Exception as exc:
+            title, message = _data_problem_message(exc)
+            _emit(f"{title}\n{message}")
+            return 2
+        _emit(database.migration_summary())
+        if database.migration_backup:
+            _emit("پشتیبان قبل از به‌روزرسانی: " + str(database.migration_backup))
+        database.close()
+        _emit(data_info_text())
+        return 0
+
+    if options["selftest_core"]:
+        return run_core_selftest()
+
+    _dpi_aware()
+    if options["selftest"]:
+        return run_selftest()
+    try:
+        return run_app(data_dir)
+    except Exception:
+        details = traceback.format_exc()
+        try:
+            log_dir = os.path.join(os.environ.get("LOCALAPPDATA", "."), "AmirHesab")
+            os.makedirs(log_dir, exist_ok=True)
+            with open(os.path.join(log_dir, "error.log"), "a", encoding="utf-8") as fh:
+                fh.write(details + "\n")
+        except Exception:
+            pass
+        try:
+            import tkinter.messagebox as mb
+            mb.showerror("خطای برنامه",
+                         "برنامه با خطا بسته شد. متن خطا در فایل error.log ذخیره شد.\n\n"
+                         + details[-1500:])
+        except Exception:
+            _emit(details)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

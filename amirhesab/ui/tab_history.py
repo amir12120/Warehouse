@@ -1,0 +1,178 @@
+"""تاریخچهٔ فاکتورها: جست‌وجو، مشاهدهٔ جزئیات و حذف فاکتور (با برگشت انبار)."""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Any, Dict, Optional
+
+from ..core.services import StoreError
+from .theme import COLORS, fonts
+from .widgets import Card, DateEntry, SortableTree, confirm, error, info, warn
+
+KINDS = [("همه", ""), ("فروش", "sell"), ("خرید", "buy")]
+
+
+class HistoryTab(ttk.Frame):
+    def __init__(self, parent, app):
+        super().__init__(parent, style="TFrame", padding=12)
+        self.app = app
+        self.store = app.store
+        self.fmt = app.fmt
+
+        toolbar = Card(self, "جست‌وجو در فاکتورها")
+        toolbar.pack(fill="x")
+        row = toolbar.body
+
+        ttk.Label(row, text="نوع:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.kind_var = tk.StringVar(value="همه")
+        combo = ttk.Combobox(row, values=[name for name, _ in KINDS],
+                             textvariable=self.kind_var, state="readonly", width=8,
+                             justify="right")
+        combo.pack(side="right", padx=(0, 14))
+
+        ttk.Label(row, text="از تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.from_date = DateEntry(row, allow_empty=True, width=12)
+        self.from_date.clear()
+        self.from_date.pack(side="right", padx=(0, 14))
+
+        ttk.Label(row, text="تا تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.to_date = DateEntry(row, allow_empty=True, width=12)
+        self.to_date.clear()
+        self.to_date.pack(side="right", padx=(0, 14))
+
+        ttk.Label(row, text="جست‌وجو:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.text_entry = tk.Entry(row, width=22, justify="right", font=fonts()["base"],
+                                   bd=1, relief="solid", highlightthickness=0, bg="white")
+        self.text_entry.pack(side="right", padx=(0, 14), ipady=3)
+        self.text_entry.bind("<Return>", lambda e: self.refresh())
+
+        ttk.Button(row, text="🔍 جست‌وجو", style="Primary.TButton",
+                   command=self.refresh).pack(side="right", padx=(0, 6))
+        ttk.Button(row, text="پاک کردن فیلترها", command=self.clear_filters).pack(side="right")
+
+        card = Card(self, "فاکتورها")
+        card.pack(fill="both", expand=True, pady=(10, 0))
+        columns = [
+            {"key": "date", "title": "تاریخ", "width": 110, "anchor": "e"},
+            {"key": "kind", "title": "نوع", "width": 70, "anchor": "center"},
+            {"key": "party", "title": "طرف حساب", "width": 200, "anchor": "e"},
+            {"key": "no", "title": "شماره", "width": 90, "anchor": "center"},
+            {"key": "lines", "title": "اقلام", "width": 80, "anchor": "center",
+             "sort": "lines_raw", "numeric": True},
+            {"key": "total", "title": "جمع", "width": 140, "anchor": "center",
+             "sort": "total_raw", "numeric": True},
+            {"key": "profit", "title": "سود", "width": 130, "anchor": "center",
+             "sort": "profit_raw", "numeric": True},
+            {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
+        ]
+        self.tree = SortableTree(card.body, columns, height=16, on_double=self._open)
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tree.tag_configure("sell", foreground=COLORS["ok"])
+        self.tree.tree.tag_configure("buy", foreground=COLORS["text"])
+
+        footer = ttk.Frame(self, style="TFrame")
+        footer.pack(fill="x", pady=(8, 0))
+        ttk.Button(footer, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
+                   ).pack(side="right")
+        ttk.Button(footer, text="🗑 حذف فاکتور", style="Danger.TButton",
+                   command=self.delete_invoice).pack(side="right", padx=6)
+        self.summary = ttk.Label(footer, text="", style="Muted.TLabel")
+        self.summary.pack(side="left")
+
+        self.refresh()
+
+    # ------------------------------------------------------------------ کمکی
+    def _open(self, row):
+        invoice_id = row.get("__invoice_id")
+        if invoice_id:
+            self.app.show_invoice(int(invoice_id))
+
+    def _open_selected(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "فاکتور انتخاب نشده", "اول یک فاکتور را از فهرست انتخاب کنید.")
+            return
+        self._open(row)
+
+    def clear_filters(self):
+        self.kind_var.set("همه")
+        self.from_date.clear()
+        self.to_date.clear()
+        self.text_entry.delete(0, "end")
+        self.refresh()
+
+    def delete_invoice(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "فاکتور انتخاب نشده", "اول یک فاکتور را از فهرست انتخاب کنید.")
+            return
+        invoice_id = int(row["__invoice_id"])
+        invoice = self.store.invoice(invoice_id)
+        if not invoice:
+            return
+        kind = "فروش" if invoice["kind"] == "sell" else "خرید"
+        message = (f"فاکتور {kind} به تاریخ {self.fmt.date(invoice['jdate'])} "
+                   f"با جمع {self.fmt.money_t(invoice['total'])} حذف شود؟\n\n"
+                   "موجودی انبار و سود ماه هم اصلاح می‌شود و این کار برگشت‌پذیر نیست.")
+        if not confirm(self, "حذف فاکتور", message, ok_text="بله، حذف کن", danger=True):
+            return
+        try:
+            result = self.store.delete_invoice(invoice_id)
+        except StoreError as exc:
+            error(self, "حذف نشد", str(exc))
+            return
+        self.app.refresh_all()
+        info(self, "حذف شد",
+             f"فاکتور {kind} حذف شد و موجودی {self.fmt.qty(result['products'])} کالا "
+             "دوباره محاسبه شد.")
+
+    # ------------------------------------------------------------------ بروزرسانی
+    def refresh(self):
+        self.store.products(refresh=True)
+        kind = dict(KINDS).get(self.kind_var.get(), "")
+        from_date = self.from_date.get()
+        to_date = self.to_date.get()
+        from_iso = None
+        to_iso = None
+        if from_date:
+            from_iso = _iso(from_date)
+        if to_date:
+            to_iso = _iso(to_date)
+        invoices = self.store.list_invoices(
+            kind=kind or None, from_iso=from_iso, to_iso=to_iso,
+            text=self.text_entry.get().strip())
+
+        rows = []
+        total_sell = 0
+        total_profit = 0
+        for inv in invoices:
+            is_sell = inv["kind"] == "sell"
+            if is_sell:
+                total_sell += int(inv["total"])
+                total_profit += int(inv["profit"])
+            rows.append({
+                "__iid": str(inv["id"]),
+                "__invoice_id": inv["id"],
+                "date": self.fmt.date(inv["jdate"]),
+                "kind": "فروش" if is_sell else "خرید",
+                "party": inv["party"] or "—",
+                "no": inv["invoice_no"] or "—",
+                "lines": self.fmt.qty(inv["lines"]),
+                "total": self.fmt.money(inv["total"]),
+                "profit": self.fmt.money(inv["profit"]) if is_sell else "—",
+                "note": inv["note"] or "",
+                "lines_raw": inv["lines"], "total_raw": inv["total"],
+                "profit_raw": inv["profit"],
+                "__tags": ("sell",) if is_sell else ("buy",),
+            })
+        self.tree.set_rows(rows)
+        self.summary.configure(
+            text=(f"{self.fmt.qty(len(rows))} فاکتور   •   جمع فروش: "
+                  f"{self.fmt.money_t(total_sell)}   •   جمع سود: "
+                  f"{self.fmt.money_t(total_profit)}"))
+
+
+def _iso(date_tuple) -> str:
+    from ..core import jalali
+    return jalali.gregorian_str_of(date_tuple[0], date_tuple[1], date_tuple[2])

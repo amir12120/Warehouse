@@ -1,0 +1,16 @@
+# محیط توسعه
+.venv/
+__pycache__/
+*.pyc
+*.pyo
+
+# خروجی ساخت (exe، بستهٔ نصب، گزارش آزمون)
+build/work/
+dist/
+build/release-log.txt
+
+# اطلاعات برنامه و پشتیبان‌ها (هرگز نباید در گیت‌هاب برود)
+*.db
+*.db-wal
+*.db-shm
+testdata/
