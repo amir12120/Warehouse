@@ -6,7 +6,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $AppName = 'برنامه حسابداری و انبارداری امیر'
 $Slug = 'AmirHesab'
-$Version = '1.1.0'
+$Version = '1.2.0'
 $Source = Join-Path $PSScriptRoot 'app'
 $Target = Join-Path $env:LOCALAPPDATA "Programs\$Slug"
 $DataDir = Join-Path $env:LOCALAPPDATA $Slug
@@ -99,6 +99,11 @@ Write-Step "کپی فایل‌های برنامه در: $Target"
 if (-not (Test-Path $Target)) { New-Item -ItemType Directory -Path $Target | Out-Null }
 Copy-Item -Path (Join-Path $Source '*') -Destination $Target -Recurse -Force
 Copy-Item -Path (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $Target -Force
+# ابزار بازنشانی رمز هم کنار برنامه نصب می‌شود تا هر وقت لازم شد در دسترس باشد
+foreach ($extra in @('reset_pin.ps1', 'بازنشانی-رمز.cmd')) {
+    $source = Join-Path $PSScriptRoot $extra
+    if (Test-Path $source) { Copy-Item $source $Target -Force }
+}
 
 $exePath = Join-Path $Target 'AmirHesab.exe'
 

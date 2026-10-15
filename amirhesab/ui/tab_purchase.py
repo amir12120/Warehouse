@@ -1,10 +1,13 @@
-"""ثبت فاکتور خرید.
+"""ثبت و ویرایش فاکتور خرید.
 
 جریان کار دقیقاً همان چیزی است که کاربر خواسته:
 ۱) نام جنس را می‌نویسد («کلگی» یا «25 وات» یا «کلگی 25 وات شرکت ایکس»)
 ۲) فهرست کالاهای مشابه همان لحظه باز می‌شود تا یکی را انتخاب کند
 ۳) اگر جنس تازه باشد، به‌صورت خودکار در انبار تعریف می‌شود
-۴) با ثبت فاکتور، تعداد و قیمت به موجودی انبار اضافه می‌شود
+۴) موجودی فعلی و موجودی پس از ثبتِ فاکتور، همان‌جا دیده می‌شود
+۵) هر سطر را می‌توان پیش از ثبت ویرایش یا حذف کرد (اشتباه وارد کردن اشکالی ندارد)
+۶) با «✅ ثبت فاکتور خرید»، تعداد و قیمت به موجودی انبار اضافه می‌شود
+۷) فاکتور ثبت‌شده هم از همین صفحه یا از «تاریخچهٔ فاکتورها» قابل ویرایش و حذف است
 """
 
 from __future__ import annotations
@@ -13,9 +16,10 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Any, Dict, List, Optional
 
+from ..core import jalali
 from ..core.services import StoreError
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, MoneyEntry, ProductPicker, QtyEntry,
+from .widgets import (Card, DateEntry, LineEditDialog, MoneyEntry, ProductPicker, QtyEntry,
                       SortableTree, confirm, error, info, warn)
 
 
@@ -26,6 +30,7 @@ class PurchaseTab(ttk.Frame):
         self.store = app.store
         self.fmt = app.fmt
         self.lines: List[Dict[str, Any]] = []
+        self.editing_id: Optional[int] = None
 
         self._build_header()
         self._build_editor()
@@ -42,8 +47,7 @@ class PurchaseTab(ttk.Frame):
         self.date = DateEntry(row, width=13)
         self.date.pack(side="right", padx=(0, 14))
 
-        specs = [("تأمین‌کننده (فروشنده):", "party_entry", 20),
-                 ("شماره فاکتور:", "no_entry", 12),
+        specs = [("تأمین‌کننده (فروشنده):", "party_entry", 18),
                  ("توضیح:", "note_entry", 22)]
         for label, attr, width in specs:
             ttk.Label(row, text=label, style="Field.TLabel").pack(side="right", padx=(0, 4))
@@ -51,6 +55,15 @@ class PurchaseTab(ttk.Frame):
                              bd=1, relief="solid", highlightthickness=0, bg="white")
             entry.pack(side="right", padx=(0, 14), ipady=3)
             setattr(self, attr, entry)
+
+        number_row = ttk.Frame(card.body, style="Card.TFrame")
+        number_row.pack(fill="x", pady=(10, 0))
+        self.number_label = ttk.Label(number_row, text="", style="Money.TLabel")
+        self.number_label.pack(side="right")
+        ttk.Label(number_row, text="شمارهٔ فاکتور (خودکار و یکتا):",
+                  style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.mode_label = ttk.Label(number_row, text="", style="Warn.TLabel")
+        self.mode_label.pack(side="left")
 
     def _build_editor(self):
         card = Card(self, "افزودن کالا به فاکتور")
@@ -62,7 +75,7 @@ class PurchaseTab(ttk.Frame):
 
         ttk.Label(top, text="کالا:", style="Field.TLabel").pack(side="right", padx=(0, 6))
         self.picker = ProductPicker(
-            top, self.store, self.fmt, allow_new=True, width=46,
+            top, self.store, self.fmt, allow_new=True, width=40,
             on_pick=self._picked, on_new=self._typed_new, on_change=self._changed,
             on_enter=lambda: self.qty.focus_set())
         self.picker.pack(side="right", fill="x", expand=True, padx=(0, 12))
@@ -79,6 +92,8 @@ class PurchaseTab(ttk.Frame):
         self.add_button = ttk.Button(top, text="افزودن به فاکتور  (Enter)",
                                      style="Primary.TButton", command=self.add_line)
         self.add_button.pack(side="right")
+        ttk.Label(top, text="(ویرایش هر سطر: روی آن دوبار کلیک کن)",
+                  style="CardMuted.TLabel").pack(side="left", padx=(8, 0))
 
         details = ttk.Frame(body, style="Card.TFrame")
         details.pack(fill="x", pady=(10, 0))
@@ -99,43 +114,58 @@ class PurchaseTab(ttk.Frame):
         self.category_entry.pack(side="right", padx=(0, 14), ipady=3)
 
     def _build_lines(self):
-        card = Card(self, "سطرهای فاکتور")
+        card = Card(self, "سطرهای فاکتور خرید")
         card.pack(fill="both", expand=True, pady=(10, 0))
-        columns = [
-            {"key": "row", "title": "#", "width": 40, "anchor": "center", "numeric": True},
-            {"key": "name", "title": "کالا", "width": 280, "anchor": "e"},
-            {"key": "brand", "title": "برند / دسته", "width": 150, "anchor": "e"},
-            {"key": "qty", "title": "تعداد", "width": 70, "anchor": "center",
-             "sort": "qty_raw", "numeric": True},
-            {"key": "price", "title": "قیمت خرید واحد", "width": 130, "anchor": "center",
-             "sort": "price_raw", "numeric": True},
-            {"key": "total", "title": "جمع", "width": 140, "anchor": "center",
-             "sort": "total_raw", "numeric": True},
-            {"key": "state", "title": "وضعیت", "width": 90, "anchor": "center"},
-        ]
-        self.tree = SortableTree(card.body, columns, height=9)
-        self.tree.pack(fill="both", expand=True)
-        self.tree.tree.tag_configure("new", foreground=COLORS["ok"])
 
+        # دکمه‌های ثبت اول چیده می‌شوند و به پایین می‌چسبند تا در پنجره‌های کوچک هم
+        # همیشه دیده شوند (قبلاً زیر جدول می‌افتادند و گم می‌شدند).
         footer = ttk.Frame(card.body, style="Card.TFrame")
-        footer.pack(fill="x", pady=(8, 0))
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
         self.total_label = ttk.Label(footer, text="جمع فاکتور: 0", style="Money.TLabel")
         self.total_label.pack(side="right", padx=(0, 12))
         ttk.Button(footer, text="🗑 حذف سطر انتخاب‌شده",
                    command=self.remove_line).pack(side="left")
+        ttk.Button(footer, text="✏️ ویرایش سطر انتخاب‌شده",
+                   command=self.edit_line).pack(side="left", padx=6)
         ttk.Button(footer, text="پاک کردن همه سطرها",
                    command=self.clear_lines).pack(side="left", padx=6)
-        ttk.Button(footer, text="✅ ثبت فاکتور خرید", style="Primary.TButton",
-                   command=self.save).pack(side="left", padx=6)
+        self.save_button = ttk.Button(footer, text="✅ ثبت فاکتور خرید",
+                                      style="Primary.TButton", command=self.save)
+        self.save_button.pack(side="left", padx=6)
+
+        columns = [
+            {"key": "row", "title": "#", "width": 38, "anchor": "center", "numeric": True},
+            {"key": "name", "title": "کالا", "width": 250, "anchor": "e"},
+            {"key": "brand", "title": "برند / دسته", "width": 130, "anchor": "e"},
+            {"key": "qty", "title": "تعداد", "width": 65, "anchor": "center",
+             "sort": "qty_raw", "numeric": True},
+            {"key": "price", "title": "قیمت خرید واحد", "width": 120, "anchor": "center",
+             "sort": "price_raw", "numeric": True},
+            {"key": "total", "title": "جمع", "width": 125, "anchor": "center",
+             "sort": "total_raw", "numeric": True},
+            {"key": "stock", "title": "موجودی انبار", "width": 95, "anchor": "center",
+             "sort": "stock_raw", "numeric": True},
+            {"key": "after", "title": "موجودی پس از ثبت", "width": 115, "anchor": "center",
+             "sort": "after_raw", "numeric": True},
+            {"key": "state", "title": "وضعیت", "width": 85, "anchor": "center"},
+        ]
+        self.tree = SortableTree(card.body, columns, height=7, on_double=self._double_line)
+        self.tree.pack(fill="both", expand=True, pady=(0, 6))
+        self.tree.tree.tag_configure("new", foreground=COLORS["ok"])
+        self.tree.tree.tag_configure("editing", background=COLORS["warn_soft"])
 
     # ------------------------------------------------------------------ رخدادها
     def _changed(self, product: Optional[Dict[str, Any]]):
         """هنگام تایپ: نمایش وضعیت کالا (موجود یا جدید)."""
         if product:
+            stock = int(product["stock"])
+            added = self._pending_qty(int(product["id"]))
             self.info_label.configure(
-                text=(f"این کالا در انبار هست ← موجودی: {self.fmt.qty(product['stock'])} • "
-                      f"میانگین قیمت خرید: {self.fmt.money(product['avg_cost'])} • "
-                      f"آخرین خرید: {self.fmt.money(product['last_buy_price'])}"),
+                text=(f"این کالا در انبار هست ← موجودی: {self.fmt.qty(stock)} "
+                      f"{product['unit']} • میانگین قیمت خرید: {self.fmt.money(product['avg_cost'])} • "
+                      f"آخرین خرید: {self.fmt.money(product['last_buy_price'])}"
+                      + (f" • با این فاکتور می‌شود: {self.fmt.qty(stock + added)}"
+                         if added else "")),
                 foreground=COLORS["text"])
         elif self.picker.text():
             self.info_label.configure(
@@ -146,6 +176,16 @@ class PurchaseTab(ttk.Frame):
                 text="نام کالا را بنویسید؛ فهرست کالاهای مشابه خودکار باز می‌شود.",
                 foreground=COLORS["muted"])
 
+    def _pending_qty(self, product_id: int, skip_index: Optional[int] = None) -> int:
+        """چند عدد از این کالا در سطرهای همین فاکتور (در حال ورود) هست."""
+        total = 0
+        for index, line in enumerate(self.lines):
+            if skip_index is not None and index == skip_index:
+                continue
+            if line.get("product_id") == product_id:
+                total += int(line["qty"])
+        return total
+
     def _picked(self, product: Dict[str, Any]):
         self._changed(product)
         price = int(product["last_buy_price"] or product["avg_cost"] or 0)
@@ -155,6 +195,9 @@ class PurchaseTab(ttk.Frame):
     def _typed_new(self, text: str):
         self._changed(None)
         self.qty.focus_set()
+
+    def _double_line(self, row):
+        self._edit_index(int(row["__iid"]))
 
     # ------------------------------------------------------------------ سطرها
     def add_line(self):
@@ -200,6 +243,28 @@ class PurchaseTab(ttk.Frame):
         self._render_lines()
         self.picker.focus_input()
 
+    def edit_line(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "سطر انتخاب نشده", "اول یک سطر از فهرست را انتخاب کنید.")
+            return
+        self._edit_index(int(row["__iid"]))
+
+    def _edit_index(self, index: int):
+        if not (0 <= index < len(self.lines)):
+            return
+        line = self.lines[index]
+        product = self.store.product(int(line["product_id"])) if line.get("product_id") else None
+        dialog = LineEditDialog(self, self.store, self.fmt, line, allow_new=True,
+                                price_label="قیمت خرید واحد",
+                                title=f"ویرایش سطر {index + 1}: {line['name']}")
+        result = dialog.show()
+        if not result:
+            return
+        self.lines[index] = result
+        self._render_lines()
+        self.app.set_status("سطر فاکتور اصلاح شد؛ با «✅ ثبت فاکتور خرید» نهایی می‌شود.")
+
     def clear_editor(self):
         self.picker.clear(keep_focus=False)
         self.qty.set_value(1)
@@ -234,6 +299,19 @@ class PurchaseTab(ttk.Frame):
             brand = line["brand"] or line["category"] or "—"
             if line["is_new"] and line["category"]:
                 brand = f"{line['brand']} / {line['category']}".strip(" /")
+            product = self.store.product(int(line["product_id"])) if line.get("product_id") else None
+            if product:
+                stock = int(product["stock"])
+                after = stock + self._pending_qty(int(line["product_id"]))
+                stock_text = self.fmt.qty(stock)
+                after_text = self.fmt.qty(after)
+            else:
+                stock, after = 0, int(line["qty"])
+                stock_text = "کالای جدید"
+                after_text = self.fmt.qty(after)
+            tags = []
+            if line["is_new"]:
+                tags.append("new")
             rows.append({
                 "__iid": str(index),
                 "row": self.fmt.qty(index + 1),
@@ -242,10 +320,12 @@ class PurchaseTab(ttk.Frame):
                 "qty": self.fmt.qty(line["qty"]),
                 "price": self.fmt.money(line["unit_price"]),
                 "total": self.fmt.money(line_total),
+                "stock": stock_text,
+                "after": after_text,
                 "state": "کالای جدید" if line["is_new"] else "موجود",
                 "qty_raw": line["qty"], "price_raw": line["unit_price"],
-                "total_raw": line_total,
-                "__tags": ("new",) if line["is_new"] else (),
+                "total_raw": line_total, "stock_raw": stock, "after_raw": after,
+                "__tags": tuple(tags),
             })
         self.tree.set_rows(rows)
         self.total_label.configure(
@@ -254,21 +334,62 @@ class PurchaseTab(ttk.Frame):
     def clear_all(self):
         """پس از ثبت موفق فاکتور."""
         self.lines = []
+        self.editing_id = None
         self._render_lines()
-        for entry in (self.party_entry, self.no_entry, self.note_entry):
+        for entry in (self.party_entry, self.note_entry):
             entry.delete(0, "end")
         self.date.set_today()
         self.clear_editor()
+        self._update_number_label()
+
+    # ------------------------------------------------------------------ ویرایش فاکتور ثبت‌شده
+    def load_invoice(self, invoice_id: int):
+        """بارگذاری یک فاکتور خرید ثبت‌شده برای ویرایش."""
+        invoice = self.store.invoice(invoice_id)
+        if not invoice or invoice["kind"] != "buy":
+            return
+        day = jalali.to_jalali(_from_iso(invoice["gdate"]))
+        self.date.set(*day)
+        self.party_entry.delete(0, "end")
+        self.party_entry.insert(0, invoice["party"] or "")
+        self.note_entry.delete(0, "end")
+        self.note_entry.insert(0, invoice["note"] or "")
+        self.lines = []
+        for line in self.store.invoice_lines(invoice_id):
+            self.lines.append({
+                "product_id": int(line["product_id"]),
+                "name": line["product_name"],
+                "brand": line["brand"] or "",
+                "category": line["category"] or "",
+                "qty": int(line["qty"]),
+                "unit_price": int(line["unit_price"]),
+                "is_new": False,
+            })
+        self.editing_id = int(invoice_id)
+        self._render_lines()
+        self._update_number_label()
+        self.save_button.configure(text="💾 ذخیرهٔ تغییرات فاکتور")
+
+    def cancel_invoice_edit(self):
+        self.editing_id = None
+        self.clear_all()
+        self.app.set_status("ویرایش فاکتور خرید لغو شد.")
+
+    def _update_number_label(self):
+        if self.editing_id:
+            invoice = self.store.invoice(self.editing_id)
+            number = (invoice or {}).get("invoice_no") or "—"
+            self.number_label.configure(text=number)
+            self.mode_label.configure(
+                text=f"در حال ویرایش فاکتور شمارهٔ {number} — با «💾 ذخیرهٔ تغییرات فاکتور» ثبت می‌شود.")
+            return
+        year = self.date.get()
+        jy = year[0] if year else jalali.today()[0]
+        self.number_label.configure(text=self.store.peek_invoice_no("buy", jy))
+        self.mode_label.configure(text="فاکتور جدید (شماره به‌صورت خودکار و یکتا صادر می‌شود)")
 
     # ------------------------------------------------------------------ ثبت
-    def save(self):
-        date = self.date.get()
-        if not date:
-            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید یا از تقویم انتخاب کنید.")
-            return
-        if not self.lines:
-            warn(self, "فاکتور خالی است", "حداقل یک کالا به فاکتور اضافه کنید.")
-            return
+    def _collect_items(self) -> List[Dict[str, Any]]:
         items = []
         for line in self.lines:
             item = {"qty": line["qty"], "unit_price": line["unit_price"]}
@@ -279,31 +400,57 @@ class PurchaseTab(ttk.Frame):
                 item["brand"] = line["brand"]
                 item["category"] = line["category"]
             items.append(item)
+        return items
+
+    def save(self):
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید یا از تقویم انتخاب کنید.")
+            return
+        if not self.lines:
+            warn(self, "فاکتور خالی است", "حداقل یک کالا به فاکتور اضافه کنید.")
+            return
+        items = self._collect_items()
         try:
-            result = self.store.add_purchase(
-                items, date[0], date[1], date[2],
-                party=self.party_entry.get().strip(),
-                invoice_no=self.no_entry.get().strip(),
-                note=self.note_entry.get().strip())
+            if self.editing_id:
+                result = self.store.update_invoice(
+                    self.editing_id, items, date[0], date[1], date[2],
+                    party=self.party_entry.get().strip(),
+                    note=self.note_entry.get().strip())
+                action = "ویرایش شد"
+            else:
+                result = self.store.add_purchase(
+                    items, date[0], date[1], date[2],
+                    party=self.party_entry.get().strip(),
+                    note=self.note_entry.get().strip())
+                action = "ثبت شد"
         except StoreError as exc:
             error(self, "ثبت نشد", str(exc))
             return
 
-        message = (f"فاکتور خرید ثبت شد.\n\n"
+        message = (f"فاکتور خرید {action}.\n\n"
+                   f"شمارهٔ فاکتور: {result.get('invoice_no') or '—'}\n"
                    f"جمع فاکتور: {self.fmt.money_t(result['total'])}\n"
                    f"تعداد سطر: {self.fmt.qty(result['lines'])}\n"
-                   f"تاریخ: {self.fmt.date(result['jdate'])}")
-        if result["new_products"]:
+                   f"تاریخ: {self.fmt.date(result['jdate'])}\n\n"
+                   "این مقدار به موجودی انبار اضافه شد و میانگین قیمت خرید به‌روز شد.")
+        if result.get("new_products"):
             message += "\n\nکالاهای جدیدی که به انبار اضافه شد:\n• " + "\n• ".join(
                 result["new_products"])
         self.clear_all()
         self.app.refresh_all()
-        info(self, "ثبت موفق", message)
+        info(self, f"فاکتور خرید {action}", message)
 
     # ------------------------------------------------------------------ بروزرسانی
     def refresh(self):
         self.store.products(refresh=True)
+        self._update_number_label()
         self._render_lines()
 
     def preset_product(self, product: Dict[str, Any]):
         self.picker.set_product(product)
+
+
+def _from_iso(gdate: str):
+    import datetime as _dt
+    return _dt.date.fromisoformat(str(gdate))

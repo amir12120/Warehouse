@@ -38,8 +38,9 @@ import datetime as _dt
 import os
 import shutil
 import sqlite3
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
@@ -430,6 +431,27 @@ class Database:
         if self.applied_migrations:
             return "ساختار اطلاعات به‌روزرسانی شد: " + "؛ ".join(self.applied_migrations)
         return "ساختار اطلاعات با این نسخهٔ برنامه هماهنگ است."
+
+    # ------------------------------------------------------------ تراکنش
+    @contextmanager
+    def transaction(self) -> Iterator[sqlite3.Connection]:
+        """اجرای چند تغییر به‌صورت یکجا: یا همه ثبت می‌شوند یا هیچ‌کدام.
+
+        ثبت فاکتور چند سطر دارد؛ اگر وسط کار خطایی رخ دهد نباید فاکتور
+        نیمه‌کاره در فایل اطلاعات بماند. داخل این بلوک باید از self.conn
+        استفاده شود (نه execute که خودش commit می‌کند).
+        """
+        self.conn.execute("BEGIN")
+        try:
+            yield self.conn
+        except BaseException:
+            try:
+                self.conn.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            raise
+        else:
+            self.conn.execute("COMMIT")
 
     # ------------------------------------------------------------ ابزارها
     def execute(self, sql: str, params=()):

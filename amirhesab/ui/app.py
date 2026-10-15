@@ -10,7 +10,7 @@ from .. import APP_NAME, VERSION
 from ..core import jalali
 from ..core.services import Store
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
-from .widgets import Dialog, confirm, error, info, make_scroll_tree
+from .widgets import Dialog, confirm, error, info, make_scroll_tree, warn
 
 from .tab_cash import CashTab
 from .tab_dashboard import DashboardTab
@@ -37,8 +37,7 @@ class AmirApp:
     def __init__(self, db_path=None, start_hidden: bool = False):
         self.root = tk.Tk()
         self.root.title(APP_NAME)
-        self.root.geometry("1340x830")
-        self.root.minsize(1080, 680)
+        self._fit_to_screen()
         apply_theme(self.root)
         self.store = Store(db_path)
         self.fmt = Fmt(self.store)
@@ -54,6 +53,24 @@ class AmirApp:
             self.root.withdraw()
 
     # ------------------------------------------------------------------ ساخت
+    def _fit_to_screen(self):
+        """اندازهٔ پنجره به صفحهٔ کاربر محدود می‌شود تا هیچ دکمه‌ای بیرون صفحه نماند.
+
+        قبلاً اندازهٔ ثابت ۱۳۴۰×۸۳۰ بود؛ روی لپ‌تاپ‌های ۷۶۸ پیکسلی، پایین پنجره
+        (و دکمه‌های «ثبت فاکتور») بیرون صفحه می‌افتاد و پیدا نمی‌شد.
+        """
+        try:
+            screen_w = self.root.winfo_screenwidth()
+            screen_h = self.root.winfo_screenheight()
+        except tk.TclError:
+            screen_w, screen_h = 1366, 768
+        width = max(1024, min(1340, screen_w - 40))
+        height = max(600, min(830, screen_h - 90))
+        x = max((screen_w - width) // 2, 0)
+        y = max((screen_h - height) // 3, 0)
+        self.root.geometry(f"{int(width)}x{int(height)}+{int(x)}+{int(y)}")
+        self.root.minsize(min(1080, screen_w - 40), min(640, screen_h - 90))
+
     def _build_header(self):
         header = ttk.Frame(self.root, style="Header.TFrame", padding=(14, 10))
         header.pack(fill="x")
@@ -129,6 +146,28 @@ class AmirApp:
         if product:
             tab.preset_product(product)
 
+    def edit_invoice(self, invoice_id: int):
+        """فاکتور ثبت‌شده در صفحهٔ خرید/فروش برای ویرایش باز می‌شود."""
+        invoice = self.store.invoice(int(invoice_id))
+        if not invoice:
+            return
+        key = "sale" if invoice["kind"] == "sell" else "purchase"
+        tab = self.tabs[key]
+        current = getattr(tab, "editing_id", None)
+        if current and current != int(invoice_id):
+            ok = confirm(self.root, "فاکتور دیگری در حال ویرایش است",
+                         "الان یک فاکتور دیگر روی همان صفحه در حال ویرایش است و تا "
+                         "ذخیره نکنی، از بین می‌رود.\n\nویرایش همان فاکتور جدید شروع "
+                         "شود؟", ok_text="بله، شروع کن")
+            if not ok:
+                return
+        self.select_tab(key)
+        tab.load_invoice(int(invoice_id))
+        self.set_status(
+            f"فاکتور {'فروش' if invoice['kind'] == 'sell' else 'خرید'} شمارهٔ "
+            f"{invoice['invoice_no'] or '—'} برای ویرایش باز شد؛ بعد از اصلاح سطرها "
+            "دکمهٔ «💾 ذخیرهٔ تغییرات فاکتور» را بزن.")
+
     def buy_product(self, product: Dict[str, Any]):
         self.select_tab("purchase")
         tab = self.tabs["purchase"]
@@ -141,14 +180,15 @@ class AmirApp:
         if not invoice:
             return
         is_sell = invoice["kind"] == "sell"
-        title = f"فاکتور {'فروش' if is_sell else 'خرید'} — شمارهٔ {invoice['id']}"
+        title = (f"فاکتور {'فروش' if is_sell else 'خرید'} — شمارهٔ "
+                 f"{invoice['invoice_no'] or '—'}")
         dlg = Dialog(self.root, title)
         dlg.geometry("1000x580")
 
         info_text = (
             f"تاریخ: {self.fmt.date(invoice['jdate'])}   •   "
             f"{'خریدار' if is_sell else 'تأمین‌کننده'}: {invoice['party'] or '—'}   •   "
-            f"شماره فاکتور: {invoice['invoice_no'] or '—'}   •   "
+            f"شمارهٔ فاکتور: {invoice['invoice_no'] or '—'}   •   "
             f"جمع: {self.fmt.money_t(invoice['total'])}")
         ttk.Label(dlg.body, text=info_text, style="Card.TLabel").pack(anchor="e")
         if is_sell:
@@ -182,8 +222,15 @@ class AmirApp:
         ttk.Button(dlg.footer, text="🗑 حذف این فاکتور", style="Danger.TButton",
                    command=lambda: self._delete_from_dialog(dlg, invoice)
                    ).pack(side="left")
+        ttk.Button(dlg.footer, text="✏️ ویرایش این فاکتور", style="Primary.TButton",
+                   command=lambda: self._edit_from_dialog(dlg, invoice)
+                   ).pack(side="left", padx=6)
         dlg.add_buttons(ok_text="بستن", cancel_text=None)
         dlg.show()
+
+    def _edit_from_dialog(self, dlg, invoice):
+        dlg.destroy()
+        self.edit_invoice(int(invoice["id"]))
 
     def _delete_from_dialog(self, dlg, invoice):
         kind = "فروش" if invoice["kind"] == "sell" else "خرید"
@@ -196,7 +243,9 @@ class AmirApp:
         self.store.delete_invoice(int(invoice["id"]))
         dlg.destroy()
         self.refresh_all()
-        info(self.root, "حذف شد", "فاکتور حذف شد و انبار دوباره محاسبه شد.")
+        info(self.root, "حذف شد",
+             f"فاکتور {kind} شمارهٔ {invoice['invoice_no'] or '—'} حذف شد و موجودی "
+             "انبار و سود ماه دوباره محاسبه شد.")
 
     # ------------------------------------------------------------------ پایان
     def quit_app(self):

@@ -704,8 +704,11 @@ class Dialog(tk.Toplevel):
         self.footer.pack(fill="x")
         ttk.Label(self.body, text=title, style="CardTitle.TLabel").pack(anchor="e",
                                                                        pady=(0, 10))
-        if width:
-            self.geometry(f"{width}x{height}" if height else f"{width}")
+        # اندازه بعد از چیدن محتوا گذاشته می‌شود؛ اگر فقط عرض داده شده باشد،
+        # ارتفاع از روی محتوا حساب می‌شود. (قبلاً geometry("600") خطای Tcl می‌داد
+        # و پنجره‌های ویرایش/اصلاح باز نمی‌شدند.)
+        self._fixed_width = int(width) if width else 0
+        self._fixed_height = int(height) if height else 0
         self.bind("<Escape>", lambda e: self.on_cancel())
 
     def add_buttons(self, ok_text: str = "ثبت", cancel_text: Optional[str] = "انصراف",
@@ -721,6 +724,9 @@ class Dialog(tk.Toplevel):
 
     def show(self, focus_widget=None) -> Any:
         self.update_idletasks()
+        if self._fixed_width:
+            height = self._fixed_height or self.winfo_reqheight()
+            self.geometry(f"{self._fixed_width}x{height}")
         self._center()
         self.deiconify()
         self.grab_set()
@@ -770,3 +776,94 @@ def confirm(parent, title: str, message: str, ok_text: str = "بله، انجا�
               wraplength=460).pack(anchor="e", fill="x")
     dlg.add_buttons(ok_text=ok_text, danger=danger)
     return bool(dlg.show())
+
+
+class LineEditDialog(Dialog):
+    """ویرایش یک سطر فاکتور پیش از ثبت (کالا، تعداد و قیمت).
+
+    کاربر می‌تواند اشتباهش را همین‌جا درست کند: کالا را از فهرست بردارد یا نام را
+    عوض کند، تعداد و قیمت را اصلاح کند. خروجی: دیکشنری سطر یا None.
+    """
+
+    def __init__(self, parent, store, fmt, line: Dict[str, Any], allow_new: bool = False,
+                 price_label: str = "قیمت خرید واحد", title: str = "ویرایش سطر فاکتور"):
+        super().__init__(parent, title, width=620)
+        self.store = store
+        self.fmt = fmt
+        self.allow_new = allow_new
+        self.line = dict(line)
+        self.result: Optional[Dict[str, Any]] = None
+
+        body = self.body
+        ttk.Label(body, text="کالا:", style="Field.TLabel").pack(anchor="e")
+        self.picker = ProductPicker(body, store, fmt, allow_new=allow_new, width=56,
+                                    on_change=self._changed)
+        self.picker.pack(fill="x", pady=(4, 0))
+        product = store.product(int(line["product_id"])) if line.get("product_id") else None
+        if product:
+            self.picker.set_product(product, notify=False)
+        else:
+            self.picker.entry.insert(0, line.get("name", ""))
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x", pady=(12, 0))
+        ttk.Label(row, text="تعداد:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.qty = QtyEntry(row, value=int(line.get("qty") or 1), width=8,
+                            on_enter=lambda: self.price.focus_set())
+        self.qty.pack(side="right", padx=(0, 16), ipady=3)
+        ttk.Label(row, text=price_label + ":", style="Field.TLabel").pack(side="right",
+                                                                         padx=(0, 4))
+        self.price = MoneyEntry(row, value=int(line.get("unit_price") or 0), width=16,
+                                on_enter=self._save)
+        self.price.pack(side="right", ipady=3)
+
+        self.hint = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
+        self.hint.pack(anchor="e", fill="x", pady=(10, 0))
+        # بعد از آماده شدن همهٔ ویجت‌ها، جست‌وجو اجرا می‌شود تا پیام راهنما پر شود
+        self.picker._run_search()
+        self._changed(self.picker.selected)
+
+        self.add_buttons(ok_text="💾 ذخیرهٔ سطر", on_ok=self._save,
+                         cancel_text="انصراف (سطر دست‌نخورده می‌ماند)")
+        self.after(80, self.picker.focus_input)
+
+    def _changed(self, product):
+        if product:
+            self.hint.configure(
+                text=(f"{product['name']} — موجودی انبار: {self.fmt.qty(product['stock'])} "
+                      f"{product['unit']} • میانگین خرید: {self.fmt.money(product['avg_cost'])}"))
+        else:
+            self.hint.configure(text=self.picker.text())
+
+    def _save(self):
+        name = self.picker.text().strip()
+        if not name:
+            warn(self, "نام کالا خالی است", "نام جنس را بنویسید یا از فهرست انتخاب کنید.")
+            self.picker.focus_input()
+            return
+        qty = self.qty.get_value(0) or 0
+        if qty <= 0:
+            warn(self, "تعداد نامعتبر", "تعداد باید بزرگ‌تر از صفر باشد.")
+            self.qty.focus_set()
+            return
+        price = self.price.get_value(0) or 0
+        if price < 0:
+            warn(self, "قیمت نامعتبر", "قیمت نمی‌تواند منفی باشد.")
+            return
+        product = self.picker.selected or self.store.find_product(name)
+        if product is None and not self.allow_new:
+            warn(self, "این کالا در انبار نیست",
+                 "برای فروش باید کالا در انبار تعریف شده باشد؛ از فهرست پیشنهادها "
+                 "انتخاب کنید.")
+            self.picker.focus_input()
+            return
+        self.result = {
+            "product_id": int(product["id"]) if product else None,
+            "name": product["name"] if product else name,
+            "brand": (product["brand"] if product else self.line.get("brand", "")),
+            "category": (product["category"] if product else self.line.get("category", "")),
+            "qty": qty,
+            "unit_price": price,
+            "is_new": product is None,
+        }
+        self.destroy()

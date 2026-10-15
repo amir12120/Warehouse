@@ -1,12 +1,13 @@
 """برنامه حسابداری و انبارداری امیر — نقطهٔ ورود.
 
 اجرا:
-    python main.py                    اجرای معمولی
+    python main.py                    اجرای معمولی (اگر رمز گذاشته شده باشد، اول رمز)
     python main.py --selftest         آزمون خودکار همهٔ صفحه‌ها (نیاز به محیط گرافیکی)
     python main.py --selftest-core    آزمون منطق برنامه بدون رابط گرافیکی
     python main.py --data-dir PATH    ذخیرهٔ اطلاعات در مسیر دلخواه
     python main.py --data-info        گزارش وضعیت فایل اطلاعات (بدون تغییر)
     python main.py --upgrade-data     به‌روزرسانی ساختار اطلاعات + پشتیبان خودکار
+    python main.py --reset-pin        پاک کردن رمز ورود (اگر رمز را فراموش کرده‌ای)
     python main.py --version          نمایش نسخهٔ برنامه و نسخهٔ ساختار اطلاعات
 
 نکته: در نسخهٔ بسته‌بندی‌شده (exe) پنجرهٔ کنسول وجود ندارد؛ پس گزارش آزمون
@@ -61,7 +62,8 @@ def _emit(text: str):
 def _parse_args(argv):
     """پارامترهای خط فرمان: --data-dir، --selftest، --data-info، --version"""
     options = {"data_dir": None, "selftest": False, "selftest_core": False,
-               "data_info": False, "upgrade_data": False, "version": False}
+               "data_info": False, "upgrade_data": False, "version": False,
+               "reset_pin": False}
     for index, arg in enumerate(argv):
         if arg == "--selftest-core":
             options["selftest_core"] = True
@@ -71,6 +73,8 @@ def _parse_args(argv):
             options["data_info"] = True
         elif arg == "--upgrade-data":
             options["upgrade_data"] = True
+        elif arg == "--reset-pin":
+            options["reset_pin"] = True
         elif arg in ("--version", "-v"):
             options["version"] = True
         elif arg == "--data-dir" and index + 1 < len(argv):
@@ -119,10 +123,30 @@ def _report_problem(exc) -> None:
 
 def run_app(data_dir: str | None = None) -> int:
     from amirhesab.core.db import DataTooNewError, MigrationError
+    from amirhesab.core.services import Store
     from amirhesab.ui.app import AmirApp
+    from amirhesab.ui.login import ask_pin
+
+    path = Path(data_dir) / "amirhesab.db" if data_dir else None
+
+    # دروازهٔ رمز: اگر رمزی گذاشته شده باشد، بدون رمز پنجرهٔ اصلی باز نمی‌شود.
+    try:
+        guard = Store(path, auto_backup=False, auto_repair=False)
+    except (MigrationError, DataTooNewError) as exc:
+        _report_problem(exc)
+        return 2
+    try:
+        allowed = ask_pin(guard)
+    finally:
+        try:
+            guard.close()
+        except Exception:
+            pass
+    if not allowed:
+        return 0
 
     try:
-        app = AmirApp(db_path=Path(data_dir) / "amirhesab.db" if data_dir else None)
+        app = AmirApp(db_path=path)
     except (MigrationError, DataTooNewError) as exc:
         _report_problem(exc)
         return 2
@@ -139,7 +163,9 @@ def run_selftest() -> int:
     from amirhesab.core import db as db_module
     from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_purchase,
                               tab_reports, tab_sale, tab_settings)
+    from amirhesab.ui import widgets as widgets_module
     from amirhesab.ui.app import AmirApp
+    from amirhesab.ui.widgets import LineEditDialog
 
     tmp = Path(tempfile.mkdtemp(prefix="amirhesab-selftest-"))
     checks = []
@@ -152,7 +178,7 @@ def run_selftest() -> int:
             return True
 
         for module in (tab_purchase, tab_sale, tab_cash, tab_inventory, tab_reports,
-                       tab_history, tab_settings):
+                       tab_history, tab_settings, widgets_module):
             for name in ("info", "warn", "error"):
                 setattr(module, name, _noop)
             setattr(module, "confirm", _noop)
@@ -332,6 +358,129 @@ def run_selftest() -> int:
         checks.append(("سود خالص گزارش با فرمول کالا+خدمات−هزینه می‌خواند",
                        int(month_row["net_profit"]) == int(month_row["profit"])
                        + int(month_row["service_total"]) - int(month_row["expense_total"])))
+        # --- اندازهٔ پنجره نباید از صفحهٔ نمایش بزرگ‌تر باشد (دکمهٔ ثبت گم نشود)
+        geometry = app.root.geometry()
+        try:
+            size = geometry.split("+")[0]
+            win_w, win_h = (int(x) for x in size.split("x"))
+        except ValueError:
+            win_w = win_h = 0
+        checks.append(("اندازهٔ پنجره با صفحهٔ نمایش جور است (دکمهٔ ثبت بیرون صفحه نمی‌افتد)",
+                       0 < win_w <= app.root.winfo_screenwidth() and
+                       0 < win_h <= app.root.winfo_screenheight()))
+
+        # --- شمارهٔ خودکار، ویرایش سطر و ویرایش فاکتور خرید
+        app.select_tab("purchase")
+        purchase = app.tabs["purchase"]
+        purchase.refresh()
+        purchase.picker.entry.delete(0, "end")
+        purchase.picker.entry.insert(0, "شارژر تایپ سی انکر")
+        purchase.picker._run_search()
+        purchase.picker._hide()
+        purchase.qty.set_value(5)
+        purchase.price.set_value(180000)
+        purchase.add_line()
+        line_dialog = LineEditDialog(purchase, store, app.fmt, purchase.lines[0],
+                                     allow_new=True)
+        line_dialog.qty.set_value(7)
+        line_dialog.price.set_value(160000)
+        line_dialog._save()
+        edited_line = dict(line_dialog.result or {})
+        if edited_line:
+            purchase.lines[0] = edited_line
+            purchase._render_lines()
+        checks.append(("ویرایش سطر پیش از ثبت، تعداد و قیمت را اصلاح کرد",
+                       int(edited_line.get("qty") or 0) == 7 and
+                       int(edited_line.get("unit_price") or 0) == 160000))
+        purchase.save()
+        app.root.update()
+        charger = store.find_product("شارژر تایپ سی انکر")
+        checks.append(("کالای تازه از فاکتور خرید به انبار اضافه شد",
+                       charger is not None and
+                       int(store.product(int(charger["id"]))["stock"]) == 7))
+        checks.append(("قیمت خرید سطر اصلاح‌شده در انبار ثبت شد",
+                       charger is not None and
+                       int(store.product(int(charger["id"]))["avg_cost"]) == 160000))
+
+        buy_invoices = store.list_invoices(kind="buy")
+        buy_numbers = [inv["invoice_no"] for inv in buy_invoices]
+        checks.append(("شمارهٔ فاکتور خرید خودکار و یکتا صادر شد",
+                       bool(buy_numbers) and all(buy_numbers) and
+                       len(set(buy_numbers)) == len(buy_numbers)))
+        edited_invoice_id = int(buy_invoices[0]["id"])
+        edited_number = buy_invoices[0]["invoice_no"]
+        purchase.load_invoice(edited_invoice_id)
+        checks.append(("فاکتور خرید برای ویرایش در همان صفحه بارگذاری شد",
+                       purchase.editing_id == edited_invoice_id and
+                       len(purchase.lines) == len(store.invoice_lines(edited_invoice_id))))
+        purchase.lines[0]["qty"] = 9
+        purchase.save()
+        app.root.update()
+        checks.append(("ویرایش فاکتور خرید، موجودی انبار را اصلاح کرد",
+                       int(store.product(int(charger["id"]))["stock"]) == 9))
+        checks.append(("ویرایش فاکتور، شمارهٔ فاکتور را عوض نکرد",
+                       store.invoice(edited_invoice_id)["invoice_no"] == edited_number))
+
+        # --- هشدار قیمت خرید جدید در فاکتور فروش
+        app.select_tab("sale")
+        sale = app.tabs["sale"]
+        klg = store.find_product("کلگی 25 وات شرکت اکس")
+        store.add_purchase([{"product_id": int(klg["id"]), "qty": 3,
+                             "unit_price": 99999}], jy, jm, jd, party="پخش گران‌تر")
+        sale.refresh()
+        sale.preset_product(store.product(int(klg["id"])))
+        app.root.update()
+        notice = sale.info_buyprice.cget("text")
+        checks.append(("هشدار تغییر قیمت خرید در فاکتور فروش دیده می‌شود",
+                       "قیمت خرید" in notice and app.fmt.money_t(99999) in notice))
+        sale.qty.set_value(1)
+        sale.price.set_value(120000)
+        sale.add_line()
+        checks.append(("سطر فروش، قیمت خرید جدید را نگه می‌دارد",
+                       int(sale.lines[-1].get("latest_buy") or 0) == 99999))
+        sale.save()
+        app.root.update()
+        sell_numbers = [inv["invoice_no"] for inv in store.list_invoices(kind="sell")]
+        checks.append(("شمارهٔ فاکتور فروش خودکار و یکتا صادر شد",
+                       bool(sell_numbers) and all(sell_numbers) and
+                       len(set(sell_numbers)) == len(sell_numbers)))
+        checks.append(("شمارهٔ خرید و فروش با هم تداخل ندارند",
+                       not (set(buy_numbers) & set(sell_numbers))))
+
+        # --- ویرایش فاکتور فروش از تاریخچه (همان دکمهٔ «ویرایش فاکتور»)
+        sell_id = int(store.list_invoices(kind="sell")[0]["id"])
+        app.edit_invoice(sell_id)
+        app.root.update()
+        checks.append(("دکمهٔ ویرایش، فاکتور را در صفحهٔ فروش باز می‌کند",
+                       sale.editing_id == sell_id and
+                       len(sale.lines) == len(store.invoice_lines(sell_id))))
+        stock_before_cancel = int(store.product(int(klg["id"]))["stock"])
+        sale.cancel_invoice_edit()
+        checks.append(("انصراف از ویرایش، موجودی را دست نمی‌زند",
+                       int(store.product(int(klg["id"]))["stock"]) == stock_before_cancel))
+
+        # --- حذف کالا از انبار
+        app.select_tab("inventory")
+        inventory = app.tabs["inventory"]
+        inventory.refresh()
+        hist_pid = int(store.find_product("کلگی 25 وات شرکت اکس")["id"])
+        inventory.tree.tree.selection_set(str(hist_pid))
+        inventory.delete_product()
+        checks.append(("حذف کالای دارای سابقه رد می‌شود", store.product(hist_pid) is not None))
+        fresh_pid = store.save_product("کالای آزمایشی حذف")
+        inventory.refresh()
+        inventory.tree.tree.selection_set(str(fresh_pid))
+        inventory.delete_product()
+        checks.append(("حذف کالای بدون سابقه انجام می‌شود", store.product(fresh_pid) is None))
+
+        # --- قفل رمز ورود
+        store.set_pin("1234")
+        checks.append(("قفل رمز ورود فعال می‌شود",
+                       store.has_pin() and store.verify_pin("1234") and
+                       not store.verify_pin("0000")))
+        store.clear_pin("1234")
+        checks.append(("برداشتن رمز با رمز درست انجام می‌شود", not store.has_pin()))
+
         checks.append(("ساختار اطلاعات با نسخهٔ برنامه هماهنگ است",
                        store.db.schema_version == db_module.SCHEMA_VERSION))
         checks.append(("فایل اطلاعات سالم و بدون اختلاف است",
@@ -444,6 +593,63 @@ def run_core_selftest() -> int:
                        int(store.month_totals(jy, jm)["profit"]) == 0))
         checks.append(("محاسبات انبار سالم است", store.consistency_check() == []))
 
+        # --- شمارهٔ خودکار اسناد (خرید، فروش، هزینه، خدمت)
+        second_buy = store.add_purchase(
+            [{"name": "کالای شماره‌دار", "qty": 1, "unit_price": 5000}], jy, jm, jd)
+        second_sale = store.add_sale(
+            [{"product_id": pid, "qty": 1, "unit_price": 60000}], jy, jm, jd)
+        numbers = [inv["invoice_no"] for inv in store.list_invoices()] \
+            + [row["invoice_no"] for row in store.list_cash_entries()]
+        checks.append(("هر سند شمارهٔ خودکار گرفت",
+                       bool(second_buy["invoice_no"]) and bool(second_sale["invoice_no"])
+                       and all(numbers)))
+        checks.append(("شمارهٔ اسناد تکراری نیست", len(set(numbers)) == len(numbers)))
+        checks.append(("شمارهٔ فاکتورهای خرید و فروش جدا از هم است",
+                       second_buy["invoice_no"] != second_sale["invoice_no"]))
+
+        # --- ویرایش فاکتور: موجودی و میانگین قیمت اصلاح می‌شود
+        store.update_invoice(int(second_buy["invoice_id"]),
+                             [{"product_id": int(store.find_product("کالای شماره‌دار")["id"]),
+                               "qty": 4, "unit_price": 6000}], jy, jm, jd)
+        numbered = store.find_product("کالای شماره‌دار")
+        checks.append(("ویرایش فاکتور خرید، موجودی و میانگین قیمت را اصلاح کرد",
+                       int(store.product(int(numbered["id"]))["stock"]) == 4 and
+                       int(store.product(int(numbered["id"]))["avg_cost"]) == 6000))
+        sale_to_edit = store.list_invoices(kind="sell")[0]
+        store.update_invoice(int(sale_to_edit["id"]),
+                             [{"product_id": pid, "qty": 2, "unit_price": 65000}],
+                             jy, jm, jd)
+        checks.append(("ویرایش فاکتور فروش، سود و موجودی را بازمحاسبه کرد",
+                       int(store.product(pid)["stock"]) == 8 and
+                       int(store.month_totals(jy, jm)["profit"]) == (65000 - 45000) * 2))
+        checks.append(("محاسبات انبار بعد از ویرایش سالم است",
+                       store.consistency_check() == []))
+
+        # --- قیمت خرید جدید
+        store.add_purchase([{"product_id": pid, "qty": 2, "unit_price": 55000}], jy, jm, jd)
+        price_info = store.buy_price_info(pid)
+        checks.append(("تغییر قیمت خرید جدید تشخیص داده می‌شود",
+                       price_info["changed"] and price_info["latest_price"] == 55000
+                       and price_info["previous_price"] == 45000))
+
+        # --- حذف کالا
+        temp_pid = store.save_product("کالای بدون سابقه (آزمون)")
+        store.delete_product(temp_pid)
+        checks.append(("کالای بدون سابقه حذف می‌شود", store.product(temp_pid) is None))
+        try:
+            store.delete_product(pid)
+            checks.append(("حذف کالای دارای سابقه رد می‌شود", False))
+        except StoreError:
+            checks.append(("حذف کالای دارای سابقه رد می‌شود", True))
+
+        # --- رمز ورود
+        store.set_pin("1234")
+        checks.append(("رمز ورود ذخیره و بررسی می‌شود",
+                       store.has_pin() and store.verify_pin("1234")
+                       and not store.verify_pin("9999")))
+        store.clear_pin("1234")
+        checks.append(("رمز برداشته می‌شود", not store.has_pin()))
+
         try:
             store.add_cash_entry("expense", "", 0, jy, jm, 1)
             checks.append(("جلوی ثبت نادرست خدمات/هزینه گرفته می‌شود", False))
@@ -504,6 +710,31 @@ def main(argv=None) -> int:
             _emit("پشتیبان قبل از به‌روزرسانی: " + str(database.migration_backup))
         database.close()
         _emit(data_info_text())
+        return 0
+
+    if options["reset_pin"]:
+        # بازنشانی رمز ورود روی همین رایانه (اطلاعات فروشگاه دست‌نخورده می‌ماند)
+        from amirhesab.core import security
+        from amirhesab.core.db import Database
+        try:
+            database = Database()
+        except Exception as exc:
+            title, message = _data_problem_message(exc)
+            _emit(f"{title}\n{message}")
+            return 2
+        had_pin = bool(database.meta_value(security.KEY_HASH))
+        try:
+            with database.transaction():
+                for key in (security.KEY_SALT, security.KEY_HASH,
+                            security.KEY_ITERATIONS, security.KEY_SET_AT):
+                    database.conn.execute("DELETE FROM meta WHERE key=?", (key,))
+        finally:
+            database.close()
+        if had_pin:
+            _emit("رمز ورود پاک شد. از این به بعد برنامه بدون رمز باز می‌شود.\n"
+                  "اطلاعات فروشگاه (کالاها، فاکتورها، خدمات و هزینه‌ها) پاک نشد.")
+        else:
+            _emit("برای این برنامه رمزی گذاشته نشده بود.")
         return 0
 
     if options["selftest_core"]:

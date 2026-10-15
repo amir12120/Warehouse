@@ -34,8 +34,8 @@ class InventoryTab(ttk.Frame):
         self._show_archived = tk.BooleanVar(value=False)
 
         self._build_toolbar()
+        self._build_footer()      # اول چیده می‌شود تا جایش محفوظ بماند
         self._build_table()
-        self._build_footer()
         self.refresh()
 
     # ------------------------------------------------------------------ ساخت
@@ -76,6 +76,8 @@ class InventoryTab(ttk.Frame):
         ttk.Button(row2, text="🔢 اصلاح موجودی", command=self.adjust_stock).pack(side="right")
         ttk.Button(row2, text="📄 کاردکس کالا", command=self.show_kardex).pack(side="right", padx=6)
         ttk.Button(row2, text="🗄 آرشیو/بازگرداندن", command=self.toggle_archive).pack(side="right")
+        ttk.Button(row2, text="🗑 حذف کالا", style="Danger.TButton",
+                   command=self.delete_product).pack(side="right", padx=6)
         ttk.Button(row2, text="⬇️ خروجی CSV", command=self.export_csv).pack(side="left")
 
     def _build_table(self):
@@ -97,7 +99,7 @@ class InventoryTab(ttk.Frame):
              "sort": "value_raw", "numeric": True},
             {"key": "unit", "title": "واحد", "width": 60, "anchor": "center"},
         ]
-        self.tree = SortableTree(card.body, columns, height=16, on_double=self._double)
+        self.tree = SortableTree(card.body, columns, height=12, on_double=self._double)
         self.tree.pack(fill="both", expand=True)
         self.tree.tree.tag_configure("zero", foreground=COLORS["bad"])
         self.tree.tree.tag_configure("low", foreground=COLORS["warn"])
@@ -105,7 +107,7 @@ class InventoryTab(ttk.Frame):
 
     def _build_footer(self):
         footer = ttk.Frame(self, style="TFrame")
-        footer.pack(fill="x", pady=(8, 0))
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
         self.summary = ttk.Label(footer, text="", style="Muted.TLabel")
         self.summary.pack(side="right")
 
@@ -215,6 +217,35 @@ class InventoryTab(ttk.Frame):
         if confirm(self, "تأیید", f"کالای «{product['name']}» {action} شود؟"):
             self.store.set_archived(int(product["id"]), archived)
             self.app.refresh_all()
+
+    def delete_product(self):
+        """حذف کامل کالا از انبار (اگر هیچ سابقه‌ای نداشته باشد)."""
+        product = self._selected_product()
+        if not product:
+            return
+        history = self.store.product_history_count(int(product["id"]))
+        if history:
+            warn(self, "این کالا حذف نمی‌شود",
+                 f"کالای «{product['name']}» در {self.fmt.qty(history)} گردش انبار "
+                 "(فاکتور یا اصلاح موجودی) آمده است؛ حذفش سابقهٔ فروش و سود را خراب "
+                 "می‌کند.\n\n"
+                 "• اگر اشتباه ثبت شده، اول فاکتورش را از «تاریخچهٔ فاکتورها» حذف یا "
+                 "ویرایش کن.\n"
+                 "• اگر دیگر این جنس را کار نمی‌کنی، «🗄 آرشیو» را بزن تا از فهرست کنار "
+                 "برود ولی سابقه‌اش بماند.")
+            return
+        if not confirm(self, "حذف کالا",
+                       f"کالای «{product['name']}» برای همیشه از فهرست انبار حذف شود؟\n\n"
+                       "این کالا هیچ فاکتور یا گردشی ندارد، پس سود و موجودی جایی تغییر "
+                       "نمی‌کند.", ok_text="بله، حذف کن", danger=True):
+            return
+        try:
+            result = self.store.delete_product(int(product["id"]))
+        except StoreError as exc:
+            error(self, "حذف نشد", str(exc))
+            return
+        self.app.refresh_all()
+        info(self, "حذف شد", f"کالای «{result['name']}» از انبار حذف شد.")
 
     def export_csv(self):
         path = filedialog.asksaveasfilename(

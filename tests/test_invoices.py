@@ -1,0 +1,366 @@
+"""تست فاکتورها: شمارهٔ خودکار، ویرایش، حذف، قیمت خرید جدید و رمز ورود.
+
+سناریوی پایانی همان چیزی است که کاربر خواسته: چند کالا با فاکتور خرید وارد انبار
+شود، بخشی از موجودی فروخته شود و بعد موجودی انبار و سود و «نتیجهٔ ویرایش/حذف»
+با عدد بررسی شود.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from amirhesab.core import jalali, security  # noqa: E402
+from amirhesab.core.services import InsufficientStock, Store, StoreError  # noqa: E402
+
+
+class InvoiceTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-invoice-"))
+        self.store = Store(self.tmp / "test.db", auto_backup=False)
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def buy(self, items, jy=1405, jm=1, jd=5, party="تأمین‌کننده", invoice_no=""):
+        return self.store.add_purchase(items, jy, jm, jd, party=party,
+                                       invoice_no=invoice_no)
+
+    def sell(self, items, jy=1405, jm=1, jd=20, party="مشتری", allow_negative=False,
+             invoice_no=""):
+        return self.store.add_sale(items, jy, jm, jd, party=party,
+                                   allow_negative=allow_negative, invoice_no=invoice_no)
+
+    def pid_of(self, name: str) -> int:
+        found = self.store.find_product(name)
+        self.assertIsNotNone(found, f"کالا پیدا نشد: {name}")
+        return int(found["id"])
+
+
+# ---------------------------------------------------------------- شمارهٔ خودکار
+
+class TestInvoiceNumbering(InvoiceTestBase):
+    def test_numbers_are_automatic_and_unique_per_kind(self):
+        first = self.buy([{"name": "کالای الف", "qty": 1, "unit_price": 100}])
+        second = self.buy([{"name": "کالای ب", "qty": 1, "unit_price": 100}])
+        sale = self.sell([{"product_id": self.pid_of("کالای الف"), "qty": 1,
+                           "unit_price": 200}])
+        expense = self.store.add_cash_entry("expense", "اجاره", 1000, 1405, 1, 3)
+        service = self.store.add_cash_entry("service", "تعمیر", 2000, 1405, 1, 4)
+
+        numbers = [first["invoice_no"], second["invoice_no"], sale["invoice_no"],
+                   expense["invoice_no"], service["invoice_no"]]
+        self.assertEqual(len(set(numbers)), len(numbers), "شمارهٔ تکراری صادر شد")
+        self.assertTrue(first["invoice_no"].startswith("خرید-1405-"))
+        self.assertTrue(sale["invoice_no"].startswith("فروش-1405-"))
+        self.assertTrue(expense["invoice_no"].startswith("هزینه-1405-"))
+        self.assertTrue(service["invoice_no"].startswith("خدمت-1405-"))
+        self.assertEqual(first["invoice_no"].endswith("0001"), True)
+        self.assertEqual(second["invoice_no"].endswith("0002"), True)
+
+    def test_deleted_number_is_never_reused(self):
+        first = self.buy([{"name": "کالای الف", "qty": 1, "unit_price": 100}])
+        second = self.buy([{"name": "کالای ب", "qty": 1, "unit_price": 100}])
+        self.store.delete_invoice(int(second["invoice_id"]))
+        third = self.buy([{"name": "کالای ج", "qty": 1, "unit_price": 100}])
+        self.assertNotEqual(third["invoice_no"], second["invoice_no"])
+        self.assertEqual(third["invoice_no"], "خرید-1405-0003")
+        self.assertEqual(first["invoice_no"], "خرید-1405-0001")
+
+    def test_numbers_are_separate_per_year(self):
+        a = self.buy([{"name": "کالای الف", "qty": 1, "unit_price": 100}], jy=1405)
+        b = self.buy([{"name": "کالای ب", "qty": 1, "unit_price": 100}], jy=1406)
+        self.assertIn("1405-0001", a["invoice_no"])
+        self.assertIn("1406-0001", b["invoice_no"])
+
+    def test_manual_number_is_kept(self):
+        result = self.buy([{"name": "کالای الف", "qty": 1, "unit_price": 100}],
+                          invoice_no="۱۲۳۴۵")
+        self.assertEqual(result["invoice_no"], "12345")
+
+
+# ---------------------------------------------------------------- ویرایش فاکتور
+
+class TestInvoiceEditing(InvoiceTestBase):
+    def test_edit_purchase_updates_stock_and_average(self):
+        result = self.buy([{"name": "کلگی", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        self.store.update_invoice(int(result["invoice_id"]),
+                                  [{"product_id": pid, "qty": 20, "unit_price": 1200}],
+                                  1405, 1, 6, party="اصلاح‌شده")
+        product = self.store.product(pid)
+        self.assertEqual(int(product["stock"]), 20)
+        self.assertEqual(int(product["avg_cost"]), 1200)
+        invoice = self.store.invoice(int(result["invoice_id"]))
+        self.assertEqual(int(invoice["total"]), 24000)
+        self.assertEqual(invoice["party"], "اصلاح‌شده")
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_edit_sale_updates_stock_and_profit(self):
+        purchase = self.buy([{"name": "کلگی", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        sale = self.sell([{"product_id": pid, "qty": 3, "unit_price": 1500}])
+        self.assertEqual(int(self.store.month_totals(1405, 1)["profit"]), 1500)
+
+        self.store.update_invoice(int(sale["invoice_id"]),
+                                  [{"product_id": pid, "qty": 5, "unit_price": 1600}],
+                                  1405, 1, 21)
+        product = self.store.product(pid)
+        self.assertEqual(int(product["stock"]), 5)          # ۱۰ خرید − ۵ فروش
+        self.assertEqual(int(self.store.month_totals(1405, 1)["profit"]), 3000)
+        lines = self.store.invoice_lines(int(sale["invoice_id"]))
+        self.assertEqual(len(lines), 1)
+        self.assertEqual(int(lines[0]["qty"]), 5)
+        self.assertEqual(int(lines[0]["profit"]), 3000)
+        self.assertEqual(self.store.consistency_check(), [])
+        self.assertEqual(int(purchase["total"]), 10000)
+
+    def test_edit_sale_can_add_and_remove_lines(self):
+        self.buy([{"name": "کلگی", "qty": 10, "unit_price": 1000},
+                  {"name": "باتری", "qty": 10, "unit_price": 2000}])
+        klg, bat = self.pid_of("کلگی"), self.pid_of("باتری")
+        sale = self.sell([{"product_id": klg, "qty": 1, "unit_price": 1500}])
+        self.store.update_invoice(
+            int(sale["invoice_id"]),
+            [{"product_id": klg, "qty": 2, "unit_price": 1500},
+             {"product_id": bat, "qty": 3, "unit_price": 2500}],
+            1405, 1, 22, note="سطر تازه اضافه شد")
+        self.assertEqual(int(self.store.product(klg)["stock"]), 8)
+        self.assertEqual(int(self.store.product(bat)["stock"]), 7)
+        month = self.store.month_totals(1405, 1)
+        self.assertEqual(int(month["profit"]), 1000 + 1500)   # (۵۰۰×۲) + (۵۰۰×۳)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_edit_sale_without_stock_is_rejected_atomically(self):
+        self.buy([{"name": "کلگی", "qty": 5, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        sale = self.sell([{"product_id": pid, "qty": 2, "unit_price": 1500}])
+        with self.assertRaises(InsufficientStock):
+            self.store.update_invoice(int(sale["invoice_id"]),
+                                      [{"product_id": pid, "qty": 50, "unit_price": 1500}],
+                                      1405, 1, 23)
+        # هیچ‌چیز نباید تغییر کرده باشد (تراکنش برگشت خورده است)
+        self.assertEqual(int(self.store.product(pid)["stock"]), 3)
+        lines = self.store.invoice_lines(int(sale["invoice_id"]))
+        self.assertEqual(int(lines[0]["qty"]), 2)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_edit_keeps_invoice_number(self):
+        result = self.buy([{"name": "کلگی", "qty": 1, "unit_price": 1000}])
+        number = result["invoice_no"]
+        self.store.update_invoice(int(result["invoice_id"]),
+                                  [{"product_id": self.pid_of("کلگی"), "qty": 2,
+                                    "unit_price": 1000}], 1405, 1, 7)
+        invoice = self.store.invoice(int(result["invoice_id"]))
+        self.assertEqual(invoice["invoice_no"], number)
+
+    def test_edit_unknown_invoice_is_rejected(self):
+        with self.assertRaises(StoreError):
+            self.store.update_invoice(9999, [{"name": "چیزی", "qty": 1,
+                                              "unit_price": 100}], 1405, 1, 1)
+
+
+# ---------------------------------------------------------------- حذف فاکتور
+
+class TestInvoiceDeletion(InvoiceTestBase):
+    def test_delete_sale_restores_stock_and_profit(self):
+        self.buy([{"name": "کلگی", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        sale = self.sell([{"product_id": pid, "qty": 4, "unit_price": 1500}])
+        self.assertEqual(int(self.store.product(pid)["stock"]), 6)
+        self.assertEqual(int(self.store.month_totals(1405, 1)["profit"]), 2000)
+
+        self.store.delete_invoice(int(sale["invoice_id"]))
+        self.assertEqual(int(self.store.product(pid)["stock"]), 10)
+        self.assertEqual(int(self.store.month_totals(1405, 1)["profit"]), 0)
+        self.assertEqual(self.store.invoice_lines(int(sale["invoice_id"])), [])
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_delete_purchase_removes_stock(self):
+        purchase = self.buy([{"name": "کلگی", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        self.store.delete_invoice(int(purchase["invoice_id"]))
+        self.assertEqual(int(self.store.product(pid)["stock"]), 0)
+        self.assertEqual(int(self.store.month_totals(1405, 1)["buy_total"]), 0)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_delete_purchase_used_by_sale_keeps_stock_consistent(self):
+        purchase = self.buy([{"name": "کلگی", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        self.sell([{"product_id": pid, "qty": 4, "unit_price": 1500}])
+        self.store.delete_invoice(int(purchase["invoice_id"]))
+        # موجودی منفی می‌شود ولی محاسبات باید سازگار بمانند
+        self.assertEqual(int(self.store.product(pid)["stock"]), -4)
+        self.assertEqual(self.store.consistency_check(), [])
+
+
+# ------------------------------------------------------- قیمت خرید و حذف کالا
+
+class TestBuyPriceAndProductDeletion(InvoiceTestBase):
+    def test_buy_price_info_reports_change(self):
+        self.buy([{"name": "کلگی", "qty": 5, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        info = self.store.buy_price_info(pid)
+        self.assertFalse(info["changed"])
+        self.assertEqual(info["latest_price"], 1000)
+
+        self.buy([{"product_id": pid, "qty": 5, "unit_price": 1400}])
+        info = self.store.buy_price_info(pid)
+        self.assertTrue(info["changed"])
+        self.assertEqual(info["latest_price"], 1400)
+        self.assertEqual(info["previous_price"], 1000)
+        self.assertEqual(info["avg_cost"], 1200)          # میانگین وزنی
+        self.assertTrue(info["differs_from_avg"])
+        self.assertEqual([h["unit_price"] for h in info["history"]], [1400, 1000])
+
+    def test_delete_product_without_history(self):
+        pid = self.store.save_product("کالای بدون سابقه")
+        result = self.store.delete_product(pid)
+        self.assertEqual(result["name"], "کالای بدون سابقه")
+        self.assertIsNone(self.store.product(pid))
+
+    def test_delete_product_with_history_is_refused(self):
+        self.buy([{"name": "کلگی", "qty": 5, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        with self.assertRaises(StoreError):
+            self.store.delete_product(pid)
+        self.assertIsNotNone(self.store.product(pid))
+
+    def test_delete_product_after_deleting_its_only_invoice(self):
+        purchase = self.buy([{"name": "کلگی", "qty": 5, "unit_price": 1000}])
+        pid = self.pid_of("کلگی")
+        self.store.delete_invoice(int(purchase["invoice_id"]))
+        self.store.delete_product(pid)
+        self.assertIsNone(self.store.product(pid))
+
+
+# --------------------------------------------------------------- رمز ورود
+
+class TestPin(InvoiceTestBase):
+    def test_pin_lifecycle(self):
+        self.assertFalse(self.store.has_pin())
+        self.store.set_pin("۱۲۳۴")                 # ارقام فارسی هم پذیرفته می‌شود
+        self.assertTrue(self.store.has_pin())
+        self.assertTrue(self.store.verify_pin("1234"))
+        self.assertFalse(self.store.verify_pin("9999"))
+        self.assertFalse(self.store.verify_pin(""))
+
+    def test_short_pin_is_rejected(self):
+        with self.assertRaises(StoreError):
+            self.store.set_pin("123")
+        with self.assertRaises(StoreError):
+            self.store.set_pin("abcd")
+        self.assertFalse(self.store.has_pin())
+
+    def test_change_and_clear_need_current_pin(self):
+        self.store.set_pin("1234")
+        with self.assertRaises(StoreError):
+            self.store.set_pin("5678", current_pin="0000")
+        self.store.set_pin("5678", current_pin="1234")
+        self.assertTrue(self.store.verify_pin("5678"))
+        self.assertFalse(self.store.verify_pin("1234"))
+        with self.assertRaises(StoreError):
+            self.store.clear_pin("1234")
+        self.store.clear_pin("5678")
+        self.assertFalse(self.store.has_pin())
+
+    def test_pin_is_not_stored_in_plain_text(self):
+        self.store.set_pin("4321")
+        stored = self.store.db.meta_value(security.KEY_HASH, "")
+        self.assertNotIn("4321", str(stored))
+        self.assertEqual(len(str(stored)), 64)     # خروجی SHA-256
+        self.assertTrue(security.is_valid_pin("4321"))
+
+
+# ------------------------------------------------------ سناریوی کامل مغازه
+
+class TestShopScenario(InvoiceTestBase):
+    """سناریوی خواسته‌شده: خرید چند کالا، فروش بخشی، بررسی موجودی و سود."""
+
+    def test_end_to_end_inventory_and_profit(self):
+        # ۱) فاکتور خرید با چهار کالا (دو تا تازه، دو تا با خرید دوم)
+        first = self.buy([
+            {"name": "کلگی 25 وات ماکان", "brand": "ماکان", "category": "کلگی",
+             "qty": 10, "unit_price": 47000},
+            {"name": "شارژر تایپ سی انکر", "brand": "انکر", "category": "شارژر",
+             "qty": 6, "unit_price": 175000},
+            {"name": "باتری آیفون 12", "brand": "اپل", "category": "باتری",
+             "qty": 4, "unit_price": 320000},
+        ], jy=1405, jm=1, jd=3, party="پخش البرز")
+        self.assertEqual(int(first["total"]), 10 * 47000 + 6 * 175000 + 4 * 320000)
+
+        # کالاهای فاکتور خرید همان لحظه در انبار دیده می‌شوند
+        inventory = {row["name"]: row for row in self.store.inventory_rows()}
+        self.assertEqual(int(inventory["کلگی 25 وات ماکان"]["stock"]), 10)
+        for name in ("کلگی 25 وات ماکان", "شارژر تایپ سی انکر", "باتری آیفون 12"):
+            self.assertIn(name, inventory, "کالای ثبت‌شده با فاکتور خرید در انبار نیست")
+
+        # و در جست‌وجوی فاکتور فروش پیدا می‌شوند
+        self.assertTrue(self.store.search("کلگی"))
+        self.assertTrue(self.store.search("25 وات"))
+        self.assertTrue(self.store.search("شارژر"))
+
+        # ۲) خرید دوم همان کلگی با قیمت جدید (باید در فروش هشدار داده شود)
+        self.buy([{"product_id": self.pid_of("کلگی 25 وات ماکان"), "qty": 10,
+                   "unit_price": 52000}], jy=1405, jm=1, jd=10, party="پخش البرز")
+        klg = self.pid_of("کلگی 25 وات ماکان")
+        product = self.store.product(klg)
+        self.assertEqual(int(product["stock"]), 20)
+        self.assertEqual(int(product["avg_cost"]), 49500)     # (۴۷۰۰۰+۵۲۰۰۰)÷۲
+        self.assertTrue(self.store.buy_price_info(klg)["changed"])
+
+        # ۳) فروش بخشی از موجودی
+        sale = self.sell([
+            {"product_id": klg, "qty": 6, "unit_price": 65000},
+            {"product_id": self.pid_of("شارژر تایپ سی انکر"), "qty": 2,
+             "unit_price": 240000},
+        ], jy=1405, jm=1, jd=15, party="مشتری حضوری")
+        expected_profit = (65000 - 49500) * 6 + (240000 - 175000) * 2
+        self.assertEqual(int(sale["profit"]), expected_profit)
+        self.assertEqual(int(self.store.product(klg)["stock"]), 14)
+        self.assertEqual(int(self.store.product(self.pid_of("شارژر تایپ سی انکر"))["stock"]), 4)
+
+        # ۴) خدمات و هزینه‌ها روی سود خالص ماه
+        self.store.add_cash_entry("service", "تعمیر نمایشگر", 350000, 1405, 1, 16)
+        self.store.add_cash_entry("expense", "اجاره مغازه", 5000000, 1405, 1, 1)
+        month = self.store.month_totals(1405, 1)
+        self.assertEqual(int(month["profit"]), expected_profit)
+        self.assertEqual(int(month["net_profit"]), expected_profit + 350000 - 5000000)
+
+        # ۵) ویرایش فاکتور فروش: تعداد ۶ → ۴ (موجودی و سود باید اصلاح شود)
+        self.store.update_invoice(int(sale["invoice_id"]), [
+            {"product_id": klg, "qty": 4, "unit_price": 65000},
+            {"product_id": self.pid_of("شارژر تایپ سی انکر"), "qty": 2, "unit_price": 240000},
+        ], 1405, 1, 15, party="مشتری حضوری")
+        new_profit = (65000 - 49500) * 4 + (240000 - 175000) * 2
+        self.assertEqual(int(self.store.month_totals(1405, 1)["profit"]), new_profit)
+        self.assertEqual(int(self.store.product(klg)["stock"]), 16)
+        self.assertEqual(self.store.consistency_check(), [])
+
+        # ۶) حذف فاکتور فروش: موجودی و سود به حالت قبل برمی‌گردد
+        self.store.delete_invoice(int(sale["invoice_id"]))
+        self.assertEqual(int(self.store.product(klg)["stock"]), 20)
+        self.assertEqual(int(self.store.month_totals(1405, 1)["profit"]), 0)
+        self.assertEqual(int(self.store.month_totals(1405, 1)["net_profit"]),
+                         350000 - 5000000)
+        # ارزش انبار = مجموع موجودی × میانگین خرید
+        expected_value = (20 * 49500 + 6 * 175000 + 4 * 320000)
+        self.assertEqual(self.store.inventory_value(), expected_value)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_today_scenario_uses_today_date(self):
+        jy, jm, jd = jalali.today()
+        result = self.buy([{"name": "کالای امروز", "qty": 2, "unit_price": 5000}],
+                          jy=jy, jm=jm, jd=jd)
+        self.assertIn(str(jy), result["invoice_no"])
+        self.assertEqual(int(self.store.month_totals(jy, jm)["buy_total"]), 10000)
+
+
+if __name__ == "__main__":
+    unittest.main()

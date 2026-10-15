@@ -87,27 +87,55 @@ def seed(store):
 def main() -> int:
     app = AmirApp(start_hidden=False)
     seed(app.store)
+    # خرید دوم با قیمت بالاتر تا هشدار «قیمت خرید عوض شده» در صفحهٔ فروش دیده شود
+    jy, jm, jd = jalali.today()
+    klg = app.store.find_product("کلگی 25 وات شرکت وای")
+    app.store.add_purchase([{"product_id": int(klg["id"]), "qty": 6,
+                             "unit_price": 58000}], jy, jm, max(jd - 1, 1),
+                           party="پخش شیراز")
+    # و یک رمز نمونه تا کارت «رمز ورود» در عکس تنظیمات پر باشد
+    app.store.set_pin("1234")
     app.refresh_all()
-    app.root.geometry("1340x830+40+20")
+    screen_w = app.root.winfo_screenwidth()
+    screen_h = app.root.winfo_screenheight()
+    width = min(1340, screen_w - 40)
+    height = min(860, screen_h - 90)
+    app.root.geometry(f"{width}x{height}+40+20")
     app.root.update()
     time.sleep(1.0)
 
     shots = [("dashboard", "shot-1-dashboard.png"),
              ("purchase", "shot-2-purchase.png"),
              ("sale", "shot-3-sale.png"),
-             ("cash", "shot-6-cash.png"),
              ("inventory", "shot-4-inventory.png"),
-             ("reports", "shot-5-reports.png")]
+             ("reports", "shot-5-reports.png"),
+             ("cash", "shot-6-cash.png"),
+             ("settings", "shot-7-settings.png"),
+             ("history", "shot-8-history.png")]
 
-    # پیش‌پُر کردن صفحهٔ خرید برای عکس جذاب‌تر
+    # پیش‌پُر کردن صفحهٔ خرید برای عکس جذاب‌تر (با ستون‌های موجودی)
     purchase = app.tabs["purchase"]
     picker = purchase.picker
     picker.entry.insert(0, "کلگی 25 وات شرکت وای")
     picker._run_search()
     purchase.qty.set_value(5)
     purchase.add_line()
-    purchase.picker.entry.insert(0, "هندزفری")
-    purchase.picker._run_search()
+    picker.entry.insert(0, "گلس محافظ صفحه")
+    picker._run_search()
+    purchase.qty.set_value(20)
+    purchase.price.set_value(28000)
+    purchase.add_line()
+    purchase._render_lines()
+
+    # صفحهٔ فروش: کالایی که قیمتش عوض شده انتخاب شود تا هشدار دیده شود
+    sale = app.tabs["sale"]
+    sale.preset_product(app.store.product(int(app.store.find_product(
+        "کلگی 25 وات شرکت وای")["id"])))
+    sale.qty.set_value(2)
+    sale.price.set_value(72000)
+    sale.add_line()
+    sale.picker.entry.insert(0, "باتری آیفون 11")
+    sale.picker._run_search()
 
     results = []
     for key, filename in shots:

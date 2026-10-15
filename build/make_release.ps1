@@ -84,7 +84,8 @@ if ($SkipGuiSelftest) {
         -ForegroundColor Cyan
     $selftestArg = '--selftest-core'
 } else {
-    Write-Host '۶/۸ آزمون نسخهٔ ساخته‌شده (نسخه + ۲۶ بررسی رابط کاربری)...' -ForegroundColor Cyan
+    Write-Host '۶/۸ آزمون نسخهٔ ساخته‌شده (نسخه + همهٔ بررسی‌های رابط کاربری)...' `
+        -ForegroundColor Cyan
     $selftestArg = '--selftest'
 }
 $versionReport = Join-Path $root 'dist\exe-version.txt'
@@ -106,7 +107,8 @@ if ($process.ExitCode -ne 0) {
 if (-not (Test-Path $reportPath)) { Fail "گزارش آزمون ساخته نشد: $reportPath" }
 $reportText = Get-Content -Raw -Encoding UTF8 $reportPath
 if ($reportText -match '\[FAIL\]') { Fail "در گزارش آزمون، بررسی ناموفق وجود دارد: $reportPath" }
-Write-Host '   آزمون نسخهٔ بسته‌بندی‌شده پاس شد.' -ForegroundColor Green
+$passed = ([regex]::Matches($reportText, '\[OK\]')).Count
+Write-Host "   آزمون نسخهٔ بسته‌بندی‌شده پاس شد ($passed بررسی)." -ForegroundColor Green
 
 Write-Host '۷/۸ چیدن پوشهٔ نصب...' -ForegroundColor Cyan
 $release = Join-Path $root "dist\AmirHesab-Setup-$version"
@@ -114,9 +116,11 @@ if (Test-Path $release) { Remove-Item $release -Recurse -Force }
 New-Item -ItemType Directory -Path (Join-Path $release 'app') | Out-Null
 Copy-Item -Path (Join-Path $root 'dist\AmirHesab\*') -Destination (Join-Path $release 'app') -Recurse -Force
 Copy-Utf8Bom (Join-Path $root 'installer\uninstall.ps1') (Join-Path $release 'uninstall.ps1')
+Copy-Utf8Bom (Join-Path $root 'installer\reset_pin.ps1') (Join-Path $release 'reset_pin.ps1')
 Copy-Utf8Bom (Join-Path $root 'installer\README-نصب.txt') (Join-Path $release 'README-نصب.txt')
 Copy-Item (Join-Path $root 'installer\install.cmd') $release -Force
 Copy-Item (Join-Path $root 'installer\uninstall.cmd') $release -Force
+Copy-Item (Join-Path $root 'installer\بازنشانی-رمز.cmd') $release -Force
 
 # نصب‌کننده با شمارهٔ نسخهٔ همین انتشار نوشته می‌شود تا در «برنامه‌ها و ویژگی‌ها»
 # و پیام‌های نصب/به‌روزرسانی، نسخهٔ درست نمایش داده شود.

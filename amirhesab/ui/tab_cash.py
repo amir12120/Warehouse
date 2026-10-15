@@ -85,9 +85,11 @@ class CashTab(ttk.Frame):
 
         low = ttk.Frame(body, style="Card.TFrame")
         low.pack(fill="x", pady=(10, 0))
-        ttk.Label(low, text="شماره سند:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.no_entry = tk.Entry(low, width=14, justify="right", font=fonts()["base"],
-                                 bd=1, relief="solid", highlightthickness=0, bg="white")
+        ttk.Label(low, text="شمارهٔ سند (خودکار):", style="Field.TLabel").pack(side="right",
+                                                                              padx=(0, 4))
+        self.no_entry = tk.Entry(low, width=16, justify="right", font=fonts()["base"],
+                                 bd=1, relief="solid", highlightthickness=0, bg="#f2f6fa",
+                                 state="readonly")
         self.no_entry.pack(side="right", padx=(0, 14), ipady=3)
         ttk.Label(low, text="توضیح:", style="Field.TLabel").pack(side="right", padx=(0, 4))
         self.note_entry = tk.Entry(low, width=40, justify="right", font=fonts()["base"],
@@ -167,18 +169,19 @@ class CashTab(ttk.Frame):
             {"key": "no", "title": "شماره سند", "width": 90, "anchor": "center"},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
-        self.tree = SortableTree(body, columns, height=10, on_double=self._load_entry)
-        self.tree.pack(fill="both", expand=True)
-        self.tree.tree.tag_configure("expense", foreground=COLORS["bad"])
-        self.tree.tree.tag_configure("service", foreground=COLORS["ok"])
-
+        # دکمه‌های پایین جدول اول چیده می‌شوند (در پنجرهٔ کوچک گم نشوند)
         footer = ttk.Frame(body, style="Card.TFrame")
-        footer.pack(fill="x", pady=(8, 0))
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
         self.summary = ttk.Label(footer, text="", style="CardMuted.TLabel")
         self.summary.pack(side="right")
         ttk.Button(footer, text="⬇️ خروجی CSV همین بازه", command=self.export_csv
                    ).pack(side="left")
         ttk.Button(footer, text="🔄 بروزرسانی", command=self.refresh).pack(side="left", padx=6)
+
+        self.tree = SortableTree(body, columns, height=8, on_double=self._load_entry)
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tree.tag_configure("expense", foreground=COLORS["bad"])
+        self.tree.tree.tag_configure("service", foreground=COLORS["ok"])
 
     # ------------------------------------------------------------------ کمکی‌ها
     def _kind(self) -> str:
@@ -187,6 +190,7 @@ class CashTab(ttk.Frame):
     def _kind_changed(self):
         self.category.configure(values=list(categories_for(self._kind())))
         self.category.set("")
+        self._update_number_label()
         self._update_hint()
 
     def _filters(self) -> Tuple[Optional[str], Optional[int], Optional[int]]:
@@ -207,6 +211,23 @@ class CashTab(ttk.Frame):
                     month = m
                     break
         return kind, year, month
+
+    def _set_number(self, value: str):
+        """شمارهٔ سند خودکار است؛ فقط نمایش داده می‌شود (قابل تایپ نیست)."""
+        self.no_entry.configure(state="normal")
+        self.no_entry.delete(0, "end")
+        self.no_entry.insert(0, value)
+        self.no_entry.configure(state="readonly")
+
+    def _update_number_label(self):
+        if self.editing_id:
+            entry = self.store.cash_entry(self.editing_id) or {}
+            self._set_number(str(entry.get("invoice_no") or "—"))
+            return
+        date = self.date.get()
+        from ..core import jalali as _jalali
+        jy = date[0] if date else _jalali.today()[0]
+        self._set_number(self.store.peek_invoice_no(self._kind(), jy))
 
     def _update_hint(self):
         if not self.winfo_exists():
@@ -250,15 +271,14 @@ class CashTab(ttk.Frame):
                     self.editing_id, self._kind(), title, amount, date[0], date[1], date[2],
                     category=self.category.get().strip(),
                     party=self.party_entry.get().strip(),
-                    invoice_no=self.no_entry.get().strip(),
                     note=self.note_entry.get().strip())
                 action = "ویرایش شد"
             else:
+                # شمارهٔ سند را خود برنامه و به‌صورت یکتا صادر می‌کند
                 result = self.store.add_cash_entry(
                     self._kind(), title, amount, date[0], date[1], date[2],
                     category=self.category.get().strip(),
                     party=self.party_entry.get().strip(),
-                    invoice_no=self.no_entry.get().strip(),
                     note=self.note_entry.get().strip())
                 action = "ثبت شد"
         except StoreError as exc:
@@ -271,6 +291,7 @@ class CashTab(ttk.Frame):
         info(self, f"{result['kind_label']} {action}",
              f"{result['kind_label']} «{result['title']}» به مبلغ "
              f"{self.fmt.money_t(result['amount'])} {action}.\n"
+             f"شمارهٔ سند: {result.get('invoice_no') or '—'}\n"
              f"تاریخ: {self.fmt.date(result['jdate'])}\n\n"
              f"در {month['label']}:\n"
              f"• سود فروش کالا: {self.fmt.money_t(month['profit'])}\n"
@@ -303,7 +324,6 @@ class CashTab(ttk.Frame):
         for widget, value in ((self.title_entry, entry["title"]),
                               (self.category, entry["category"]),
                               (self.party_entry, entry["party"]),
-                              (self.no_entry, entry["invoice_no"]),
                               (self.note_entry, entry["note"])):
             if isinstance(widget, ttk.Combobox):
                 widget.set(value or "")
@@ -311,6 +331,7 @@ class CashTab(ttk.Frame):
                 widget.delete(0, "end")
                 widget.insert(0, value or "")
         self.save_btn.configure(text="💾 ذخیرهٔ تغییرات")
+        self._update_number_label()
         self.form_hint.configure(
             text=f"در حال ویرایش «{entry['title']}» — برای انصراف «پاک کردن فرم» را بزن.")
         self.title_entry.focus_set()
@@ -351,9 +372,10 @@ class CashTab(ttk.Frame):
         self.title_entry.delete(0, "end")
         self.category.configure(values=list(categories_for(self._kind())))
         self.category.set("")
-        for widget in (self.party_entry, self.no_entry, self.note_entry):
+        for widget in (self.party_entry, self.note_entry):
             widget.delete(0, "end")
         self.form_hint.configure(text="")
+        self._update_number_label()
         self.title_entry.focus_set()
 
     def clear_filters(self):
@@ -406,6 +428,7 @@ class CashTab(ttk.Frame):
         entries = self.store.list_cash_entries(kind=kind, jy=year, jm=month,
                                               text=self.search_entry.get().strip())
         self._entries = entries
+        self._update_number_label()
         rows = []
         for entry in entries:
             is_expense = entry["kind"] == "expense"

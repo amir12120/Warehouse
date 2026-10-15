@@ -51,13 +51,25 @@ class HistoryTab(ttk.Frame):
                    command=self.refresh).pack(side="right", padx=(0, 6))
         ttk.Button(row, text="پاک کردن فیلترها", command=self.clear_filters).pack(side="right")
 
+        # دکمه‌های پایین صفحه اول چیده می‌شوند تا در پنجره‌های کوچک زیر جدول گم نشوند
+        footer = ttk.Frame(self, style="TFrame")
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        ttk.Button(footer, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
+                   ).pack(side="right")
+        ttk.Button(footer, text="✏️ ویرایش فاکتور", style="Primary.TButton",
+                   command=self.edit_invoice).pack(side="right", padx=6)
+        ttk.Button(footer, text="🗑 حذف فاکتور", style="Danger.TButton",
+                   command=self.delete_invoice).pack(side="right")
+        self.summary = ttk.Label(footer, text="", style="Muted.TLabel")
+        self.summary.pack(side="left")
+
         card = Card(self, "فاکتورها")
         card.pack(fill="both", expand=True, pady=(10, 0))
         columns = [
             {"key": "date", "title": "تاریخ", "width": 110, "anchor": "e"},
             {"key": "kind", "title": "نوع", "width": 70, "anchor": "center"},
             {"key": "party", "title": "طرف حساب", "width": 200, "anchor": "e"},
-            {"key": "no", "title": "شماره", "width": 90, "anchor": "center"},
+            {"key": "no", "title": "شمارهٔ فاکتور", "width": 120, "anchor": "center"},
             {"key": "lines", "title": "اقلام", "width": 80, "anchor": "center",
              "sort": "lines_raw", "numeric": True},
             {"key": "total", "title": "جمع", "width": 140, "anchor": "center",
@@ -66,19 +78,10 @@ class HistoryTab(ttk.Frame):
              "sort": "profit_raw", "numeric": True},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
-        self.tree = SortableTree(card.body, columns, height=16, on_double=self._open)
+        self.tree = SortableTree(card.body, columns, height=12, on_double=self._open)
         self.tree.pack(fill="both", expand=True)
         self.tree.tree.tag_configure("sell", foreground=COLORS["ok"])
         self.tree.tree.tag_configure("buy", foreground=COLORS["text"])
-
-        footer = ttk.Frame(self, style="TFrame")
-        footer.pack(fill="x", pady=(8, 0))
-        ttk.Button(footer, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
-                   ).pack(side="right")
-        ttk.Button(footer, text="🗑 حذف فاکتور", style="Danger.TButton",
-                   command=self.delete_invoice).pack(side="right", padx=6)
-        self.summary = ttk.Label(footer, text="", style="Muted.TLabel")
-        self.summary.pack(side="left")
 
         self.refresh()
 
@@ -102,6 +105,28 @@ class HistoryTab(ttk.Frame):
         self.text_entry.delete(0, "end")
         self.refresh()
 
+    def edit_invoice(self):
+        """بارگذاری فاکتور انتخاب‌شده در صفحهٔ خرید/فروش برای ویرایش."""
+        row = self.tree.selected()
+        if not row:
+            warn(self, "فاکتور انتخاب نشده", "اول یک فاکتور را از فهرست انتخاب کنید.")
+            return
+        invoice_id = int(row["__invoice_id"])
+        invoice = self.store.invoice(invoice_id)
+        if not invoice:
+            return
+        kind = "فروش" if invoice["kind"] == "sell" else "خرید"
+        if not confirm(
+                self, f"ویرایش فاکتور {kind}",
+                f"فاکتور {kind} شمارهٔ {invoice['invoice_no'] or '—'} "
+                f"(تاریخ {self.fmt.date(invoice['jdate'])}) در صفحهٔ "
+                f"«{'فروش' if invoice['kind'] == 'sell' else 'خرید'}» باز می‌شود تا "
+                "سطرها را اصلاح کنی.\n\n"
+                "با ذخیرهٔ تغییرات، موجودی انبار و سود ماه خودکار اصلاح می‌شود.",
+                ok_text="بله، ویرایش کن"):
+            return
+        self.app.edit_invoice(invoice_id)
+
     def delete_invoice(self):
         row = self.tree.selected()
         if not row:
@@ -112,7 +137,8 @@ class HistoryTab(ttk.Frame):
         if not invoice:
             return
         kind = "فروش" if invoice["kind"] == "sell" else "خرید"
-        message = (f"فاکتور {kind} به تاریخ {self.fmt.date(invoice['jdate'])} "
+        message = (f"فاکتور {kind} شمارهٔ {invoice['invoice_no'] or '—'} "
+                   f"به تاریخ {self.fmt.date(invoice['jdate'])} "
                    f"با جمع {self.fmt.money_t(invoice['total'])} حذف شود؟\n\n"
                    "موجودی انبار و سود ماه هم اصلاح می‌شود و این کار برگشت‌پذیر نیست.")
         if not confirm(self, "حذف فاکتور", message, ok_text="بله، حذف کن", danger=True):
