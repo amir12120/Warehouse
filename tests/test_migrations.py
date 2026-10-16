@@ -215,7 +215,7 @@ class TestMigrationFromV1(MigrationTestBase):
             backup = store.db.migration_backup
             self.assertIsNotNone(backup)
             self.assertTrue(backup.exists())
-            self.assertIn("before-v1to-v2", backup.name)
+            self.assertIn(f"before-v1to-v{db_module.SCHEMA_VERSION}", backup.name)
             # پشتیبان هنوز ساختار نسخهٔ ۱ است (یعنی واقعاً حالت قبل از تغییر)
             self.assertEqual(db_module.inspect_db(backup)["schema_version"], 1)
         finally:
