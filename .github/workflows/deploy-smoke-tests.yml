@@ -1,0 +1,103 @@
+# آزمون‌های دود استقرار (Deploy Smoke Tests)
+#
+# هدف: قبل از اینکه نسخه‌ای منتشر شود، مطمئن شویم همه‌چیز سالم است.
+#
+# دو سطح آزمون:
+#   ۱) smoke-tests (با هر push/PR روی ubuntu — سریع و کم‌هزینه):
+#      - همهٔ تست‌های واحد (۹۸ تست)
+#      - آزمون منطق برنامه از سورس (--selftest-core، بدون رابط گرافیکی)
+#      - هم‌خوانی VERSION با قالب نسخه
+#   ۲) package-smoke (فقط دستی — روی windows):
+#      - ساخت کامل بستهٔ نصب با همان اسکریپت انتشار
+#      - آزمون خودکار exe ساخته‌شده (۴۴ بررسی)
+#      - بارگذاری zip به‌عنوان Artifact برای آزمون دستی نصب
+#
+# نکته: مخزن خصوصی است و runnerهای ویندوز ۱۰ برابر از سهمیه کم می‌کنند؛
+# به‌همین‌دلیل ساخت بسته فقط با «Run workflow» دستی اجرا می‌شود، نه با هر push.
+
+name: آزمون‌های دود استقرار
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-tests:
+    name: آزمون دود — تست‌های واحد و منطق برنامه
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: دریافت کد پروژه
+        uses: actions/checkout@v4
+
+      - name: نصب پایتون
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: نصب وابستگی‌ها
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: بررسی سلامت شمارهٔ نسخه
+        shell: bash
+        run: |
+          python - <<'PY'
+          import re, pathlib, sys
+          text = pathlib.Path('amirhesab/__init__.py').read_text(encoding='utf-8')
+          m = re.search(r'VERSION\s*=\s*["\']([0-9]+\.[0-9]+\.[0-9]+)["\']', text)
+          if not m:
+              sys.exit('VERSION در amirhesab/__init__.py پیدا نشد.')
+          print(f'نسخهٔ برنامه: {m.group(1)}')
+          PY
+
+      - name: تست‌های واحد
+        run: python -m unittest discover -s tests -v
+
+      - name: آزمون منطق برنامه از سورس (بدون رابط گرافیکی)
+        run: python main.py --selftest-core
+
+  package-smoke:
+    name: آزمون دود بستهٔ نصب (ویندوز — دستی)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+
+    steps:
+      - name: دریافت کد پروژه
+        uses: actions/checkout@v4
+
+      - name: نصب پایتون
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: نصب وابستگی‌های ساخت
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-dev.txt
+
+      - name: ساخت بستهٔ نصب و آزمون exe ساخته‌شده
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File build/make_release.ps1 -SkipGuiSelftest
+
+      - name: بررسی خروجی ساخت
+        shell: pwsh
+        run: |
+          $zip = Get-ChildItem dist -Filter 'AmirHesab-Setup-*-win-x64.zip' | Select-Object -First 1
+          if (-not $zip) { throw 'بستهٔ نصب ساخته نشد.' }
+          Write-Host "بستهٔ نصب آماده: $($zip.Name) ($([math]::Round($zip.Length/1MB,1)) مگابایت)"
+          $report = Get-Content -Raw dist/selftest-report.txt
+          if ($report -match '\[FAIL\]') { throw 'در گزارش آزمون exe بررسی ناموفق وجود دارد.' }
+
+      - name: بارگذاری بسته به‌عنوان Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: AmirHesab-Setup-smoke
+          path: dist/*.zip
+          if-no-files-found: error
