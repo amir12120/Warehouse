@@ -6,7 +6,7 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $AppName = 'برنامه حسابداری و انبارداری امیر'
 $Slug = 'AmirHesab'
-$Version = '1.2.0'
+$Version = '1.2.1'
 $Source = Join-Path $PSScriptRoot 'app'
 $Target = Join-Path $env:LOCALAPPDATA "Programs\$Slug"
 $DataDir = Join-Path $env:LOCALAPPDATA $Slug
