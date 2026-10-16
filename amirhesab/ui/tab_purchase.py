@@ -86,8 +86,11 @@ class PurchaseTab(ttk.Frame):
         self.qty.pack(side="right", padx=(0, 12), ipady=3)
 
         ttk.Label(top, text="قیمت خرید واحد:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.price = MoneyEntry(top, value=0, width=14, on_enter=self.add_line)
-        self.price.pack(side="right", padx=(0, 12), ipady=3)
+        self.price = MoneyEntry(top, value=0, width=12, on_enter=lambda: self.sell_price.focus_set() if hasattr(self, 'sell_price') else self.add_line)
+        self.price.pack(side="right", padx=(0, 8), ipady=3)
+        ttk.Label(top, text="قیمت فروش پیشفروش:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.sell_price = MoneyEntry(top, value=0, width=12, on_enter=self.add_line)
+        self.sell_price.pack(side="right", padx=(0, 8), ipady=3)
 
         self.add_button = ttk.Button(top, text="افزودن به فاکتور  (Enter)",
                                      style="Primary.TButton", command=self.add_line)
@@ -229,6 +232,9 @@ class PurchaseTab(ttk.Frame):
                 self.picker.focus_input()
                 return
 
+        sell_price = 0
+        if hasattr(self, 'sell_price'):
+            sell_price = self.sell_price.get_value(0) or 0
         line = {
             "product_id": int(product["id"]) if product else None,
             "name": product["name"] if product else name,
@@ -236,6 +242,7 @@ class PurchaseTab(ttk.Frame):
             "category": (product["category"] if product else self.category_entry.get().strip()),
             "qty": qty,
             "unit_price": price,
+            "sell_price": sell_price,
             "is_new": is_new,
         }
         self.lines.append(line)
@@ -393,6 +400,8 @@ class PurchaseTab(ttk.Frame):
         items = []
         for line in self.lines:
             item = {"qty": line["qty"], "unit_price": line["unit_price"]}
+            if line.get("sell_price") is not None:
+                item["sell_price"] = line["sell_price"]
             if line["product_id"]:
                 item["product_id"] = line["product_id"]
             else:

@@ -7,6 +7,7 @@ from tkinter import ttk
 from typing import Any, Dict, Optional
 
 from ..core.services import StoreError
+from ..core import printing
 from .theme import COLORS, fonts
 from .widgets import Card, DateEntry, SortableTree, confirm, error, info, warn
 
@@ -56,6 +57,8 @@ class HistoryTab(ttk.Frame):
         footer.pack(side="bottom", fill="x", pady=(8, 0))
         ttk.Button(footer, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
                    ).pack(side="right")
+        ttk.Button(footer, text="🖶 چاپ فاکتور", command=self.print_invoice
+                   ).pack(side="right", padx=6)
         ttk.Button(footer, text="✏️ ویرایش فاکتور", style="Primary.TButton",
                    command=self.edit_invoice).pack(side="right", padx=6)
         ttk.Button(footer, text="🗑 حذف فاکتور", style="Danger.TButton",
@@ -197,6 +200,33 @@ class HistoryTab(ttk.Frame):
             text=(f"{self.fmt.qty(len(rows))} فاکتور   •   جمع فروش: "
                   f"{self.fmt.money_t(total_sell)}   •   جمع سود: "
                   f"{self.fmt.money_t(total_profit)}"))
+
+    def print_invoice(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "فاکتور انتخاب نشده", "اول یک فاکتور را از فهرست انتخاب کنید.")
+            return
+        invoice_id = int(row["__invoice_id"])
+        invoice = self.store.invoice(invoice_id)
+        if not invoice:
+            return
+        lines = self.store.invoice_lines(invoice_id)
+        paper = "A4"
+        try:
+            from tkinter import simpledialog
+            choice = simpledialog.askstring(
+                "سایز کاغذ", "سایز کاغذ را انتخاب کنید: A4 یا A5", parent=self,
+                initialvalue="A4")
+            if choice:
+                paper = choice.strip().upper()
+                if paper not in ("A4", "A5"):
+                    paper = "A4"
+        except Exception:
+            pass
+        try:
+            printing.print_invoice(invoice, lines, self.store, self.fmt, paper=paper)
+        except Exception as exc:
+            error(self, "چاپ ممکن نشد", str(exc))
 
 
 def _iso(date_tuple) -> str:

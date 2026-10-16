@@ -269,7 +269,8 @@ class Store:
         return has_exact(self.products(), name)
 
     def save_product(self, name: str, brand: str = "", category: str = "",
-                     unit: str = "عدد", note: str = "", pid: Optional[int] = None) -> int:
+                     unit: str = "عدد", note: str = "", pid: Optional[int] = None,
+                     sell_price: int = 0) -> int:
         display = clean_display_name(name)
         if not display:
             raise StoreError("نام کالا نمی‌تواند خالی باشد.")
@@ -278,17 +279,18 @@ class Store:
                             (key, pid))
         if clash:
             raise DuplicateProduct(f"کالای دیگری با همین نام ثبت شده است: «{clash['name']}»")
+        sell_price = int(sell_price or 0)
         if pid:
             self.db.execute(
-                "UPDATE products SET name=?, norm=?, brand=?, category=?, unit=?, note=? WHERE id=?",
+                "UPDATE products SET name=?, norm=?, brand=?, category=?, unit=?, note=?, sell_price=? WHERE id=?",
                 (display, key, brand.strip(), category.strip(), unit.strip() or "عدد",
-                 note.strip(), pid))
+                 note.strip(), sell_price, pid))
         else:
             cur = self.db.execute(
-                "INSERT INTO products(name, norm, brand, category, unit, note) "
-                "VALUES(?, ?, ?, ?, ?, ?)",
+                "INSERT INTO products(name, norm, brand, category, unit, note, sell_price) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?)",
                 (display, key, brand.strip(), category.strip(), unit.strip() or "عدد",
-                 note.strip()))
+                 note.strip(), sell_price))
             pid = int(cur.lastrowid)
         self._invalidate()
         return int(pid)
@@ -299,14 +301,17 @@ class Store:
         self._invalidate()
 
     def resolve_product_id(self, name: str, brand: str = "", category: str = "",
-                           unit: str = "عدد") -> tuple[int, bool]:
-        """کالای موجود با این نام را پیدا کن، وگرنه بساز. → (شناسه، تازه‌ساخته‌شده؟)"""
+                           unit: str = "عدد", sell_price: int = 0) -> tuple[int, bool]:
+        """کالای موجود با این نام را پیدا کن، وگرنه بساز."""
         found = self.find_product(name)
         if found:
+            if sell_price:
+                self.db.execute("UPDATE products SET sell_price=? WHERE id=?", (int(sell_price), int(found["id"])))
+                self._invalidate()
             return int(found["id"]), False
         if not clean_display_name(name):
             raise StoreError("نام کالا نمی‌تواند خالی باشد.")
-        return self.save_product(name, brand=brand, category=category, unit=unit), True
+        return self.save_product(name, brand=brand, category=category, unit=unit, sell_price=sell_price), True
 
     # -------------------------------------------------- فاکتور خرید (ورود کالا)
     def add_purchase(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
@@ -328,12 +333,17 @@ class Store:
                 raise StoreError("قیمت خرید نمی‌تواند منفی باشد.")
             pid = item.get("product_id")
             created = False
+            sell_price = int(item.get("sell_price") or 0)
             if not pid:
                 pid, created = self.resolve_product_id(
                     item.get("name") or "", item.get("brand") or "",
-                    item.get("category") or "")
+                    item.get("category") or "", sell_price=sell_price)
                 if created:
                     new_products.append(clean_display_name(item.get("name") or ""))
+            else:
+                if sell_price:
+                    self.db.execute("UPDATE products SET sell_price=? WHERE id=?", (sell_price, int(pid)))
+                    self._invalidate()
             prepared.append({"product_id": int(pid), "qty": qty, "unit_price": price})
             total += qty * price
 
@@ -1139,11 +1149,13 @@ class Store:
         with open(path, "w", encoding="utf-8-sig", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["نام کالا", "برند/شرکت", "دسته", "واحد", "موجودی",
-                        "میانگین قیمت خرید", "آخرین قیمت خرید", "آخرین قیمت فروش",
+                        "میانگین قیمت خرید", "قیمت فروش پیشفروش",
+                        "آخرین قیمت خرید", "آخرین قیمت فروش",
                         "ارزش موجودی", "آرشیو"])
             for p in rows:
                 w.writerow([p["name"], p["brand"], p["category"], p["unit"], p["stock"],
-                            p["avg_cost"], p["last_buy_price"], p["last_sale_price"],
+                            p["avg_cost"], p.get("sell_price") or 0,
+                            p["last_buy_price"], p["last_sale_price"],
                             p["value"], "بله" if p["archived"] else "خیر"])
         return path
 

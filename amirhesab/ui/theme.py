@@ -6,7 +6,7 @@ import tkinter as tk
 import tkinter.font as tkfont
 from tkinter import ttk
 
-from ..core import jalali
+from ..core import fontcheck, jalali
 from ..core.ptext import fa_digits, format_num, parse_int
 
 COLORS = {
@@ -28,25 +28,45 @@ COLORS = {
     "sidebar": "#1b2a38",
 }
 
-FONT_CANDIDATES = ("Vazirmatn", "Vazir", "IRANSansX", "IRANSans", "Sahel", "Shabnam",
-                   "IRANYekan", "B Nazanin", "Tahoma", "Segoe UI")
+# فهرست فونت‌های نامزد و دلیل رد‌شدن فونت‌های نمایشیِ قدیمی در
+# ``amirhesab.core.fontcheck`` توضیح داده شده است.
+FONT_CANDIDATES = fontcheck.CANDIDATES
 
-FONT_FAMILY = "Tahoma"
+FONT_FAMILY = fontcheck.FALLBACK_FAMILY
+FONT_NOTE = ""
 BASE_SIZE = 11
 
 
 def pick_font(root: tk.Misc) -> str:
-    """اولین فونت فارسی نصب‌شده روی سیستم را انتخاب کن (تاهوما همیشه هست)."""
-    global FONT_FAMILY
+    """اولین فونت نصب‌شده‌ای که همهٔ نویسه‌های رابط را رسم می‌کند.
+
+    فقط چک‌کردن نام کافی نیست: فونتی که گلیف ارقام یا نشانه‌ها را ندارد، آن‌ها را
+    به فونت دیگری می‌سپارد و رابط دو‌فونتی و ناخوانا می‌شود. ``fontcheck`` پوشش
+    cmap را می‌خواند و در نهایت اگر هیچ فونتی تأیید نشد، Tahoma (همیشه نصب است)
+    انتخاب می‌شود.
+    """
+    global FONT_FAMILY, FONT_NOTE
     try:
         families = set(tkfont.families(root))
     except tk.TclError:
         families = set()
-    for name in FONT_CANDIDATES:
-        if name in families:
-            FONT_FAMILY = name
-            break
+    FONT_FAMILY, FONT_NOTE = fontcheck.choose_family(families, FONT_CANDIDATES)
     return FONT_FAMILY
+
+
+def font_status() -> str:
+    """خط وضعیت فونت برای نمایش در صفحهٔ تنظیمات."""
+    if not FONT_NOTE:
+        return f"فونت برنامه: {FONT_FAMILY}"
+    return f"فونت برنامه: {FONT_FAMILY} — {FONT_NOTE}"
+
+
+def font_warning() -> str:
+    """اگر فونت انتخابی تأیید نشده باشد پیام راهنما، وگرنه رشتهٔ خالی."""
+    if FONT_NOTE == fontcheck.COMPLETE or not FONT_NOTE:
+        return ""
+    return (f"فونت «{FONT_FAMILY}» تأیید نشد ({FONT_NOTE}). نصب فونت Vazirmatn "
+            "(رایگان) همهٔ اعداد و نشانه‌ها را درست نشان می‌دهد.")
 
 
 def fonts() -> dict:
@@ -65,6 +85,9 @@ def fonts() -> dict:
 
 
 def apply(root: tk.Tk) -> ttk.Style:
+    # فونت همراه برنامه (Vazirmatn) اول فعال می‌شود تا روی هر ویندوزی — حتی بدون
+    # هیچ فونت فارسی نصب‌شده — رابط یکدست و خوانا باشد.
+    fontcheck.register_bundled()
     pick_font(root)
     f = fonts()
     root.configure(bg=COLORS["bg"])

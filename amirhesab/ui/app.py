@@ -69,7 +69,7 @@ class AmirApp:
         x = max((screen_w - width) // 2, 0)
         y = max((screen_h - height) // 3, 0)
         self.root.geometry(f"{int(width)}x{int(height)}+{int(x)}+{int(y)}")
-        self.root.minsize(min(1080, screen_w - 40), min(640, screen_h - 90))
+        self.root.minsize(min(1080, screen_w - 40), min(680, screen_h - 70))
 
     def _build_header(self):
         header = ttk.Frame(self.root, style="Header.TFrame", padding=(14, 10))

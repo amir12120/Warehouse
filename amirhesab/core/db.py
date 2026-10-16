@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -81,19 +81,20 @@ CREATE TABLE IF NOT EXISTS meta (
 );
 
 CREATE TABLE IF NOT EXISTS products (
-    id            INTEGER PRIMARY KEY AUTOINCREMENT,
-    name          TEXT    NOT NULL,
-    norm          TEXT    NOT NULL UNIQUE,
-    brand         TEXT    NOT NULL DEFAULT '',
-    category      TEXT    NOT NULL DEFAULT '',
-    unit          TEXT    NOT NULL DEFAULT 'عدد',
-    note          TEXT    NOT NULL DEFAULT '',
-    stock         INTEGER NOT NULL DEFAULT 0,
-    avg_cost      INTEGER NOT NULL DEFAULT 0,
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT    NOT NULL,
+    norm            TEXT    NOT NULL UNIQUE,
+    brand           TEXT    NOT NULL DEFAULT '',
+    category        TEXT    NOT NULL DEFAULT '',
+    unit            TEXT    NOT NULL DEFAULT 'عدد',
+    note            TEXT    NOT NULL DEFAULT '',
+    stock           INTEGER NOT NULL DEFAULT 0,
+    avg_cost        INTEGER NOT NULL DEFAULT 0,
     last_buy_price  INTEGER NOT NULL DEFAULT 0,
     last_sale_price INTEGER NOT NULL DEFAULT 0,
-    archived      INTEGER NOT NULL DEFAULT 0,
-    created_at    TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+    sell_price      INTEGER NOT NULL DEFAULT 0,
+    archived        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_products_archived ON products(archived);
 
@@ -209,9 +210,15 @@ def _migrate_1_to_2(conn: sqlite3.Connection) -> None:
         conn.execute(sql)
 
 
+def _migrate_2_to_3(conn: sqlite3.Connection) -> None:
+    """۲ → ۳ : افزودن قیمت فروش پیشفروش به کالاها."""
+    add_column_if_missing(conn, "products", "sell_price", "INTEGER NOT NULL DEFAULT 0")
+
+
 # نگاشت: از نسخه → (توضیح فارسی، تابع مهاجرت)
 MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     1: ("افزودن دفتر خدمات و هزینه‌ها", _migrate_1_to_2),
+    2: ("افزودن قیمت فروش پیشفروش", _migrate_2_to_3),
 }
 
 

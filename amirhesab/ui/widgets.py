@@ -813,9 +813,20 @@ class LineEditDialog(Dialog):
         self.qty.pack(side="right", padx=(0, 16), ipady=3)
         ttk.Label(row, text=price_label + ":", style="Field.TLabel").pack(side="right",
                                                                          padx=(0, 4))
-        self.price = MoneyEntry(row, value=int(line.get("unit_price") or 0), width=16,
-                                on_enter=self._save)
-        self.price.pack(side="right", ipady=3)
+        self.price = MoneyEntry(row, value=int(line.get("unit_price") or 0), width=12,
+                                on_enter=lambda: getattr(self, 'sell_price').focus_set() if hasattr(self, 'sell_price') else self._save)
+        self.price.pack(side="right", padx=(0, 12), ipady=3)
+        if allow_new or line.get('product_id'):
+            ttk.Label(row, text="قیمت فروش:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+            sell = 0
+            if line.get('sell_price') is not None:
+                sell = int(line.get('sell_price') or 0)
+            elif line.get('product_id'):
+                prod = store.product(int(line.get('product_id')))
+                if prod:
+                    sell = int(prod.get('sell_price') or 0)
+            self.sell_price = MoneyEntry(row, value=sell, width=12, on_enter=self._save)
+            self.sell_price.pack(side="right", ipady=3)
 
         self.hint = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
         self.hint.pack(anchor="e", fill="x", pady=(10, 0))
@@ -866,4 +877,6 @@ class LineEditDialog(Dialog):
             "unit_price": price,
             "is_new": product is None,
         }
+        if hasattr(self, 'sell_price'):
+            self.result["sell_price"] = int(self.sell_price.get_value(0) or 0)
         self.destroy()

@@ -7,6 +7,7 @@ from tkinter import filedialog, ttk
 from typing import Any, Dict, Optional
 
 from ..core.services import DuplicateProduct, StoreError
+from ..core import printing
 from .theme import COLORS, fonts
 from .widgets import (Card, Dialog, MoneyEntry, QtyEntry, SortableTree, confirm, error,
                       info, make_scroll_tree, warn)
@@ -78,24 +79,27 @@ class InventoryTab(ttk.Frame):
         ttk.Button(row2, text="🗄 آرشیو/بازگرداندن", command=self.toggle_archive).pack(side="right")
         ttk.Button(row2, text="🗑 حذف کالا", style="Danger.TButton",
                    command=self.delete_product).pack(side="right", padx=6)
+        ttk.Button(row2, text="🖶 چاپ فهرست", command=self.print_inventory).pack(side="left", padx=6)
         ttk.Button(row2, text="⬇️ خروجی CSV", command=self.export_csv).pack(side="left")
 
     def _build_table(self):
         card = Card(self, "")
         card.pack(fill="both", expand=True, pady=(10, 0))
         columns = [
-            {"key": "name", "title": "کالا", "width": 280, "anchor": "e"},
-            {"key": "brand", "title": "برند / شرکت", "width": 140, "anchor": "e"},
-            {"key": "category", "title": "دسته", "width": 100, "anchor": "e"},
-            {"key": "stock", "title": "موجودی", "width": 90, "anchor": "center",
+            {"key": "name", "title": "کالا", "width": 240, "anchor": "e"},
+            {"key": "brand", "title": "برند / شرکت", "width": 120, "anchor": "e"},
+            {"key": "category", "title": "دسته", "width": 90, "anchor": "e"},
+            {"key": "stock", "title": "موجودی", "width": 80, "anchor": "center",
              "sort": "stock_raw", "numeric": True},
-            {"key": "avg", "title": "میانگین قیمت خرید", "width": 140, "anchor": "center",
+            {"key": "avg", "title": "میانگین قیمت خرید", "width": 120, "anchor": "center",
              "sort": "avg_raw", "numeric": True},
-            {"key": "last_buy", "title": "آخرین قیمت خرید", "width": 130, "anchor": "center",
+            {"key": "sell", "title": "قیمت فروش", "width": 120, "anchor": "center",
+             "sort": "sell_raw", "numeric": True},
+            {"key": "last_buy", "title": "آخرین قیمت خرید", "width": 120, "anchor": "center",
              "sort": "last_buy_raw", "numeric": True},
-            {"key": "last_sale", "title": "آخرین قیمت فروش", "width": 130, "anchor": "center",
+            {"key": "last_sale", "title": "آخرین قیمت فروش", "width": 120, "anchor": "center",
              "sort": "last_sale_raw", "numeric": True},
-            {"key": "value", "title": "ارزش موجودی", "width": 140, "anchor": "center",
+            {"key": "value", "title": "ارزش موجودی", "width": 130, "anchor": "center",
              "sort": "value_raw", "numeric": True},
             {"key": "unit", "title": "واحد", "width": 60, "anchor": "center"},
         ]
@@ -167,7 +171,8 @@ class InventoryTab(ttk.Frame):
     def _kardex_window(self, product: Dict[str, Any]):
         product = self.store.product(int(product["id"])) or product
         dlg = Dialog(self, f"کاردکس: {product['name']}")
-        dlg.geometry("900x520")
+        dlg.geometry("900x560")
+        dlg.resizable(True, True)
 
         summary = ttk.Label(
             dlg.body,
@@ -261,6 +266,39 @@ class InventoryTab(ttk.Frame):
             return
         info(self, "خروجی آماده شد", f"فایل ذخیره شد:\n{path}")
 
+    def print_inventory(self):
+        # انتخاب سایز کاغذ
+        paper = "A4"
+        try:
+            from tkinter import simpledialog
+            choice = simpledialog.askstring(
+                "سایز کاغذ", "سایز کاغذ را انتخاب کنید: A4 یا A5", parent=self,
+                initialvalue="A4")
+            if choice:
+                paper = choice.strip().upper()
+                if paper not in ("A4", "A5"):
+                    paper = "A4"
+        except Exception:
+            pass
+        try:
+            sort_key = dict(SORT_OPTIONS).get(self.sort_var.get(), "name")
+            rows_data = self.store.inventory_rows(
+                query=self.search_entry.get().strip(),
+                sort=sort_key,
+                include_archived=self._show_archived.get(),
+                only_in_stock=self._only_in_stock.get())
+            products = []
+            for p in rows_data:
+                products.append({
+                    "name": p["name"],
+                    "brand": p["brand"],
+                    "stock": p["stock"],
+                    "avg_cost": p["avg_cost"],
+                })
+            printing.print_inventory(products, self.fmt, paper=paper)
+        except Exception as exc:
+            error(self, "چاپ ممکن نشد", str(exc))
+
     # ------------------------------------------------------------------ بروزرسانی
     def refresh(self):
         self.store.products(refresh=True)
@@ -294,11 +332,13 @@ class InventoryTab(ttk.Frame):
                 "category": product["category"] or "—",
                 "stock": self.fmt.qty(stock),
                 "avg": self.fmt.money(product["avg_cost"]),
+                "sell": self.fmt.money(product.get("sell_price") or 0),
                 "last_buy": self.fmt.money(product["last_buy_price"]),
                 "last_sale": self.fmt.money(product["last_sale_price"]),
                 "value": self.fmt.money(value),
                 "unit": product["unit"],
                 "stock_raw": stock, "avg_raw": product["avg_cost"],
+                "sell_raw": int(product.get("sell_price") or 0),
                 "last_buy_raw": product["last_buy_price"],
                 "last_sale_raw": product["last_sale_price"], "value_raw": value,
                 "__tags": tuple(tags),
@@ -341,6 +381,12 @@ class ProductFormDialog(Dialog):
         self.unit_var = tk.StringVar(value=(product["unit"] if product else "عدد"))
         ttk.Combobox(body, values=UNITS, textvariable=self.unit_var, justify="right",
                      state="readonly").pack(anchor="e", fill="x")
+        # قیمت فروش پیشفروش
+        sell_row = ttk.Frame(body, style="Card.TFrame")
+        sell_row.pack(fill="x", pady=(8, 0))
+        ttk.Label(sell_row, text="قیمت فروش پیشفروش (تومان):", style="Field.TLabel").pack(side="right")
+        self.sell_price_entry = MoneyEntry(sell_row, value=int(product.get("sell_price") or 0) if product else 0, width=14)
+        self.sell_price_entry.pack(side="right", padx=(6, 0), ipady=3)
         self.note_entry = self._row(body, "توضیح (اختیاری)", 30,
                                     "" if is_new else product["note"])
 
@@ -376,11 +422,13 @@ class ProductFormDialog(Dialog):
             self.name_entry.focus_set()
             return
         try:
+            sell_price = self.sell_price_entry.get_value(0) or 0 if hasattr(self, 'sell_price_entry') else 0
             pid = self.store.save_product(
                 name, brand=self.brand_entry.get().strip(),
                 category=self.category_entry.get().strip(),
                 unit=self.unit_var.get(), note=self.note_entry.get().strip(),
-                pid=int(self.product["id"]) if self.product else None)
+                pid=int(self.product["id"]) if self.product else None,
+                sell_price=sell_price)
         except DuplicateProduct as exc:
             error(self, "نام تکراری", str(exc))
             return

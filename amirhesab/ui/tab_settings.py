@@ -14,7 +14,7 @@ from ..core import jalali, security
 from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
                        list_backups)
 from ..core.services import StoreError
-from .theme import COLORS, fonts
+from .theme import COLORS, font_status, font_warning, fonts
 from .widgets import Card, Dialog, confirm, error, info, warn
 
 
@@ -334,16 +334,20 @@ class SettingsTab(ttk.Frame):
         invoices = self.store.db.value("SELECT COUNT(*) FROM invoices", (), 0)
         cash_count = self.store.db.value("SELECT COUNT(*) FROM cash_entries", (), 0)
         products = len(self.store.products())
-        self.about_label.configure(
-            text=(f"{APP_NAME}\nنسخهٔ برنامه: {VERSION}   •   "
-                  f"نسخهٔ ساختار اطلاعات: {self.store.db.schema_version} "
-                  f"(این برنامه تا {SCHEMA_VERSION})\n"
-                  "ساخته‌شده برای ویندوز ۱۰\n"
-                  f"کالاهای ثبت‌شده: {self.fmt.qty(products)}   •   "
-                  f"فاکتورها: {self.fmt.qty(invoices)}   •   "
-                  f"خدمات/هزینه‌ها: {self.fmt.qty(cash_count)}\n"
-                  "اطلاعات در یک فایل دیتابیس روی همین رایانه نگه‌داری می‌شود و "
-                  "با به‌روزرسانی برنامه حفظ می‌شود."))
+        about = (f"{APP_NAME}\nنسخهٔ برنامه: {VERSION}   •   "
+                 f"نسخهٔ ساختار اطلاعات: {self.store.db.schema_version} "
+                 f"(این برنامه تا {SCHEMA_VERSION})\n"
+                 "ساخته‌شده برای ویندوز ۱۰\n"
+                 f"کالاهای ثبت‌شده: {self.fmt.qty(products)}   •   "
+                 f"فاکتورها: {self.fmt.qty(invoices)}   •   "
+                 f"خدمات/هزینه‌ها: {self.fmt.qty(cash_count)}\n"
+                 "اطلاعات در یک فایل دیتابیس روی همین رایانه نگه‌داری می‌شود و "
+                 "با به‌روزرسانی برنامه حفظ می‌شود.\n"
+                 f"{font_status()}")
+        problem = font_warning()
+        if problem:
+            about += f"\n⚠️ {problem}"
+        self.about_label.configure(text=about)
         if self.store.has_pin():
             since = self.store.pin_set_at()
             self.pin_label.configure(

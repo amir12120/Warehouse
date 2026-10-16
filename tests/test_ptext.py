@@ -59,9 +59,31 @@ class TestNumbers(unittest.TestCase):
 
     def test_format(self):
         self.assertEqual(ptext.format_num(1250000), "1,250,000")
-        self.assertEqual(ptext.format_num(1250000, fa=True), "۱٬۲۵۰٬۰۰۰")
+        self.assertEqual(ptext.format_num(1250000, fa=True), "۱,۲۵۰,۰۰۰")
         self.assertEqual(ptext.format_num(0), "0")
         self.assertEqual(ptext.fa_digits("1405/07/22"), "۱۴۰۵/۰۷/۲۲")
+
+    def test_format_is_font_safe(self):
+        """خروجی قالب‌بندی اعداد فقط نویسه‌هایی دارد که هر فونتی رسم می‌کند.
+
+        جداکنندهٔ عربی «٬» (U+066C) در فونت‌های نمایشی قدیمی فارسی (مثل B Nazanin
+        با ۲۸۸ گلیف) وجود ندارد؛ ویندوز آن را از فونت دیگری می‌کشید و عدد
+        دو‌فونتی و ناخوانا می‌شد. حالا فقط ارقام، کاما و منفیِ لاتین چاپ می‌شود.
+        """
+        safe = set("0123456789۰۱۲۳۴۵۶۷۸۹,.-")
+        for value in (0, 7, -45000, 1250000, 10 ** 12, -987654321):
+            for fa in (False, True):
+                out = ptext.format_num(value, fa=fa)
+                self.assertTrue(set(out) <= safe, f"{out!r} نویسهٔ ناایمن دارد")
+        self.assertNotIn("\u066c", ptext.format_num(1250000, fa=True))
+        self.assertEqual(ptext.format_num(1250000, fa=True), "۱,۲۵۰,۰۰۰")
+
+    def test_numbers_survive_a_round_trip(self):
+        """هر عددی که برنامه نمایش می‌دهد باید همان را درست بخواند (هر دو حالت)."""
+        for value in (0, 5, 1250000, -45000):
+            for fa in (False, True):
+                text = ptext.format_num(value, fa=fa)
+                self.assertEqual(ptext.parse_int(text), value, f"خواندن {text!r}")
 
 
 if __name__ == "__main__":

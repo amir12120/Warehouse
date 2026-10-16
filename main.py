@@ -37,6 +37,20 @@ def _dpi_aware():
                 pass
 
 
+def _load_bundled_fonts() -> None:
+    """فونت‌های همراه برنامه (Vazirmatn) را برای همین اجرا فعال کن.
+
+    روی ویندوز این کار فونت را بدون نصب و بدون دسترسی مدیر فعال می‌کند؛ روی
+    سیستم‌های دیگر بی‌اثر است. اگر فونت پوشش کافی نداشته باشد هم برنامه کار
+    می‌کند و ``theme.font_warning()`` هشدار می‌دهد.
+    """
+    try:
+        from amirhesab.core import fontcheck
+        fontcheck.register_bundled()
+    except Exception:  # noqa: BLE001 - نبود فونت نباید برنامه را ببندد
+        pass
+
+
 def _emit(text: str):
     """چاپ در کنسول (اگر باشد) — در حالت پنجره‌ای stdout وجود ندارد.
 
@@ -185,6 +199,19 @@ def run_selftest() -> int:
 
         app = AmirApp(db_path=tmp / "selftest.db", start_hidden=True)
         store: Store = app.store
+
+        # --- فونت: فونتی که گلیف بعضی نویسه‌ها را ندارد، آن‌ها را به فونت دیگری
+        # می‌سپارد و رابط دو‌فونتی و اعداد ناخوانا می‌شوند.
+        from amirhesab.core import fontcheck as fontcheck_module
+        from amirhesab.ui import theme as theme_module
+
+        font_path = fontcheck_module.font_file(theme_module.FONT_FAMILY)
+        font_missing = fontcheck_module.missing_chars(font_path) if font_path else []
+        checks.append((
+            f"فونت «{theme_module.FONT_FAMILY}» همهٔ اعداد و نشانه‌ها را دارد"
+            + (f" (کمبود: {' '.join(font_missing[:5])})" if font_missing else ""),
+            not font_missing,
+        ))
 
         jy, jm, jd = jalali.today()
         store.add_purchase([
@@ -545,6 +572,7 @@ def run_core_selftest() -> int:
     import tempfile
 
     from amirhesab.core import db as db_module
+    from amirhesab.core import fontcheck
     from amirhesab.core import jalali
     from amirhesab.core.services import Store, StoreError
 
@@ -560,6 +588,18 @@ def run_core_selftest() -> int:
                        store.db.schema_version == db_module.SCHEMA_VERSION))
         checks.append(("جدول خدمات و هزینه‌ها ساخته شده است",
                        "cash_entries" in store.db._table_names()))
+
+        # --- فونت همراه برنامه: ضامن اینکه هر انتشار فونت کاملی را با خود دارد.
+        # این بررسی به پنجره نیاز ندارد، پس روی سرور ساخت و روی exe ساخته‌شده
+        # (که فونت را در _MEIPASS دارد) هم اجرا می‌شود.
+        fonts = fontcheck.bundled_fonts()
+        gaps = {family: chars for family, chars in
+                ((family, fontcheck.missing_chars(path))
+                 for family, path in fonts.items()) if chars}
+        checks.append(("فونت فارسی همراه برنامه هست (Vazirmatn)",
+                       "Vazirmatn" in fonts))
+        checks.append(("فونت همراه برنامه همهٔ اعداد و نشانه‌های رابط را رسم می‌کند",
+                       bool(fonts) and not gaps))
 
         jy, jm, jd = jalali.today()
         store.add_purchase([
@@ -741,6 +781,7 @@ def main(argv=None) -> int:
         return run_core_selftest()
 
     _dpi_aware()
+    _load_bundled_fonts()   # پیش از ساخته شدن پنجره، تا Tk فونت را ببیند
     if options["selftest"]:
         return run_selftest()
     try:
