@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from . import jalali, security
-from .db import Database
+from .db import Database, normalize_key
 from .ptext import (clean_display_name, normalize, normalize_name_key,
                     to_latin_digits)
 from .search import find_by_norm, has_exact, search_products
@@ -22,6 +22,10 @@ SETTING_DEFAULTS = {
     "fa_digits": "1",          # نمایش اعداد فارسی
     "low_stock": "2",          # آستانهٔ هشدار کم‌موجودی
 }
+
+# روش ارزش‌گذاری انبار (مثل ERPNext): میانگین متحرک یا اولین ورود، اولین خروج
+VALUATION_METHODS = {"moving": "میانگین متحرک", "fifo": "اولین ورود، اولین خروج"}
+DEFAULT_VALUATION = "moving"
 
 
 CASH_KINDS = {"expense": "هزینه", "service": "خدمت"}
@@ -61,6 +65,14 @@ class InsufficientStock(StoreError):
         names = "، ".join(f"{d['name']} (موجودی {d['stock']}، درخواست {d['qty']})"
                           for d in details)
         super().__init__("موجودی انبار کافی نیست: " + names)
+
+
+class DuplicateWarehouse(StoreError):
+    pass
+
+
+class WarehouseInUse(StoreError):
+    pass
 
 
 class Store:
@@ -196,6 +208,374 @@ class Store:
         except ValueError:
             return 2
 
+    # ------------------------------------------------------------ انبارها
+    def warehouses(self, include_archived: bool = False) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM warehouses"
+        if not include_archived:
+            sql += " WHERE archived=0"
+        sql += " ORDER BY is_default DESC, name"
+        return [dict(r) for r in self.db.query(sql)]
+
+    def warehouse(self, wid: int) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM warehouses WHERE id=?", (int(wid),))
+        return dict(row) if row else None
+
+    def default_warehouse(self) -> Dict[str, Any]:
+        row = self.db.one("SELECT * FROM warehouses WHERE is_default=1")
+        if row:
+            return dict(row)
+        row = self.db.one("SELECT * FROM warehouses ORDER BY id LIMIT 1")
+        if row:
+            return dict(row)
+        # آخرین راه: ساخت انبار پیش‌فرض (فقط اگر واقعاً هیچ انباری نباشد)
+        wid = self.save_warehouse("انبار اصلی", set_default=True)
+        return dict(self.db.one("SELECT * FROM warehouses WHERE id=?", (wid,)))
+
+    def default_warehouse_id(self) -> int:
+        return int(self.default_warehouse()["id"])
+
+    def resolve_warehouse_id(self, warehouse_id: Optional[int] = None) -> int:
+        """تبدیل ورودی اختیاری به شناسهٔ انبار معتبر؛ None یعنی انبار پیش‌فرض."""
+        if warehouse_id is None:
+            return self.default_warehouse_id()
+        row = self.db.one("SELECT id FROM warehouses WHERE id=?", (int(warehouse_id),))
+        if not row:
+            raise StoreError("انبار انتخاب‌شده پیدا نشد.")
+        return int(warehouse_id)
+
+    def save_warehouse(self, name: str, note: str = "", wid: Optional[int] = None,
+                       set_default: bool = False) -> int:
+        """ساخت یا ویرایش انبار؛ نام تکراری و خالی قابل قبول نیست."""
+        display = clean_display_name(name)
+        if not display:
+            raise StoreError("نام انبار نمی‌تواند خالی باشد.")
+        key = normalize_key(display)
+        clash = self.db.one("SELECT id, name FROM warehouses WHERE norm=? AND id IS NOT ?",
+                            (key, wid))
+        if clash:
+            raise DuplicateWarehouse(f"انبار دیگری با همین نام ثبت شده است: «{clash['name']}»")
+        with self.db.transaction():
+            if wid:
+                self.db.conn.execute(
+                    "UPDATE warehouses SET name=?, norm=?, note=? WHERE id=?",
+                    (display, key, note.strip(), int(wid)))
+            else:
+                cur = self.db.conn.execute(
+                    "INSERT INTO warehouses(name, norm, note) VALUES(?, ?, ?)",
+                    (display, key, note.strip()))
+                wid = int(cur.lastrowid)
+            if set_default or not self.db.conn.execute(
+                    "SELECT 1 FROM warehouses WHERE is_default=1 LIMIT 1").fetchone():
+                self.db.conn.execute("UPDATE warehouses SET is_default=0")
+                self.db.conn.execute("UPDATE warehouses SET is_default=1 WHERE id=?",
+                                     (int(wid),))
+        return int(wid)
+
+    def set_warehouse_archived(self, wid: int, archived: bool) -> None:
+        """آرشیو کردن انبار (حذف نمی‌شود؛ فقط از انتخاب کنار می‌رود)."""
+        row = self.warehouse(int(wid))
+        if not row:
+            raise StoreError("انبار پیدا نشد.")
+        if archived and row["is_default"]:
+            raise StoreError("انبار پیش‌فرض را نمی‌توان آرشیو کرد؛ اول انبار دیگری را "
+                             "پیش‌فرض کنید.")
+        self.db.execute("UPDATE warehouses SET archived=? WHERE id=?",
+                        (1 if archived else 0, int(wid)))
+
+    def delete_warehouse(self, wid: int) -> None:
+        """حذف انبار — فقط اگر هیچ گردشی نداشته باشد (مثل حذف کالا)."""
+        row = self.warehouse(int(wid))
+        if not row:
+            raise StoreError("انبار پیدا نشد.")
+        if row["is_default"]:
+            raise StoreError("انبار پیش‌فرض را نمی‌توان حذف کرد.")
+        used = int(self.db.value(
+            "SELECT COUNT(*) FROM movements WHERE warehouse_id=?", (int(wid),), 0))
+        if used:
+            raise WarehouseInUse(
+                f"انبار «{row['name']}» در {self.fmt_qty(used)} گردش انبار استفاده شده و "
+                "حذفش سابقهٔ فروش و سود را خراب می‌کند.\n\n"
+                "به‌جای حذف، «آرشیو» کنید تا از انتخاب‌ها کنار برود ولی سابقه بماند.")
+        with self.db.transaction():
+            self.db.conn.execute("DELETE FROM warehouse_stock WHERE warehouse_id=?",
+                                 (int(wid),))
+            self.db.conn.execute("DELETE FROM warehouses WHERE id=?", (int(wid),))
+
+    @staticmethod
+    def fmt_qty(value: int) -> str:
+        return f"{int(value):,}".replace(",", "،")
+
+    def set_default_warehouse(self, wid: int) -> None:
+        row = self.warehouse(int(wid))
+        if not row:
+            raise StoreError("انبار پیدا نشد.")
+        with self.db.transaction():
+            self.db.conn.execute("UPDATE warehouses SET is_default=0")
+            self.db.conn.execute("UPDATE warehouses SET is_default=1 WHERE id=?",
+                                 (int(wid),))
+
+    def stock_in_warehouse(self, product_id: int, warehouse_id: int) -> Dict[str, Any]:
+        """موجودی و بهای تمام‌شدهٔ یک کالا در یک انبار (از خلاصهٔ warehouse_stock)."""
+        row = self.db.one(
+            "SELECT qty, avg_cost, value FROM warehouse_stock "
+            "WHERE product_id=? AND warehouse_id=?",
+            (int(product_id), int(warehouse_id)))
+        if not row:
+            return {"qty": 0, "avg_cost": 0, "value": 0}
+        return {"qty": int(row["qty"]), "avg_cost": int(row["avg_cost"]),
+                "value": int(row["value"])}
+
+    def warehouse_stock_rows(self, warehouse_id: Optional[int] = None,
+                             include_archived: bool = False) -> List[Dict[str, Any]]:
+        """فهرست کالاها با موجودی یک انبار (یا جمع همهٔ انبارها اگر None باشد)."""
+        archived_sql = "" if include_archived else " AND p.archived=0"
+        if warehouse_id is None:
+            rows = self.db.query(
+                "SELECT p.*, p.id AS product_id, p.stock AS qty, "
+                "       p.avg_cost AS unit_cost, (p.stock * p.avg_cost) AS stock_value "
+                "FROM products p WHERE 1=1" + archived_sql + " ORDER BY p.name")
+        else:
+            rows = self.db.query(
+                "SELECT p.*, p.id AS product_id, COALESCE(w.qty, 0) AS qty, "
+                "       COALESCE(w.avg_cost, 0) AS unit_cost, "
+                "       COALESCE(w.value, 0) AS stock_value "
+                "FROM products p LEFT JOIN warehouse_stock w "
+                "  ON w.product_id=p.id AND w.warehouse_id=?"
+                " WHERE 1=1" + archived_sql + " ORDER BY p.name",
+                (int(warehouse_id),))
+        return [dict(r) for r in rows]
+
+    def reorder_report(self, warehouse_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """کالاهایی که موجودی‌شان به حد سفارش رسیده یا از آن کمتر است.
+
+        حد سفارش روی کالا (products.reorder_level) ثبت می‌شود و موجودیِ همان
+        انبار (یا جمع انبارها) با آن مقایسه می‌شود.
+        """
+        rows = self.warehouse_stock_rows(warehouse_id=warehouse_id)
+        return [r for r in rows
+                if int(r.get("reorder_level") or 0) > 0 and int(r["qty"]) <= int(r["reorder_level"])]
+
+    def set_reorder_level(self, product_id: int, level: int) -> None:
+        level = max(0, int(level or 0))
+        self.db.execute("UPDATE products SET reorder_level=? WHERE id=?",
+                        (level, int(product_id)))
+        self._invalidate()
+
+    def set_valuation_method(self, product_id: int, method: str) -> None:
+        """روش ارزش‌گذاری انبار یک کالا (میانگین متحرک یا FIFO)."""
+        method = (method or DEFAULT_VALUATION).strip().lower()
+        if method not in VALUATION_METHODS:
+            raise StoreError("روش ارزش‌گذاری باید «میانگین متحرک» یا «FIFO» باشد.")
+        self.db.execute("UPDATE products SET valuation_method=? WHERE id=?",
+                        (method, int(product_id)))
+        self._invalidate()
+
+    def warehouse_summary(self) -> List[Dict[str, Any]]:
+        """خلاصهٔ هر انبار: تعداد کالا، تعداد کل، ارزش کل."""
+        out = []
+        for wh in self.warehouses(include_archived=True):
+            row = self.db.one(
+                "SELECT COUNT(*) AS items, COALESCE(SUM(qty), 0) AS qty, "
+                "       COALESCE(SUM(value), 0) AS value "
+                "FROM warehouse_stock WHERE warehouse_id=?",
+                (int(wh["id"]),))
+            d = dict(wh)
+            d.update({"items": int(row["items"]), "qty": int(row["qty"]),
+                      "value": int(row["value"])})
+            out.append(d)
+        return out
+
+    def cardex(self, product_id: int, warehouse_id: Optional[int] = None,
+               limit: int = 500) -> List[Dict[str, Any]]:
+        """کاردکس یک کالا (در یک انبار یا همهٔ انبارها) با ماندهٔ جاری."""
+        sql = ("SELECT m.*, i.kind AS inv_kind, i.party AS party "
+               "FROM movements m LEFT JOIN invoices i ON i.id = m.invoice_id "
+               "WHERE m.product_id=?")
+        params: List[Any] = [int(product_id)]
+        if warehouse_id is not None:
+            sql += " AND m.warehouse_id=?"
+            params.append(int(warehouse_id))
+        sql += " ORDER BY m.id"
+        rows = self.db.query(sql, tuple(params))
+        out: List[Dict[str, Any]] = []
+        balance = 0
+        for m in rows:
+            qty = int(m["qty_delta"])
+            balance += qty
+            out.append({
+                "jdate": m["jdate"], "kind": m["kind"], "qty": qty,
+                "unit_price": int(m["unit_price"] or 0),
+                "unit_cost": int(m["unit_cost"] or 0),
+                "warehouse_id": int(m["warehouse_id"] or 1),
+                "party": m["party"] or "", "note": m["note"] or "",
+                "balance": balance,
+            })
+        return out[-limit:]
+
+    # ------------------------------------------------------------ مغایرت‌گیری
+    def reconcile_preview(self, warehouse_id: int) -> List[Dict[str, Any]]:
+        """موجودی دفتری هر کالا در یک انبار — برای شمارش فیزیکی."""
+        rows = self.db.query(
+            "SELECT p.id AS product_id, p.name AS name, p.unit AS unit, "
+            "       COALESCE(w.qty, 0) AS ledger_qty, COALESCE(w.avg_cost, 0) AS unit_cost "
+            "FROM products p LEFT JOIN warehouse_stock w "
+            "  ON w.product_id=p.id AND w.warehouse_id=? "
+            "WHERE p.archived=0 AND COALESCE(w.qty, 0) > 0 ORDER BY p.name",
+            (int(warehouse_id),))
+        return [dict(r) for r in rows]
+
+    def post_reconcile(self, warehouse_id: int, counts: Dict[int, int],
+                       jy: Optional[int] = None, jm: Optional[int] = None,
+                       jd: Optional[int] = None, note: str = "") -> Dict[str, Any]:
+        """ثبت نتیجهٔ شمارش انبار: اختلاف هر کالا به‌صورت یک گردش «adjust" ثبت می‌شود.
+
+        counts: نگاشت product_id → تعداد شمارش‌شدهٔ واقعی. کالاهایی که در counts
+        نیایند دست‌نخورده می‌مانند (یعنی شمارش نشده‌اند).
+        """
+        wid = self.resolve_warehouse_id(warehouse_id)
+        if not counts:
+            raise StoreError("هیچ شمارشی ثبت نشده است.")
+        if jy is None or jm is None or jd is None:
+            jy, jm, jd = jalali.today()
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+
+        prepared: List[Dict[str, Any]] = []
+        for pid_raw, counted_raw in counts.items():
+            pid = int(pid_raw)
+            counted = int(counted_raw)
+            prod = self.product(pid)
+            if not prod:
+                raise StoreError("کالای انتخاب‌شده در انبار پیدا نشد.")
+            ledger = int(self.stock_in_warehouse(pid, wid)["qty"])
+            diff = counted - ledger
+            if diff == 0:
+                continue
+            prepared.append({"product_id": pid, "name": prod["name"],
+                             "ledger_qty": ledger, "counted_qty": counted,
+                             "diff": diff,
+                             "unit_cost": int(prod["avg_cost"] or 0)})
+        if not prepared:
+            return {"changed": False, "lines": 0, "warehouse_id": wid,
+                    "jdate": jdate, "total_diff_value": 0}
+
+        total_diff_value = 0
+        with self._tx():
+            cur = self._x(
+                "INSERT INTO reconcile(warehouse_id, gdate, jdate, jyear, jmonth, note) "
+                "VALUES(?, ?, ?, ?, ?, ?)",
+                (wid, gdate, jdate, jy, jm, note.strip()))
+            rec_id = int(cur.lastrowid)
+            for row in prepared:
+                cur = self._x(
+                    "INSERT INTO adjust(product_id, qty_delta, unit_cost, gdate, jdate, "
+                    "jyear, jmonth, note, warehouse_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (row["product_id"], row["diff"], row["unit_cost"], gdate, jdate,
+                     jy, jm, f"مغایرت‌گیری {jdate}", wid))
+                adjust_id = int(cur.lastrowid)
+                self._x(
+                    "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                    "gdate, jdate, jyear, jmonth, adjust_id, note, warehouse_id) "
+                    "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (row["product_id"], row["diff"], row["unit_cost"], row["unit_cost"],
+                     gdate, jdate, jy, jm, adjust_id, f"مغایرت‌گیری {jdate}", wid))
+                self._x(
+                    "INSERT INTO reconcile_lines(reconcile_id, product_id, ledger_qty, "
+                    "counted_qty, diff, unit_cost, adjust_id) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (rec_id, row["product_id"], row["ledger_qty"], row["counted_qty"],
+                     row["diff"], row["unit_cost"], adjust_id))
+                total_diff_value += row["diff"] * row["unit_cost"]
+                self._recalc_with(row["product_id"])
+        return {"changed": True, "reconcile_id": rec_id, "lines": len(prepared),
+                "warehouse_id": wid, "jdate": jdate, "total_diff_value": total_diff_value}
+
+    def reconcile_history(self, warehouse_id: Optional[int] = None,
+                          limit: int = 50) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM reconcile"
+        params: List[Any] = []
+        if warehouse_id is not None:
+            sql += " WHERE warehouse_id=?"
+            params.append(int(warehouse_id))
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(int(limit))
+        out = []
+        for r in self.db.query(sql, tuple(params)):
+            d = dict(r)
+            d["lines"] = int(self.db.value(
+                "SELECT COUNT(*) FROM reconcile_lines WHERE reconcile_id=?",
+                (int(r["id"]),), 0))
+            d["diff_qty"] = int(self.db.value(
+                "SELECT COALESCE(SUM(diff), 0) FROM reconcile_lines WHERE reconcile_id=?",
+                (int(r["id"]),), 0))
+            out.append(d)
+        return out
+
+    # ------------------------------------------------------------ واحد شمارش
+    def uoms(self) -> List[Dict[str, Any]]:
+        return [dict(r) for r in self.db.query("SELECT * FROM uom ORDER BY name")]
+
+    def save_uom(self, name: str, uid: Optional[int] = None) -> int:
+        """ساخت یا ویرایش واحد شمارش (مثلاً عدد، کارتن، بسته)."""
+        display = clean_display_name(name)
+        if not display:
+            raise StoreError("نام واحد نمی‌تواند خالی باشد.")
+        key = normalize_key(display)
+        clash = self.db.one("SELECT id FROM uom WHERE norm=? AND id IS NOT ?", (key, uid))
+        if clash:
+            raise StoreError(f"واحد دیگری با همین نام ثبت شده است: «{display}»")
+        if uid:
+            self.db.execute("UPDATE uom SET name=?, norm=? WHERE id=?",
+                            (display, key, int(uid)))
+            return int(uid)
+        cur = self.db.execute("INSERT INTO uom(name, norm) VALUES(?, ?)", (display, key))
+        return int(cur.lastrowid)
+
+    def set_product_uom(self, product_id: int, name: str, factor: float) -> Dict[str, Any]:
+        """ثبت یک واحد شمارش فرعی برای کالا با ضریب تبدیل به واحد پایه.
+
+        مثلاً برای «کلگی» واحد پایه «عدد» است و یک «کارتن» با ضریب ۱۲ ثبت می‌شود؛
+        هنگام خرید/فروش می‌توان با این ضریب تبدیل کرد.
+        """
+        display = clean_display_name(name)
+        if not display:
+            raise StoreError("نام واحد نمی‌تواند خالی باشد.")
+        try:
+            factor_value = float(factor)
+        except (TypeError, ValueError):
+            raise StoreError("ضریب تبدیل باید عدد باشد.")
+        if factor_value <= 0:
+            raise StoreError("ضریب تبدیل باید بزرگ‌تر از صفر باشد.")
+        key = normalize_key(display)
+        with self.db.transaction():
+            self.db.conn.execute(
+                "INSERT INTO product_uom(product_id, name, norm, factor) VALUES(?, ?, ?, ?) "
+                "ON CONFLICT(product_id, norm) DO UPDATE SET name=excluded.name, "
+                "factor=excluded.factor",
+                (int(product_id), display, key, factor_value))
+        return {"product_id": int(product_id), "name": display, "factor": factor_value}
+
+    def product_uoms(self, product_id: int) -> List[Dict[str, Any]]:
+        return [dict(r) for r in self.db.query(
+            "SELECT * FROM product_uom WHERE product_id=? ORDER BY factor, name",
+            (int(product_id),))]
+
+    def delete_product_uom(self, product_id: int, uid: int) -> None:
+        self.db.execute("DELETE FROM product_uom WHERE id=? AND product_id=?",
+                        (int(uid), int(product_id)))
+
+    def convert_qty(self, product_id: int, qty: float, from_uom: str) -> int:
+        """تبدیل تعداد از یک واحد شمارش به واحد پایهٔ کالا (عدد صحیح)."""
+        key = normalize_key(from_uom)
+        base = self.product(int(product_id)) or {}
+        base_key = normalize_key(base.get("unit") or "")
+        if not key or key == base_key:
+            return int(round(qty))
+        row = self.db.one("SELECT factor FROM product_uom WHERE product_id=? AND norm=?",
+                          (int(product_id), key))
+        if not row:
+            raise StoreError(f"واحد «{from_uom}» برای این کالا ثبت نشده است.")
+        return int(round(float(qty) * float(row["factor"])))
+
     # ------------------------------------------------------------ رمز ورود
     def has_pin(self) -> bool:
         """آیا برای برنامه رمز ورود گذاشته شده است؟"""
@@ -315,10 +695,12 @@ class Store:
 
     # -------------------------------------------------- فاکتور خرید (ورود کالا)
     def add_purchase(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
-                     party: str = "", invoice_no: str = "", note: str = "") -> Dict[str, Any]:
+                     party: str = "", invoice_no: str = "", note: str = "",
+                     warehouse_id: Optional[int] = None) -> Dict[str, Any]:
         """ثبت فاکتور خرید: موجودی زیاد می‌شود و میانگین قیمت خرید به‌روز می‌شود."""
         if not items:
             raise StoreError("فاکتور هیچ سطری ندارد.")
+        wh_id = self.resolve_warehouse_id(warehouse_id)
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         total = 0
@@ -353,9 +735,10 @@ class Store:
             number = (to_latin_digits(invoice_no.strip())
                       or self._allocate_invoice_no("buy", jy))
             cur = self._x(
-                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, total) "
-                "VALUES('buy', ?, ?, ?, ?, ?, ?, ?, ?)",
-                (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total))
+                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, "
+                "total, warehouse_id) "
+                "VALUES('buy', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total, wh_id))
             invoice_id = int(cur.lastrowid)
 
             for row in prepared:
@@ -366,23 +749,26 @@ class Store:
                     (invoice_id, row["product_id"], row["qty"], row["unit_price"], line_total))
                 self._x(
                     "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                    "gdate, jdate, jyear, jmonth, invoice_id, note) "
-                    "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                    "gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id) "
+                    "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
                     (row["product_id"], row["qty"], row["unit_price"], gdate, jdate, jy, jm,
-                     invoice_id, party.strip()))
+                     invoice_id, party.strip(), wh_id))
                 # موجودی و میانگین از روی همان گردش‌های ثبت‌شده حساب می‌شود
                 self._recalc_with(int(row["product_id"]))
             self._invalidate()
         return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
-                "lines": len(prepared), "new_products": new_products, "jdate": jdate}
+                "lines": len(prepared), "new_products": new_products, "jdate": jdate,
+                "warehouse_id": wh_id}
 
     # -------------------------------------------------- فاکتور فروش
     def add_sale(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
                  party: str = "", invoice_no: str = "", note: str = "",
-                 allow_negative: bool = False) -> Dict[str, Any]:
+                 allow_negative: bool = False,
+                 warehouse_id: Optional[int] = None) -> Dict[str, Any]:
         """ثبت فروش: موجودی کم می‌شود، سود با قیمت خرید همان لحظه قفل می‌شود."""
         if not items:
             raise StoreError("فاکتور هیچ سطری ندارد.")
+        wh_id = self.resolve_warehouse_id(warehouse_id)
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
 
@@ -408,18 +794,19 @@ class Store:
         problems = []
         for pid, qty in needed.items():
             prod = self.product(pid)
-            if int(prod["stock"]) < qty:
-                problems.append({"name": prod["name"], "qty": qty, "stock": int(prod["stock"])})
+            wh_qty = int(self.stock_in_warehouse(int(pid), wh_id)["qty"])
+            if wh_qty < qty:
+                problems.append({"name": prod["name"], "qty": qty, "stock": wh_qty})
         if problems and not allow_negative:
             raise InsufficientStock(problems)
 
         total = 0
         total_cost = 0
         profit_total = 0
-        # عکس‌برداری از قیمت خرید قبل از هر تغییر
+        # عکس‌برداری از قیمت خرید قبل از هر تغییر (برای همان انبار)
         for row in prepared:
             prod = self.product(row["product_id"])
-            unit_cost = int(prod["avg_cost"] or prod["last_buy_price"] or 0)
+            unit_cost = self.unit_cost_for_sale(int(row["product_id"]), wh_id, row["qty"])
             row["unit_cost"] = unit_cost
             row["total"] = row["qty"] * row["unit_price"]
             row["profit"] = (row["unit_price"] - unit_cost) * row["qty"]
@@ -433,9 +820,10 @@ class Store:
                       or self._allocate_invoice_no("sell", jy))
             cur = self._x(
                 "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, "
-                "total, total_cost, profit) VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "total, total_cost, profit, warehouse_id) "
+                "VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (gdate, jdate, jy, jm, party.strip(), number, note.strip(),
-                 total, total_cost, profit_total))
+                 total, total_cost, profit_total, wh_id))
             invoice_id = int(cur.lastrowid)
 
             for row in prepared:
@@ -446,21 +834,22 @@ class Store:
                      row["unit_cost"], row["total"], row["profit"]))
                 self._x(
                     "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                    "gdate, jdate, jyear, jmonth, invoice_id, note) "
-                    "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    "gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id) "
+                    "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (row["product_id"], -row["qty"], row["unit_price"], row["unit_cost"],
-                     gdate, jdate, jy, jm, invoice_id, party.strip()))
+                     gdate, jdate, jy, jm, invoice_id, party.strip(), wh_id))
                 self._recalc_with(int(row["product_id"]))
             self._invalidate()
         return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
                 "profit": profit_total, "cost": total_cost, "lines": len(prepared),
-                "jdate": jdate, "negative": bool(problems)}
+                "jdate": jdate, "negative": bool(problems), "warehouse_id": wh_id}
 
     # -------------------------------------------------- ویرایش فاکتور خرید/فروش
     def update_invoice(self, invoice_id: int, items: Sequence[Dict[str, Any]],
                        jy: int, jm: int, jd: int, party: str = "", note: str = "",
                        invoice_no: Optional[str] = None,
-                       allow_negative: bool = False) -> Dict[str, Any]:
+                       allow_negative: bool = False,
+                       warehouse_id: Optional[int] = None) -> Dict[str, Any]:
         """ویرایش فاکتور خرید یا فروش.
 
         سطرهای قبلی پاک و سطرهای تازه نوشته می‌شوند؛ بعد موجودی و میانگین قیمت
@@ -474,6 +863,8 @@ class Store:
             raise StoreError("فاکتور هیچ سطری ندارد.")
         kind = inv["kind"]
         is_sell = kind == "sell"
+        wh_id = self.resolve_warehouse_id(
+            warehouse_id if warehouse_id is not None else inv.get("warehouse_id"))
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         old_products = [int(r["product_id"]) for r in self.db.query(
@@ -516,16 +907,15 @@ class Store:
                 problems = []
                 for pid, qty in needed.items():
                     prod = self.product(pid)
-                    if int(prod["stock"]) < qty:
-                        problems.append({"name": prod["name"], "qty": qty,
-                                         "stock": int(prod["stock"])})
+                    wh_qty = int(self.stock_in_warehouse(int(pid), wh_id)["qty"])
+                    if wh_qty < qty:
+                        problems.append({"name": prod["name"], "qty": qty, "stock": wh_qty})
                 if problems and not allow_negative:
                     raise InsufficientStock(problems)
 
             for row in prepared:
                 if is_sell:
-                    prod = self.product(row["product_id"])
-                    unit_cost = int(prod["avg_cost"] or prod["last_buy_price"] or 0)
+                    unit_cost = self.unit_cost_for_sale(int(row["product_id"]), wh_id, row["qty"])
                     row["unit_cost"] = unit_cost
                     row["total"] = row["qty"] * row["unit_price"]
                     row["profit"] = (row["unit_price"] - unit_cost) * row["qty"]
@@ -539,10 +929,10 @@ class Store:
                          row["unit_cost"], row["total"], row["profit"]))
                     self._x(
                         "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                        "gdate, jdate, jyear, jmonth, invoice_id, note) "
-                        "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                        "gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id) "
+                        "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                         (row["product_id"], -row["qty"], row["unit_price"], row["unit_cost"],
-                         gdate, jdate, jy, jm, int(invoice_id), party.strip()))
+                         gdate, jdate, jy, jm, int(invoice_id), party.strip(), wh_id))
                 else:
                     row["total"] = row["qty"] * row["unit_price"]
                     total += row["total"]
@@ -553,10 +943,10 @@ class Store:
                          row["total"]))
                     self._x(
                         "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                        "gdate, jdate, jyear, jmonth, invoice_id, note) "
-                        "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?)",
+                        "gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id) "
+                        "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
                         (row["product_id"], row["qty"], row["unit_price"], gdate, jdate, jy, jm,
-                         int(invoice_id), party.strip()))
+                         int(invoice_id), party.strip(), wh_id))
                 self._recalc_with(int(row["product_id"]))
 
             number = (invoice_no or inv["invoice_no"] or "").strip()
@@ -564,9 +954,9 @@ class Store:
                 number = self._allocate_invoice_no(kind, jy)
             self._x(
                 "UPDATE invoices SET gdate=?, jdate=?, jyear=?, jmonth=?, party=?, invoice_no=?, "
-                "note=?, total=?, total_cost=?, profit=? WHERE id=?",
+                "note=?, total=?, total_cost=?, profit=?, warehouse_id=? WHERE id=?",
                 (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total,
-                 total_cost, profit_total, int(invoice_id)))
+                 total_cost, profit_total, wh_id, int(invoice_id)))
             self._invalidate()
         return {"invoice_id": int(invoice_id), "invoice_no": number, "kind": kind,
                 "total": total, "profit": profit_total, "cost": total_cost,
@@ -631,18 +1021,21 @@ class Store:
     def add_adjustment(self, product_id: int, new_qty: Optional[int] = None,
                        delta: Optional[int] = None, unit_cost: Optional[int] = None,
                        note: str = "", jy: Optional[int] = None, jm: Optional[int] = None,
-                       jd: Optional[int] = None) -> Dict[str, Any]:
-        """اصلاح موجودی (شمارش انبار) یا ورود موجودی اولیه."""
+                       jd: Optional[int] = None,
+                       warehouse_id: Optional[int] = None) -> Dict[str, Any]:
+        """اصلاح موجودی (شمارش انبار) یا ورود موجودی اولیه در یک انبار."""
         prod = self.product(int(product_id))
         if not prod:
             raise StoreError("کالا پیدا نشد.")
+        wh_id = self.resolve_warehouse_id(warehouse_id)
         if new_qty is None and delta is None:
             raise StoreError("مقدار جدید یا اختلاف موجودی لازم است.")
         if delta is None:
-            delta = int(new_qty) - int(prod["stock"])
+            delta = int(new_qty) - int(self.stock_in_warehouse(int(product_id), wh_id)["qty"])
         delta = int(delta)
         if delta == 0:
-            return {"changed": False, "product": prod["name"], "delta": 0}
+            return {"changed": False, "product": prod["name"], "delta": 0,
+                    "warehouse_id": wh_id}
         if jy is None or jm is None or jd is None:
             jy, jm, jd = jalali.today()
         gdate = jalali.gregorian_str_of(jy, jm, jd)
@@ -650,18 +1043,19 @@ class Store:
         with self._tx():
             cur = self._x(
                 "INSERT INTO adjust(product_id, qty_delta, unit_cost, gdate, jdate, jyear, "
-                "jmonth, note) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
+                "jmonth, note, warehouse_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(product_id), delta, int(unit_cost or 0), gdate, jdate, jy, jm,
-                 note.strip()))
+                 note.strip(), wh_id))
             adjust_id = int(cur.lastrowid)
             self._x(
                 "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                "gdate, jdate, jyear, jmonth, adjust_id, note) "
-                "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "gdate, jdate, jyear, jmonth, adjust_id, note, warehouse_id) "
+                "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (int(product_id), delta, int(unit_cost or 0), int(unit_cost or 0),
-                 gdate, jdate, jy, jm, adjust_id, note.strip()))
+                 gdate, jdate, jy, jm, adjust_id, note.strip(), wh_id))
             self._recalc_with(int(product_id))
         return {"changed": True, "product": prod["name"], "delta": delta,
+                "warehouse_id": wh_id,
                 "stock": self.product(int(product_id))["stock"]}
 
     # -------------------------------------------------- خدمات و هزینه‌ها
@@ -804,21 +1198,70 @@ class Store:
         return result
 
     def _recalc_with(self, pid: int) -> Dict[str, Any]:
-        """بازسازی موجودی/قیمت یک کالا با اتصال جاری (برای استفاده داخل تراکنش)."""
+        """بازسازی موجودی/قیمت یک کالا با اتصال جاری (برای استفاده داخل تراکنش).
+
+        گردش‌های انبار به تفکیک انبار بازپخش می‌شوند و خلاصهٔ هر انبار در
+        warehouse_stock نوشته می‌شود؛ جمع همهٔ انبارها روی products ثبت می‌شود.
+        """
+        prod = self.db.one("SELECT valuation_method FROM products WHERE id=?", (int(pid),))
+        method = (prod["valuation_method"] if prod else DEFAULT_VALUATION) or DEFAULT_VALUATION
         rows = self._x("SELECT * FROM movements WHERE product_id=? ORDER BY id",
                        (int(pid),)).fetchall()
-        stock, avg, last_buy, last_sale = self._replay(rows)
+        by_wh: Dict[int, List[Any]] = {}
+        for m in rows:
+            by_wh.setdefault(int(m["warehouse_id"] or 1), []).append(m)
+        total_stock = 0
+        total_value = 0
+        last_buy = 0
+        last_sale = 0
+        for m in rows:                      # قیمت‌های آخرین خرید/فروش، جهانی‌اند
+            if m["kind"] == "buy":
+                last_buy = int(m["unit_price"] or 0)
+            elif m["kind"] == "sell":
+                last_sale = int(m["unit_price"] or 0)
+        # اول همهٔ سطرهای قبلیٔ این کالا صفر می‌شوند تا انباری که دیگر گردشی
+        # ندارد (مثلاً بعد از حذف فاکتور) ماندهٔ کهنه نگه ندارد
+        for row in self._x("SELECT warehouse_id FROM warehouse_stock WHERE product_id=?",
+                           (int(pid),)).fetchall():
+            self._upsert_warehouse_stock(int(row["warehouse_id"]), pid, 0, 0, 0)
+        for wid, wrows in by_wh.items():
+            stock, avg, value, _, _ = self._replay_rows(wrows, method)
+            self._upsert_warehouse_stock(wid, pid, stock, avg, value)
+            total_stock += stock
+            total_value += value
+        # کالای بدون گردش هم باید سطری در انبار پیش‌فرض داشته باشد
+        if not by_wh:
+            self._upsert_warehouse_stock(self.default_warehouse_id(), pid, 0, 0, 0)
+        avg = int(round(total_value / total_stock)) if total_stock > 0 else last_buy
         self._x("UPDATE products SET stock=?, avg_cost=?, last_buy_price=?, "
                 "last_sale_price=? WHERE id=?",
-                (stock, avg, last_buy, last_sale, int(pid)))
+                (total_stock, avg, last_buy, last_sale, int(pid)))
         self._invalidate()
-        return {"stock": stock, "avg_cost": avg, "last_buy_price": last_buy,
+        return {"stock": total_stock, "avg_cost": avg, "last_buy_price": last_buy,
                 "last_sale_price": last_sale}
 
+    def _upsert_warehouse_stock(self, wid: int, pid: int, qty: int, avg_cost: int,
+                                value: int) -> None:
+        self._x(
+            "INSERT INTO warehouse_stock(warehouse_id, product_id, qty, avg_cost, value, "
+            "updated_at) VALUES(?, ?, ?, ?, ?, datetime('now','localtime')) "
+            "ON CONFLICT(warehouse_id, product_id) DO UPDATE SET "
+            "qty=excluded.qty, avg_cost=excluded.avg_cost, value=excluded.value, "
+            "updated_at=excluded.updated_at",
+            (int(wid), int(pid), int(qty), int(avg_cost), int(value)))
+
     @staticmethod
-    def _replay(rows: Iterable[Any]) -> tuple[int, int, int, int]:
+    def _replay_rows(rows: Iterable[Any], method: str = DEFAULT_VALUATION):
+        """بازپخش گردش‌های یک انبار؛ خروجی (stock, avg, value, last_buy, last_sale)."""
+        if method == "fifo":
+            return Store._replay_fifo(rows)
+        return Store._replay_moving(rows)
+
+    @staticmethod
+    def _replay_moving(rows: Iterable[Any]):
         stock = 0
         avg = 0
+        value = 0
         last_buy = 0
         last_sale = 0
         for m in rows:
@@ -844,20 +1287,124 @@ class Store:
             else:   # sell
                 stock += qty
                 last_sale = price
-        return stock, avg, last_buy, last_sale
+            value = stock * avg
+        return stock, avg, value, last_buy, last_sale
+
+    @staticmethod
+    def _replay_fifo(rows: Iterable[Any]):
+        """بازپخش FIFO: ورودها لایهٔ بهای تمام‌شده می‌سازند و خروج‌ها از قدیمی‌ترین
+        لایه مصرف می‌کنند؛ بهای باقی‌مانده جمع لایه‌های باقی‌مانده است."""
+        layers: List[List[int]] = []      # [qty, unit_cost] به ترتیب ورود
+        stock = 0
+        value = 0
+        last_buy = 0
+        last_sale = 0
+
+        def _consume(take: int) -> int:
+            nonlocal value
+            consumed = 0
+            while take > 0 and layers:
+                lq, lc = layers[0]
+                use = min(lq, take)
+                consumed += use * lc
+                layers[0][0] = lq - use
+                take -= use
+                if layers[0][0] == 0:
+                    layers.pop(0)
+            value -= consumed
+            return consumed
+
+        for m in rows:
+            kind = m["kind"]
+            qty = int(m["qty_delta"])
+            price = int(m["unit_price"] or 0)
+            unit_cost = int(m["unit_cost"] or 0)
+            if kind == "buy":
+                layers.append([qty, price])
+                stock += qty
+                value += qty * price
+                last_buy = price
+            elif kind == "adjust":
+                if qty > 0:
+                    cost = unit_cost or (value // stock if stock > 0 else price)
+                    layers.append([qty, cost])
+                    stock += qty
+                    value += qty * cost
+                else:
+                    _consume(-qty)
+                    stock += qty
+            else:   # sell
+                _consume(-qty)
+                stock += qty
+                last_sale = price
+        avg = int(round(value / stock)) if stock > 0 else (layers[0][1] if layers else last_buy)
+        return stock, avg, value, last_buy, last_sale
+
+    def _fifo_remaining_layers(self, pid: int, wid: int, conn=None) -> List[List[int]]:
+        """لایه‌های باقی‌ماندهٔ خرید یک (کالا، انبار) به ترتیب ورود."""
+        execute = conn.execute if conn is not None else self.db.conn.execute
+        rows = execute("SELECT kind, qty_delta, unit_price, unit_cost FROM movements "
+                       "WHERE product_id=? AND warehouse_id=? ORDER BY id",
+                       (int(pid), int(wid))).fetchall()
+        layers: List[List[int]] = []
+        for m in rows:
+            kind = m["kind"]
+            q = int(m["qty_delta"])
+            price = int(m["unit_price"] or 0)
+            cost = int(m["unit_cost"] or 0)
+            if kind == "buy":
+                layers.append([q, price])
+            elif kind == "adjust" and q > 0:
+                layers.append([q, cost or price])
+            elif q < 0:
+                t = -q
+                while t > 0 and layers:
+                    lq, lc = layers[0]
+                    use = min(lq, t)
+                    layers[0][0] = lq - use
+                    t -= use
+                    if layers[0][0] == 0:
+                        layers.pop(0)
+        return layers
+
+    @staticmethod
+    def _consume_fifo(layers: List[List[int]], qty: int):
+        """مصرف FIFO: (بهای تمام‌شده، لایه‌های باقی‌مانده) — بدون تغییر لایه‌های ورودی."""
+        take = int(qty)
+        consumed = 0
+        remaining = [list(layer) for layer in layers]
+        while take > 0 and remaining:
+            lq, lc = remaining[0]
+            use = min(lq, take)
+            consumed += use * lc
+            remaining[0][0] = lq - use
+            take -= use
+            if remaining[0][0] == 0:
+                remaining.pop(0)
+        return consumed, remaining
+
+    def unit_cost_for_sale(self, pid: int, wid: int, qty: int) -> int:
+        """بهای تمام‌شدهٔ یک واحد فروش از یک انبار (برای روش ارزش‌گذاری انتخابی)."""
+        prod = self.product(int(pid)) or {}
+        method = (prod.get("valuation_method") or DEFAULT_VALUATION)
+        if method == "fifo":
+            layers = self._fifo_remaining_layers(int(pid), int(wid))
+            consumed, _ = self._consume_fifo(layers, int(qty))
+            return int(round(consumed / int(qty))) if qty else 0
+        stock, avg, _, _, _ = self._replay_rows(
+            self.db.query("SELECT * FROM movements WHERE product_id=? AND warehouse_id=? "
+                          "ORDER BY id", (int(pid), int(wid))), method)
+        if stock > 0:
+            return avg
+        return int(prod.get("avg_cost") or prod.get("last_buy_price") or 0)
 
     def recalc_all(self) -> int:
         """بازسازی موجودی و میانگین قیمت همهٔ کالاها از روی حرکات."""
-        by_product: Dict[int, List[Any]] = {}
-        for m in self.db.query("SELECT * FROM movements ORDER BY id"):
-            by_product.setdefault(int(m["product_id"]), []).append(m)
-        for pid, rows in by_product.items():
-            stock, avg, last_buy, last_sale = self._replay(rows)
-            self.db.execute(
-                "UPDATE products SET stock=?, avg_cost=?, last_buy_price=?, last_sale_price=? WHERE id=?",
-                (stock, avg, last_buy, last_sale, pid))
+        pids = [int(r["id"]) for r in self.db.query("SELECT id FROM products")]
+        for pid in pids:
+            self._recalc_with(pid)
         self._invalidate()
-        return len(by_product)
+        return len(pids)
 
     def consistency_check(self) -> List[str]:
         """مقایسهٔ موجودی ذخیره‌شده با بازپخش حرکات؛ فهرست اختلاف‌ها."""
@@ -870,6 +1417,16 @@ class Store:
             stock = sum(int(m["qty_delta"]) for m in rows)
             if cached.get(pid) != stock:
                 problems.append(f"{pid}: ثبت‌شده {cached.get(pid)} / بازپخش {stock}")
+        # خلاصهٔ انبارها هم باید با گردش‌ها هماهنگ باشد
+        for row in self.db.query(
+                "SELECT w.warehouse_id, w.product_id, w.qty, "
+                "       COALESCE((SELECT SUM(m.qty_delta) FROM movements m "
+                "                 WHERE m.product_id=w.product_id "
+                "                   AND m.warehouse_id=w.warehouse_id), 0) AS real_qty "
+                "FROM warehouse_stock w"):
+            if int(row["qty"]) != int(row["real_qty"]):
+                problems.append(f"انبار {row['warehouse_id']}/کالا {row['product_id']}: "
+                                f"خلاصه {row['qty']} / گردش {row['real_qty']}")
         return problems
 
     # -------------------------------------------------- فهرست و جزئیات فاکتور

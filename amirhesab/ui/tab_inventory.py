@@ -173,12 +173,14 @@ class InventoryTab(ttk.Frame):
         dlg = Dialog(self, f"کاردکس: {product['name']}")
         dlg.geometry("900x560")
         dlg.resizable(True, True)
+        dlg.minsize(700, 400)
 
         summary = ttk.Label(
             dlg.body,
             text=(f"موجودی فعلی: {self.fmt.qty(product['stock'])} {product['unit']}   •   "
                   f"میانگین قیمت خرید: {self.fmt.money_t(product['avg_cost'])}   •   "
-                  f"ارزش: {self.fmt.money_t(int(product['stock']) * int(product['avg_cost']))}"),
+                  f"ارزش: {self.fmt.money_t(int(product['stock']) * int(product['avg_cost']))}"
+                  + (f"   •   قیمت فروش: {self.fmt.money_t(product.get('sell_price') or 0)}" if product.get('sell_price') else "")),
             style="Card.TLabel")
         summary.pack(anchor="e", pady=(0, 8))
 
@@ -189,7 +191,7 @@ class InventoryTab(ttk.Frame):
             {"key": "qty", "title": "تعداد", "width": 80, "anchor": "center"},
             {"key": "price", "title": "قیمت واحد", "width": 130, "anchor": "center"},
             {"key": "balance", "title": "مانده", "width": 80, "anchor": "center"},
-        ], height=12)
+        ], height=10)
         frame.pack(fill="both", expand=True)
         kinds = {"buy": "خرید", "sell": "فروش", "adjust": "اصلاح"}
         history = self.store.product_history(int(product["id"]))

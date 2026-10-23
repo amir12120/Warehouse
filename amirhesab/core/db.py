@@ -44,10 +44,88 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
+
+# ------------------------------------------------------------------ انبارها
+# چند انباره: هر گردش انبار (movements/adjust) به انبار خودش نسبت داده می‌شود
+# و ماندهٔ هر (انبار، کالا) در warehouse_stock نگه داشته می‌شود؛ products.stock
+# همچنان «جمع همهٔ انبارها» است تا گزارش‌های قبلی دست‌نخورده بمانند.
+WAREHOUSES_TABLE = """
+CREATE TABLE IF NOT EXISTS warehouses (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    name        TEXT    NOT NULL,
+    norm        TEXT    NOT NULL UNIQUE,
+    is_default  INTEGER NOT NULL DEFAULT 0,
+    archived    INTEGER NOT NULL DEFAULT 0,
+    note        TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+)"""
+
+# انبار پیش‌فرض: نصب تازه و مهاجرت هر دو باید دقیقاً یکی بسازند
+DEFAULT_WAREHOUSE_NAME = "انبار اصلی"
+
+WAREHOUSE_STOCK_TABLE = """
+CREATE TABLE IF NOT EXISTS warehouse_stock (
+    warehouse_id INTEGER NOT NULL REFERENCES warehouses(id) ON DELETE CASCADE,
+    product_id   INTEGER NOT NULL REFERENCES products(id)   ON DELETE CASCADE,
+    qty          INTEGER NOT NULL DEFAULT 0,
+    avg_cost     INTEGER NOT NULL DEFAULT 0,
+    value        INTEGER NOT NULL DEFAULT 0,
+    updated_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime')),
+    PRIMARY KEY (warehouse_id, product_id)
+)"""
+
+WAREHOUSE_STOCK_INDEXES = (
+    "CREATE INDEX IF NOT EXISTS idx_wh_stock_product ON warehouse_stock(product_id)",
+)
+
+# واحد شمارش و تبدیل آن به واحد پایهٔ کالا (مثلاً هر کارتن ۱۲ عدد)
+UOM_TABLES = """
+CREATE TABLE IF NOT EXISTS uom (
+    id     INTEGER PRIMARY KEY AUTOINCREMENT,
+    name   TEXT    NOT NULL,
+    norm   TEXT    NOT NULL UNIQUE
+);
+
+CREATE TABLE IF NOT EXISTS product_uom (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id INTEGER NOT NULL REFERENCES products(id) ON DELETE CASCADE,
+    name       TEXT    NOT NULL,
+    norm       TEXT    NOT NULL,
+    factor     REAL    NOT NULL DEFAULT 1,
+    UNIQUE (product_id, norm)
+)"""
+
+# مغایرت‌گیری شمارش انبار: هر سطر، اختلافِ ثبت‌شده با دفتر انبار است و از روی
+# آن یک حرکت «adjust» ساخته می‌شود تا دفتر (movements) تنها منبع حقیقت بماند.
+RECONCILE_TABLES = """
+CREATE TABLE IF NOT EXISTS reconcile (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+    gdate        TEXT    NOT NULL,
+    jdate        TEXT    NOT NULL,
+    jyear        INTEGER NOT NULL,
+    jmonth       INTEGER NOT NULL,
+    note         TEXT    NOT NULL DEFAULT '',
+    created_at   TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+
+CREATE TABLE IF NOT EXISTS reconcile_lines (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    reconcile_id INTEGER NOT NULL REFERENCES reconcile(id) ON DELETE CASCADE,
+    product_id   INTEGER NOT NULL REFERENCES products(id),
+    ledger_qty   INTEGER NOT NULL,
+    counted_qty  INTEGER NOT NULL,
+    diff         INTEGER NOT NULL,
+    unit_cost    INTEGER NOT NULL DEFAULT 0,
+    adjust_id    INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS idx_reconcile_wh ON reconcile(warehouse_id, id);
+CREATE INDEX IF NOT EXISTS idx_reconcile_lines ON reconcile_lines(reconcile_id)"""
 
 # ------------------------------------------------------------------ جدول‌ها
 
@@ -93,6 +171,8 @@ CREATE TABLE IF NOT EXISTS products (
     last_buy_price  INTEGER NOT NULL DEFAULT 0,
     last_sale_price INTEGER NOT NULL DEFAULT 0,
     sell_price      INTEGER NOT NULL DEFAULT 0,
+    reorder_level   INTEGER NOT NULL DEFAULT 0,
+    valuation_method TEXT   NOT NULL DEFAULT 'moving',
     archived        INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -111,6 +191,7 @@ CREATE TABLE IF NOT EXISTS invoices (
     total       INTEGER NOT NULL DEFAULT 0,
     total_cost  INTEGER NOT NULL DEFAULT 0,
     profit      INTEGER NOT NULL DEFAULT 0,
+    warehouse_id INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_invoices_ym ON invoices(kind, jyear, jmonth);
@@ -139,6 +220,7 @@ CREATE TABLE IF NOT EXISTS adjust (
     jyear       INTEGER NOT NULL,
     jmonth      INTEGER NOT NULL,
     note        TEXT    NOT NULL DEFAULT '',
+    warehouse_id INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 
@@ -156,11 +238,21 @@ CREATE TABLE IF NOT EXISTS movements (
     invoice_id  INTEGER,
     adjust_id   INTEGER,
     note        TEXT    NOT NULL DEFAULT '',
+    warehouse_id INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
 CREATE INDEX IF NOT EXISTS idx_mov_product ON movements(product_id, id);
 CREATE INDEX IF NOT EXISTS idx_mov_invoice ON movements(invoice_id);
 """ + CASH_ENTRIES_TABLE + ";\n" + ";\n".join(CASH_ENTRIES_INDEXES) + ";\n"
+
+# ساختار نصب تازه: همان جدول‌های قبلی + انبارها + واحدها + مغایرت‌گیری
+SCHEMA_V4 = (SCHEMA
+             + ";\n" + WAREHOUSES_TABLE
+             + ";\n" + WAREHOUSE_STOCK_TABLE
+             + ";\n" + ";\n".join(WAREHOUSE_STOCK_INDEXES)
+             + ";\n" + UOM_TABLES
+             + ";\n" + RECONCILE_TABLES
+             + ";\n")
 
 
 # ------------------------------------------------------------------ خطاها
@@ -215,10 +307,82 @@ def _migrate_2_to_3(conn: sqlite3.Connection) -> None:
     add_column_if_missing(conn, "products", "sell_price", "INTEGER NOT NULL DEFAULT 0")
 
 
+def _seed_default_warehouse(conn: sqlite3.Connection) -> None:
+    """ساخت انبار پیش‌فرض (فقط اگر هیچ انباری نباشد)."""
+    conn.execute("INSERT INTO warehouses(name, norm, is_default) VALUES(?, ?, 1) "
+                 "ON CONFLICT(norm) DO NOTHING",
+                 (DEFAULT_WAREHOUSE_NAME, normalize_key(DEFAULT_WAREHOUSE_NAME)))
+    # اگر انباری از قبل هست ولی هیچ‌کدام پیش‌فرض نیست، اولینِ آن‌ها پیش‌فرض می‌شود
+    has_default = conn.execute("SELECT 1 FROM warehouses WHERE is_default=1 LIMIT 1").fetchone()
+    if not has_default:
+        conn.execute("UPDATE warehouses SET is_default=1 "
+                     "WHERE id=(SELECT MIN(id) FROM warehouses)")
+
+
+def _migrate_3_to_4(conn: sqlite3.Connection) -> None:
+    """۳ → ۴ : چند انباره، واحد شمارش و مغایرت‌گیری.
+
+    فقط افزودنی است: جدول‌های تازه، ستون‌های تازه و پر شدن warehouse_stock از
+    روی همان گردش‌های موجود؛ هیچ داده‌ای حذف یا تغییرنام داده نمی‌شود.
+    """
+    conn.execute(WAREHOUSES_TABLE)
+    conn.execute(WAREHOUSE_STOCK_TABLE)
+    for sql in WAREHOUSE_STOCK_INDEXES:
+        conn.execute(sql)
+    # executescript یک COMMIT ضمنی می‌زند و تراکنش اتمیک مهاجرت را می‌شکند؛
+    # پس هر جدول را تک‌تک با execute می‌سازیم
+    for ddl in _split_sql(UOM_TABLES) + _split_sql(RECONCILE_TABLES):
+        conn.execute(ddl)
+
+    _seed_default_warehouse(conn)
+    default_id = int(conn.execute("SELECT id FROM warehouses WHERE is_default=1").fetchone()[0])
+
+    add_column_if_missing(conn, "movements", "warehouse_id",
+                          f"INTEGER NOT NULL DEFAULT {default_id}")
+    add_column_if_missing(conn, "adjust", "warehouse_id",
+                          f"INTEGER NOT NULL DEFAULT {default_id}")
+    add_column_if_missing(conn, "products", "reorder_level",
+                          "INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "products", "valuation_method",
+                          "TEXT NOT NULL DEFAULT 'moving'")
+    # شماره فاکتور به انبار نسبت داده می‌شود تا گزارش‌های انباری قابل تفکیک باشند
+    add_column_if_missing(conn, "invoices", "warehouse_id",
+                          f"INTEGER NOT NULL DEFAULT {default_id}")
+
+    # پر کردن خلاصهٔ موجودی هر انبار از روی گردش‌های قدیمی (همه در انبار پیش‌فرض)
+    conn.execute("""
+        INSERT INTO warehouse_stock(warehouse_id, product_id, qty, avg_cost, value)
+        SELECT ? , m.product_id,
+               SUM(m.qty_delta),
+               COALESCE((SELECT p.avg_cost FROM products p WHERE p.id=m.product_id), 0),
+               SUM(m.qty_delta) * COALESCE((SELECT p.avg_cost FROM products p WHERE p.id=m.product_id), 0)
+        FROM movements m GROUP BY m.product_id
+    """, (default_id,))
+    # کالاهای بدون گردش هم باید سطری در خلاصهٔ انبار پیش‌فرض داشته باشند
+    conn.execute("""
+        INSERT INTO warehouse_stock(warehouse_id, product_id, qty, avg_cost, value)
+        SELECT ?, p.id, 0, 0, 0 FROM products p
+        WHERE NOT EXISTS (SELECT 1 FROM warehouse_stock w
+                          WHERE w.product_id=p.id AND w.warehouse_id=?)
+    """, (default_id, default_id))
+
+
+def normalize_key(value: str) -> str:
+    """کلید نرمال برای نام انبار/واحد (با حذف فاصلهٔ اضافه و اعراب)."""
+    text = str(value or "").strip()
+    return "".join(text.split()).casefold()
+
+
+def _split_sql(script: str) -> List[str]:
+    """تفکیک چند دستور DDL به تک‌تک دستورها (بدون executescript)."""
+    return [part.strip() for part in script.split(";") if part.strip()]
+
+
 # نگاشت: از نسخه → (توضیح فارسی، تابع مهاجرت)
 MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     1: ("افزودن دفتر خدمات و هزینه‌ها", _migrate_1_to_2),
     2: ("افزودن قیمت فروش پیشفروش", _migrate_2_to_3),
+    3: ("چند انباره + واحد شمارش + مغایرت‌گیری", _migrate_3_to_4),
 }
 
 
@@ -358,7 +522,8 @@ class Database:
         tables = self._table_names()
         if not tables:
             # نصب تازه: ساخت کامل ساختار نسخهٔ فعلی
-            self.conn.executescript(SCHEMA)
+            self.conn.executescript(SCHEMA_V4)
+            _seed_default_warehouse(self.conn)
             _meta_set(self.conn, "schema_version", SCHEMA_VERSION)
             _meta_set(self.conn, "app_version", VERSION)
             _meta_set(self.conn, "data_created_at",
@@ -592,7 +757,9 @@ def data_info_text(path: str | Path | None = None) -> str:
 
 
 __all__ = [
-    "SCHEMA", "SCHEMA_VERSION", "CASH_ENTRIES_TABLE", "CASH_ENTRIES_INDEXES",
+    "SCHEMA", "SCHEMA_V4", "SCHEMA_VERSION", "CASH_ENTRIES_TABLE", "CASH_ENTRIES_INDEXES",
+    "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE", "WAREHOUSE_STOCK_INDEXES",
+    "UOM_TABLES", "RECONCILE_TABLES", "DEFAULT_WAREHOUSE_NAME", "normalize_key", "_split_sql",
     "MIGRATIONS", "MigrationError", "DataTooNewError", "Database", "add_column_if_missing",
     "migration_chain", "data_dir", "default_db_path", "backups_dir", "list_backups",
     "inspect_db", "data_info_text",

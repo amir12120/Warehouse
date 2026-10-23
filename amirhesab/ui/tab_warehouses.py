@@ -1,0 +1,602 @@
+"""مدیریت انبارها: ساخت انبار، موجودی هر انبار، مغایرت‌گیری و کالاهای زیر حد سفارش.
+
+ایدهٔ کلی (الگوبرداری از ERPNext): هر انبار دفتر گردش خودش را دارد و همهٔ
+محاسبه‌ها از روی «گردش انبار» بازسازی می‌شوند؛ این صفحه فقط نمایش و ابزار ثبت
+است و منبع حقیقت را تغییر نمی‌دهد.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from tkinter import ttk
+from typing import Any, Dict, List, Optional
+
+from ..core.services import (DuplicateWarehouse, StoreError, WarehouseInUse)
+from .theme import COLORS, fonts
+from .widgets import (Card, Dialog, QtyEntry, SortableTree, confirm,
+                      error, info, make_scroll_tree, warn)
+
+
+class WarehouseTab(ttk.Frame):
+    """مدیریت چند انباره: فهرست انبارها + موجودی هر انبار + ابزار انبارگردانی."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, style="TFrame", padding=12)
+        self.app = app
+        self.store = app.store
+        self.fmt = app.fmt
+        self._selected_id: Optional[int] = None
+        self._warehouses: List[Dict[str, Any]] = []
+
+        self._build_toolbar()
+        self._build_stock_table()
+        self._build_footer()
+        self.refresh()
+
+    # ------------------------------------------------------------------ ساخت
+    def _build_toolbar(self):
+        card = Card(self, "انبارها")
+        card.pack(fill="x")
+        body = card.body
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="انبار فعال:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.wh_var = tk.StringVar()
+        self.wh_combo = ttk.Combobox(row, textvariable=self.wh_var, state="readonly",
+                                     justify="right", width=24)
+        self.wh_combo.pack(side="right", ipady=3)
+        self.wh_combo.bind("<<ComboboxSelected>>", lambda e: self._select_warehouse())
+
+        ttk.Button(row, text="➕ انبار جدید", style="Primary.TButton",
+                   command=self.new_warehouse).pack(side="left", padx=(0, 6))
+        ttk.Button(row, text="✏️ ویرایش نام", command=self.edit_warehouse).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(row, text="⭐ پیش‌فرض", command=self.make_default).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(row, text="🗄 آرشیو/بازگرداندن", command=self.toggle_archive).pack(
+            side="left", padx=(0, 6))
+        ttk.Button(row, text="🗑 حذف", style="Danger.TButton",
+                   command=self.delete_warehouse).pack(side="left")
+
+        actions = ttk.Frame(body, style="Card.TFrame")
+        actions.pack(fill="x", pady=(10, 0))
+        ttk.Button(actions, text="🔢 انبارگردانی (مغایرت‌گیری)",
+                   command=self.reconcile).pack(side="right", padx=(0, 6))
+        ttk.Button(actions, text="⚠️ کالاهای زیر حد سفارش",
+                   command=self.show_reorder).pack(side="right", padx=(0, 6))
+        ttk.Button(actions, text="📄 کاردکس انبار فعال",
+                   command=self.show_cardex).pack(side="right")
+
+        summary = ttk.Frame(body, style="Card.TFrame")
+        summary.pack(fill="x", pady=(10, 0))
+        self.summary_label = ttk.Label(summary, text="", style="CardMuted.TLabel")
+        self.summary_label.pack(anchor="e")
+
+    def _build_stock_table(self):
+        card = Card(self, "موجودی انبار انتخاب‌شده")
+        card.pack(fill="both", expand=True, pady=(10, 0))
+        columns = [
+            {"key": "name", "title": "کالا", "width": 260, "anchor": "e"},
+            {"key": "brand", "title": "برند", "width": 110, "anchor": "e"},
+            {"key": "qty", "title": "موجودی", "width": 90, "anchor": "center",
+             "sort": "qty_raw", "numeric": True},
+            {"key": "unit_cost", "title": "میانگین خرید", "width": 120,
+             "anchor": "center", "sort": "cost_raw", "numeric": True},
+            {"key": "value", "title": "ارزش", "width": 130, "anchor": "center",
+             "sort": "value_raw", "numeric": True},
+            {"key": "reorder", "title": "حد سفارش", "width": 90, "anchor": "center",
+             "sort": "reorder_raw", "numeric": True},
+            {"key": "method", "title": "ارزش‌گذاری", "width": 110, "anchor": "center"},
+            {"key": "unit", "title": "واحد", "width": 70, "anchor": "center"},
+        ]
+        self.tree = SortableTree(card.body, columns, height=12)
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tree.tag_configure("low", foreground=COLORS["warn"])
+        self.tree.tree.tag_configure("zero", foreground=COLORS["bad"])
+
+    def _build_footer(self):
+        footer = ttk.Frame(self, style="TFrame")
+        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        self.totals = ttk.Label(footer, text="", style="Muted.TLabel")
+        self.totals.pack(side="right")
+        ttk.Button(footer, text="✏️ حد سفارش کالای انتخاب‌شده",
+                   command=self.set_reorder).pack(side="left")
+        ttk.Button(footer, text="💱 روش ارزش‌گذاری کالا",
+                   command=self.set_method).pack(side="left", padx=6)
+
+    # ------------------------------------------------------------------ کمکی
+    def _selected_product_row(self) -> Optional[Dict[str, Any]]:
+        row = self.tree.selected()
+        if not row:
+            warn(self, "کالا انتخاب نشده", "اول یک کالا را از فهرست انتخاب کنید.")
+            return None
+        return row
+
+    def _select_warehouse(self):
+        name = self.wh_var.get()
+        match = next((w for w in self._warehouses if w["name"] == name), None)
+        self._selected_id = int(match["id"]) if match else None
+        self.refresh_stock()
+
+    def _selected_warehouse_id(self) -> Optional[int]:
+        return self._selected_id
+
+    # ------------------------------------------------------------------ رخدادها
+    def new_warehouse(self):
+        dialog = WarehouseFormDialog(self, self.store, warehouse=None)
+        if dialog.show():
+            self.app.refresh_all()
+            self.refresh()
+
+    def edit_warehouse(self):
+        warehouse = self.store.warehouse(self._selected_id or 0)
+        if not warehouse:
+            warn(self, "انبار انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return
+        dialog = WarehouseFormDialog(self, self.store, warehouse=warehouse)
+        if dialog.show():
+            self.app.refresh_all()
+            self.refresh()
+
+    def make_default(self):
+        wid = self._selected_id
+        if not wid:
+            warn(self, "انبار انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return
+        warehouse = self.store.warehouse(wid)
+        if confirm(self, "انبار پیش‌فرض",
+                   f"انبار «{warehouse['name']}» به‌عنوان انبار پیش‌فرض همهٔ "
+                   "فاکتورها انتخاب شود؟"):
+            try:
+                self.store.set_default_warehouse(wid)
+            except StoreError as exc:
+                error(self, "انجام نشد", str(exc))
+                return
+            self.app.refresh_all()
+            self.refresh()
+
+    def toggle_archive(self):
+        wid = self._selected_id
+        if not wid:
+            warn(self, "انبار انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return
+        warehouse = self.store.warehouse(wid)
+        archived = not bool(warehouse["archived"])
+        action = "آرشیو" if archived else "بازگرداندن به فهرست"
+        if not confirm(self, "تأیید", f"انبار «{warehouse['name']}» {action} شود؟"):
+            return
+        try:
+            self.store.set_warehouse_archived(wid, archived)
+        except StoreError as exc:
+            error(self, "انجام نشد", str(exc))
+            return
+        self.app.refresh_all()
+        self.refresh()
+
+    def delete_warehouse(self):
+        wid = self._selected_id
+        if not wid:
+            warn(self, "انبار انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return
+        warehouse = self.store.warehouse(wid)
+        if not confirm(self, "حذف انبار",
+                       f"انبار «{warehouse['name']}» برای همیشه حذف شود؟\n\n"
+                       "فقط انبارهای بدون هیچ گردشی قابل حذف هستند.", ok_text="بله، حذف کن",
+                       danger=True):
+            return
+        try:
+            self.store.delete_warehouse(wid)
+        except (StoreError, WarehouseInUse) as exc:
+            error(self, "حذف نشد", str(exc))
+            return
+        self.app.refresh_all()
+        self.refresh()
+
+    def reconcile(self):
+        wid = self._selected_id
+        if not wid:
+            warn(self, "انبار انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return
+        dialog = ReconcileDialog(self, self.store, self.fmt, wid)
+        if dialog.show():
+            self.app.refresh_all()
+            self.refresh()
+
+    def show_reorder(self):
+        rows = self.store.reorder_report(warehouse_id=self._selected_id)
+        dialog = ReportDialog(self, f"کالاهای زیر حد سفارش — {self.wh_var.get()}",
+                              rows, kind="reorder")
+        dialog.show()
+
+    def show_cardex(self):
+        wid = self._selected_id
+        if not wid:
+            warn(self, "انبار انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return
+        row = self.tree.selected()
+        if not row:
+            warn(self, "کالا انتخاب نشده", "اول یک کالا را از فهرست انتخاب کنید.")
+            return
+        dialog = CardexDialog(self, self.store, self.fmt, int(row["__iid"]), wid)
+        dialog.show()
+
+    def set_reorder(self):
+        row = self._selected_product_row()
+        if not row:
+            return
+        dialog = ReorderDialog(self, self.store, self.fmt, row)
+        if dialog.show():
+            self.refresh()
+
+    def set_method(self):
+        row = self._selected_product_row()
+        if not row:
+            return
+        dialog = MethodDialog(self, self.store, row)
+        if dialog.show():
+            self.app.refresh_all()
+            self.refresh()
+
+    # ------------------------------------------------------------------ بروزرسانی
+    def refresh(self):
+        self._warehouses = self.store.warehouses(include_archived=True)
+        names = [w["name"] for w in self._warehouses]
+        self.wh_combo.configure(values=names)
+        if self._warehouses:
+            current = next((w for w in self._warehouses
+                            if int(w["id"]) == self._selected_id), None)
+            if current:
+                self.wh_var.set(current["name"])
+            else:
+                default = self.store.default_warehouse()
+                self.wh_var.set(default["name"] if default else names[0])
+                self._select_warehouse()
+        else:
+            self.wh_var.set("")
+            self._selected_id = None
+            self.tree.set_rows([])
+        self._render_summary()
+
+    def refresh_stock(self):
+        wid = self._selected_warehouse_id()
+        if not wid:
+            self.tree.set_rows([])
+            return
+        rows_data = self.store.warehouse_stock_rows(warehouse_id=wid)
+        low = self.store.low_stock()
+        rows = []
+        total_value = 0
+        total_qty = 0
+        for p in rows_data:
+            qty = int(p["qty"])
+            value = int(p["stock_value"])
+            total_value += value if qty > 0 else 0
+            total_qty += qty
+            tags = []
+            reorder_level = int(p.get("reorder_level") or 0)
+            if qty <= 0:
+                tags.append("zero")
+            elif reorder_level and qty <= reorder_level:
+                tags.append("low")
+            elif qty <= low:
+                tags.append("low")
+            rows.append({
+                "__iid": str(p["product_id"]),
+                "name": p["name"],
+                "brand": p["brand"] or "—",
+                "qty": self.fmt.qty(qty),
+                "unit_cost": self.fmt.money(p["unit_cost"]),
+                "value": self.fmt.money(value),
+                "reorder": self.fmt.qty(reorder_level) if reorder_level else "—",
+                "method": "FIFO" if p.get("valuation_method") == "fifo" else "میانگین",
+                "unit": p["unit"],
+                "qty_raw": qty, "cost_raw": int(p["unit_cost"]),
+                "value_raw": value, "reorder_raw": reorder_level,
+                "__tags": tuple(tags),
+            })
+        self.tree.set_rows(rows)
+        warehouse = self.store.warehouse(wid) or {}
+        self.totals.configure(
+            text=(f"تعداد کالا: {self.fmt.qty(len(rows))}   •   "
+                  f"مجموع موجودی: {self.fmt.qty(total_qty)}   •   "
+                  f"ارزش انبار «{warehouse.get('name', '')}»: "
+                  f"{self.fmt.money_t(total_value)}"))
+
+    def _render_summary(self):
+        summary = self.store.warehouse_summary()
+        parts = []
+        for s in summary:
+            marker = "⭐" if int(s["is_default"]) else ("🗄" if s["archived"] else "  ")
+            parts.append(f"{marker} {s['name']}: {self.fmt.qty(s['qty'])} عدد / "
+                         f"{self.fmt.money_t(s['value'])}")
+        self.summary_label.configure(text="   •   ".join(parts) if parts else "انباری ثبت نشده است.")
+
+
+# ------------------------------------------------------------------ دیالوگ‌ها
+
+
+class WarehouseFormDialog(Dialog):
+    def __init__(self, parent, store, warehouse=None):
+        is_new = warehouse is None
+        super().__init__(parent, "انبار جدید" if is_new else
+                         f"ویرایش: {warehouse['name']}", width=460)
+        self.store = store
+        self.warehouse = warehouse
+        self.result = None
+
+        ttk.Label(self.body, text="نام انبار *", style="Field.TLabel").pack(
+            anchor="e", pady=(0, 4))
+        self.name_entry = tk.Entry(self.body, width=28, justify="right",
+                                   font=fonts()["base"], bd=1, relief="solid",
+                                   highlightthickness=0, bg="white")
+        self.name_entry.pack(anchor="e", fill="x", ipady=4)
+        if warehouse:
+            self.name_entry.insert(0, warehouse["name"])
+
+        ttk.Label(self.body, text="توضیح (اختیاری)", style="Field.TLabel").pack(
+            anchor="e", pady=(10, 4))
+        self.note_entry = tk.Entry(self.body, width=28, justify="right",
+                                   font=fonts()["base"], bd=1, relief="solid",
+                                   highlightthickness=0, bg="white")
+        self.note_entry.pack(anchor="e", fill="x", ipady=4)
+        if warehouse:
+            self.note_entry.insert(0, warehouse.get("note") or "")
+
+        self.add_buttons(ok_text="ثبت انبار" if is_new else "ذخیرهٔ تغییرات",
+                         on_ok=self._save)
+        self.after(60, lambda: self.name_entry.focus_set())
+
+    def _save(self):
+        try:
+            self.result = self.store.save_warehouse(
+                self.name_entry.get(), note=self.note_entry.get().strip(),
+                wid=int(self.warehouse["id"]) if self.warehouse else None)
+        except DuplicateWarehouse as exc:
+            error(self, "نام تکراری", str(exc))
+            return
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.destroy()
+
+
+class ReconcileDialog(Dialog):
+    """انبارگردانی: موجودی شمارش‌شدهٔ واقعی هر کالا را وارد می‌کنیم.
+
+    به‌جای جدول فقط‌خواندنی، کنار هر کالا یک کادر ورودی گذاشته می‌شود تا عددِ
+    شمارش‌شده را وارد کنیم؛ سطر خالی یعنی «بدون تغییر».
+    """
+
+    def __init__(self, parent, store, fmt, warehouse_id):
+        warehouse = store.warehouse(warehouse_id) or {}
+        super().__init__(parent, "انبارگردانی (مغایرت‌گیری)", width=720)
+        self.store = store
+        self.fmt = fmt
+        self.wid = warehouse_id
+        self.result = None
+        self.rows: List[Dict[str, Any]] = []
+
+        ttk.Label(self.body,
+                  text=(f"موجودی دفتری انبار «{warehouse.get('name', '')}» را با شمارش "
+                        "واقعی مقایسه کنید.\n"
+                        "فقط سطرهایی که عدد وارد کنید اصلاح می‌شوند؛ سطر خالی یعنی بدون "
+                        "تغییر."),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", fill="x",
+                                                                  pady=(0, 8))
+
+        preview = store.reconcile_preview(warehouse_id)
+        if not preview:
+            ttk.Label(self.body, text="در این انبار کالایی با موجودی مثبت نیست.",
+                      style="Card.TLabel", justify="right").pack(anchor="e", fill="x")
+            self.add_buttons(ok_text="بستن", cancel_text=None)
+            return
+
+        head = ttk.Frame(self.body, style="Card.TFrame")
+        head.pack(fill="x", pady=(0, 4))
+        for label, width in (("کالا", 30), ("دفتری", 10), ("شمارش واقعی", 12),
+                             ("اختلاف", 10)):
+            ttk.Label(head, text=label, style="Field.TLabel", width=width,
+                      anchor="e" if label == "کالا" else "center").pack(
+                side="right", padx=2)
+
+        canvas = tk.Canvas(self.body, highlightthickness=0, bd=0, bg="white")
+        scroll = ttk.Scrollbar(self.body, orient="vertical", command=canvas.yview)
+        inner = ttk.Frame(canvas, style="Card.TFrame")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+        canvas.create_window((0, 0), window=inner, anchor="ne")
+        canvas.configure(yscrollcommand=scroll.set)
+        canvas.pack(side="right", fill="both", expand=True)
+        scroll.pack(side="left", fill="y")
+        # عرض ستون‌ها باید با عرض بوم هم‌تراز بماند (باید به bind قبلی اضافه شود،
+        # وگرنه همان را جایگزین می‌کند و اسکرول عمودی از کار می‌افتد)
+        inner.bind("<Configure>",
+                   lambda e: canvas.itemconfigure(0, width=e.width), add="+")
+
+        for item in preview:
+            line = ttk.Frame(inner, style="Card.TFrame")
+            line.pack(fill="x", pady=1)
+            pid = int(item["product_id"])
+            ledger = int(item["ledger_qty"])
+            ttk.Label(line, text=item["name"], style="Card.TLabel", width=30,
+                      anchor="e").pack(side="right", padx=2)
+            ttk.Label(line, text=self.fmt.qty(ledger), style="CardMuted.TLabel",
+                      width=10, anchor="center").pack(side="right", padx=2)
+            entry = QtyEntry(line, value=ledger, width=12)
+            entry.pack(side="right", padx=2, ipady=2)
+            diff_label = ttk.Label(line, text="—", style="CardMuted.TLabel",
+                                   width=10, anchor="center")
+            diff_label.pack(side="right", padx=2)
+            entry.bind("<KeyRelease>",
+                       lambda e, p=pid, d=diff_label, en=entry, lg=ledger:
+                       self._update_diff(d, en, lg))
+            self.rows.append({"product_id": pid, "ledger": ledger,
+                              "entry": entry, "diff": diff_label})
+
+        self.add_buttons(ok_text="ثبت نتیجهٔ شمارش", on_ok=self._save)
+
+    @staticmethod
+    def _update_diff(label, entry, ledger: int):
+        raw = entry.get().strip()
+        if not raw:
+            label.configure(text="—", style="CardMuted.TLabel")
+            return
+        try:
+            counted = int(raw)
+        except ValueError:
+            label.configure(text="؟", style="Warn.TLabel")
+            return
+        diff = counted - ledger
+        label.configure(text=(f"+{diff}" if diff > 0 else str(diff)),
+                        style="Money.TLabel" if diff == 0 else "Warn.TLabel")
+
+    def _save(self):
+        counts: Dict[int, int] = {}
+        for row in self.rows:
+            raw = row["entry"].get().strip()
+            if not raw:
+                continue
+            try:
+                counted = int(raw)
+            except ValueError:
+                warn(self, "عدد نامعتبر",
+                     f"برای کالایی با شمارش «{raw}» عدد صحیح وارد کنید.")
+                return
+            if counted != row["ledger"]:
+                counts[row["product_id"]] = counted
+        if not counts:
+            info(self, "چیزی تغییر نکرد",
+                 "هیچ اختلافی بین شمارش واقعی و موجودی دفتری پیدا نشد.")
+            self.destroy()
+            return
+        if not confirm(self, "ثبت انبارگردانی",
+                       f"{len(counts)} کالا اصلاح شود؟\n\n"
+                       "اختلاف هر کالا به‌صورت یک گردش انبار ثبت می‌شود و سابقهٔ "
+                       "کاردکس حفظ می‌ماند.", ok_text="بله، ثبت کن"):
+            return
+        try:
+            self.result = self.store.post_reconcile(self.wid, counts,
+                                                    note="انبارگردانی از صفحه")
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        info(self, "انبارگردانی ثبت شد",
+             f"{self.result['lines']} کالا اصلاح شد.\n"
+             f"ارزش اختلاف: {self.fmt.money_t(self.result['total_diff_value'])}")
+        self.destroy()
+
+
+class ReportDialog(Dialog):
+    def __init__(self, parent, title, rows, kind="reorder"):
+        super().__init__(parent, title, width=820)
+        self.fmt = parent.fmt
+        columns = [
+            {"key": "name", "title": "کالا", "width": 300, "anchor": "e"},
+            {"key": "qty", "title": "موجودی", "width": 100, "anchor": "center"},
+            {"key": "reorder", "title": "حد سفارش", "width": 100, "anchor": "center"},
+            {"key": "shortage", "title": "کمبود", "width": 100, "anchor": "center"},
+            {"key": "unit_cost", "title": "میانگین خرید", "width": 120, "anchor": "center"},
+        ]
+        frame, tree = make_scroll_tree(self.body, columns, height=14)
+        frame.pack(fill="both", expand=True)
+        if not rows:
+            tree.insert("", "end", values=("—", "—", "—", "—", "—"))
+        for r in rows:
+            reorder = int(r.get("reorder_level") or 0)
+            qty = int(r.get("qty") or 0)
+            shortage = max(0, reorder - qty)
+            tree.insert("", "end", values=(
+                r["name"], self.fmt.qty(qty), self.fmt.qty(reorder),
+                self.fmt.qty(shortage), self.fmt.money(r.get("unit_cost") or 0)))
+        self.add_buttons(ok_text="بستن", cancel_text=None)
+
+
+class CardexDialog(Dialog):
+    def __init__(self, parent, store, fmt, product_id, warehouse_id):
+        warehouse = store.warehouse(warehouse_id) or {}
+        product = store.product(product_id) or {}
+        super().__init__(parent,
+                         f"کاردکس: {product.get('name', '')} — {warehouse.get('name', '')}",
+                         width=880)
+        self.fmt = fmt
+        rows = store.cardex(product_id, warehouse_id=warehouse_id)
+        frame, tree = make_scroll_tree(self.body, [
+            {"key": "date", "title": "تاریخ", "width": 110, "anchor": "e"},
+            {"key": "kind", "title": "نوع", "width": 90, "anchor": "center"},
+            {"key": "party", "title": "طرف حساب", "width": 220, "anchor": "e"},
+            {"key": "qty", "title": "تعداد", "width": 80, "anchor": "center"},
+            {"key": "cost", "title": "قیمت واحد", "width": 130, "anchor": "center"},
+            {"key": "balance", "title": "مانده", "width": 80, "anchor": "center"},
+        ], height=14)
+        frame.pack(fill="both", expand=True)
+        kinds = {"buy": "خرید", "sell": "فروش", "adjust": "اصلاح"}
+        if not rows:
+            tree.insert("", "end", values=("—", "—", "هنوز گردشی ثبت نشده", "", "", ""))
+        for row in reversed(rows):
+            tree.insert("", "end", values=(
+                fmt.date(row["jdate"]), kinds.get(row["kind"], row["kind"]),
+                row["party"] or row["note"] or "—", fmt.qty(row["qty"]),
+                fmt.money(row["unit_cost"]), fmt.qty(row["balance"])))
+        self.add_buttons(ok_text="بستن", cancel_text=None)
+
+
+class ReorderDialog(Dialog):
+    def __init__(self, parent, store, fmt, row):
+        super().__init__(parent, f"حد سفارش: {row['name']}", width=420)
+        self.store = store
+        self.result = None
+        self.pid = int(row["__iid"])
+        ttk.Label(self.body,
+                  text=(f"موجودی فعلی این انبار: {row['qty']}\n"
+                        "اگر موجودی به این عدد رسید (یا کمتر شد)، کالا در گزارش "
+                        "«کالاهای زیر حد سفارش» نمایش داده می‌شود.\n"
+                        "برای غیرفعال کردن، عدد صفر را وارد کن."),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", fill="x",
+                                                                  pady=(0, 8))
+        frame = ttk.Frame(self.body, style="Card.TFrame")
+        frame.pack(fill="x")
+        ttk.Label(frame, text="حد سفارش:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.entry = QtyEntry(frame, value=int(row.get("reorder_raw") or 0), width=10)
+        self.entry.pack(side="right", ipady=3)
+        self.add_buttons(ok_text="ذخیره", on_ok=self._save)
+
+    def _save(self):
+        value = self.entry.get_value(0)
+        if value is None:
+            warn(self, "عدد نامعتبر", "حد سفارش را به‌صورت عدد صحیح وارد کن.")
+            return
+        self.store.set_reorder_level(self.pid, int(value))
+        self.result = True
+        self.destroy()
+
+
+class MethodDialog(Dialog):
+    def __init__(self, parent, store, row):
+        super().__init__(parent, f"روش ارزش‌گذاری: {row['name']}", width=460)
+        self.store = store
+        self.result = None
+        self.pid = int(row["__iid"])
+        ttk.Label(self.body,
+                  text=("روش ارزش‌گذاری مشخص می‌کند بهای تمام‌شدهٔ فروش از کدام "
+                        "خرید محاسبه شود:\n\n"
+                        "• میانگین متحرک: میانگین وزنی همهٔ خریدهای آن انبار\n"
+                        "• FIFO: اولین ورود، اولین خروج (قدیمی‌ترین خرید اول مصرف می‌شود)"),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", fill="x",
+                                                                  pady=(0, 8))
+        self.var = tk.StringVar(value="fifo" if row.get("method") == "FIFO" else "moving")
+        for value, label in (("moving", "میانگین متحرک"), ("fifo", "FIFO")):
+            ttk.Radiobutton(self.body, text=label, value=value, variable=self.var,
+                            style="Card.TRadiobutton").pack(anchor="e", pady=2)
+        self.add_buttons(ok_text="ذخیره", on_ok=self._save)
+
+    def _save(self):
+        try:
+            self.store.set_valuation_method(self.pid, self.var.get())
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.store.recalc_product(self.pid)
+        self.result = True
+        self.destroy()

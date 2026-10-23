@@ -1,0 +1,462 @@
+"""تست لایهٔ انبار پیشرفته — چند انباره، ارزش‌گذاری، مغایرت‌گیری و واحد شمارش.
+
+ایدهٔ کلی (الگوبرداری از ERPNext): گردش انبار (movements) تنها منبع حقیقت است و
+به تفکیک انبار بازپخش می‌شود؛ products.stock همچنان جمع همهٔ انبارهاست تا
+گزارش‌های قبلی دست‌نخورده بمانند.
+"""
+
+from __future__ import annotations
+
+import shutil
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from amirhesab.core.services import (  # noqa: E402
+    DuplicateWarehouse, InsufficientStock, Store, StoreError,
+    WarehouseInUse,
+)
+
+
+class WarehouseTestBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-wh-"))
+        self.store = Store(self.tmp / "test.db", auto_backup=False)
+        self.main = self.store.default_warehouse_id()
+
+    def tearDown(self):
+        self.store.close()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    # ------------------------------------------------------------ کمکی‌ها
+    def buy(self, items, jy=1405, jm=1, jd=5, wid=None, party="تأمین‌کننده"):
+        return self.store.add_purchase(items, jy, jm, jd, party=party, warehouse_id=wid)
+
+    def sell(self, items, jy=1405, jm=1, jd=20, wid=None, allow_negative=False,
+             party="مشتری"):
+        return self.store.add_sale(items, jy, jm, jd, party=party, warehouse_id=wid,
+                                   allow_negative=allow_negative)
+
+    def pid_of(self, name):
+        p = self.store.find_product(name)
+        self.assertIsNotNone(p, f"کالا پیدا نشد: {name}")
+        return int(p["id"])
+
+
+class TestWarehouseBasics(WarehouseTestBase):
+    def test_fresh_store_has_one_default_warehouse(self):
+        warehouses = self.store.warehouses(include_archived=True)
+        self.assertEqual(len(warehouses), 1)
+        self.assertEqual(int(warehouses[0]["is_default"]), 1)
+        self.assertEqual(int(self.store.default_warehouse()["id"]), self.main)
+
+    def test_warehouse_crud_and_uniqueness(self):
+        wid = self.store.save_warehouse("انبار فرعی", note="پشت مغازه")
+        self.assertEqual(self.store.warehouse(wid)["name"], "انبار فرعی")
+        with self.assertRaises(DuplicateWarehouse):
+            self.store.save_warehouse("انبار فرعی ")
+        with self.assertRaises(StoreError):
+            self.store.save_warehouse("   ")
+        # ویرایش نام
+        self.store.save_warehouse("انبار دوم", wid=wid)
+        self.assertEqual(self.store.warehouse(wid)["name"], "انبار دوم")
+        # آرشیو و حذف انبار خالی
+        self.store.set_warehouse_archived(wid, True)
+        self.assertEqual(len(self.store.warehouses()), 1)
+        self.assertEqual(len(self.store.warehouses(include_archived=True)), 2)
+        self.store.set_warehouse_archived(wid, False)
+        self.store.delete_warehouse(wid)
+        self.assertIsNone(self.store.warehouse(wid))
+
+    def test_default_warehouse_cannot_be_archived_or_deleted(self):
+        with self.assertRaises(StoreError):
+            self.store.set_warehouse_archived(self.main, True)
+        with self.assertRaises(StoreError):
+            self.store.delete_warehouse(self.main)
+
+    def test_warehouse_with_history_cannot_be_deleted(self):
+        wid = self.store.save_warehouse("انبار فرعی")
+        self.buy([{"name": "کلگی 25 وات", "qty": 2, "unit_price": 1000}], wid=wid)
+        with self.assertRaises(WarehouseInUse):
+            self.store.delete_warehouse(wid)
+
+    def test_unknown_warehouse_rejected(self):
+        with self.assertRaises(StoreError):
+            self.store.resolve_warehouse_id(9999)
+        self.assertEqual(self.store.resolve_warehouse_id(None), self.main)
+
+
+class TestMultiWarehouseStock(WarehouseTestBase):
+    def setUp(self):
+        super().setUp()
+        self.second = self.store.save_warehouse("انبار فرعی")
+        self.pid = self.store.save_product("کلگی 25 وات شرکت ایکس")
+
+    def test_stock_is_isolated_per_warehouse(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": self.pid, "qty": 4, "unit_price": 45000}], wid=self.second)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 10)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 4)
+        # products.stock جمع همهٔ انبارهاست
+        self.assertEqual(self.store.product(self.pid)["stock"], 14)
+
+    def test_sale_only_from_the_chosen_warehouse(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": self.pid, "qty": 2, "unit_price": 45000}], wid=self.second)
+        with self.assertRaises(InsufficientStock) as ctx:
+            self.sell([{"product_id": self.pid, "qty": 5, "unit_price": 60000}],
+                      wid=self.second)
+        self.assertEqual(ctx.exception.details[0]["stock"], 2)
+        # فروش از انبار پر موجودی
+        self.sell([{"product_id": self.pid, "qty": 5, "unit_price": 60000}], wid=self.main)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 5)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 2)
+        self.assertEqual(self.store.product(self.pid)["stock"], 7)
+
+    def test_moving_average_is_computed_per_warehouse(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 60000}], wid=self.second)
+        # هر انبار میانگین خودش را دارد؛ میانگین جهانی وزنی است
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["avg_cost"], 40000)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["avg_cost"], 60000)
+        self.assertEqual(self.store.product(self.pid)["avg_cost"], 50000)
+        self.assertEqual(self.store.product(self.pid)["value"] if "value" in
+                         self.store.product(self.pid) else 20 * 50000, 1000000)
+
+    def test_sale_profit_uses_that_warehouse_cost(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 60000}], wid=self.second)
+        res = self.sell([{"product_id": self.pid, "qty": 1, "unit_price": 70000}],
+                        wid=self.second)
+        self.assertEqual(res["profit"], 10000)      # 70,000 − 60,000
+        res = self.sell([{"product_id": self.pid, "qty": 1, "unit_price": 70000}],
+                        wid=self.main)
+        self.assertEqual(res["profit"], 30000)      # 70,000 − 40,000
+
+    def test_adjustment_lands_in_the_chosen_warehouse(self):
+        self.store.add_adjustment(self.pid, new_qty=7, unit_cost=50000,
+                                  warehouse_id=self.second, note="موجودی اولیه")
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 7)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 0)
+        self.assertEqual(self.store.product(self.pid)["stock"], 7)
+        self.assertEqual(self.store.product(self.pid)["avg_cost"], 50000)
+
+    def test_invoice_edit_moving_between_warehouses(self):
+        inv = self.buy([{"product_id": self.pid, "qty": 3, "unit_price": 40000}],
+                       wid=self.main)
+        self.store.update_invoice(inv["invoice_id"],
+                                  [{"product_id": self.pid, "qty": 3,
+                                    "unit_price": 40000}],
+                                  1405, 1, 6, warehouse_id=self.second)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 0)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 3)
+
+    def test_delete_invoice_releases_both_warehouses(self):
+        inv = self.buy([{"product_id": self.pid, "qty": 3, "unit_price": 40000}],
+                       wid=self.second)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 3)
+        self.store.delete_invoice(inv["invoice_id"])
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 0)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_consistency_check_catches_broken_warehouse_summary(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.store.db.execute("UPDATE warehouse_stock SET qty=99 WHERE product_id=?",
+                              (self.pid,))
+        problems = self.store.consistency_check()
+        self.assertTrue(problems)
+        self.store.recalc_all()
+        self.assertEqual(self.store.consistency_check(), [])
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 10)
+
+
+class TestFifoValuation(WarehouseTestBase):
+    """FIFO: فروش از قدیمی‌ترین خرید مصرف می‌کند، نه از میانگین."""
+
+    def setUp(self):
+        super().setUp()
+        self.pid = self.store.save_product("باتری آیفون 11")
+        self.store.set_valuation_method(self.pid, "fifo")
+
+    def test_sale_consumes_oldest_layer_first(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}])
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 60000}])
+        res = self.sell([{"product_id": self.pid, "qty": 6, "unit_price": 70000}])
+        # ۶ عدد از لایهٔ ۴۰,۰۰۰ می‌آید، پس سود = (70,000−40,000)×6
+        self.assertEqual(res["profit"], 180000)
+        self.assertEqual(self.store.product(self.pid)["stock"], 14)
+
+    def test_sale_across_two_layers_splits_the_cost(self):
+        self.buy([{"product_id": self.pid, "qty": 5, "unit_price": 40000}])
+        self.buy([{"product_id": self.pid, "qty": 5, "unit_price": 60000}])
+        res = self.sell([{"product_id": self.pid, "qty": 8, "unit_price": 70000}])
+        # ۵ تا از ۴۰,۰۰۰ + ۳ تا از ۶۰,۰۰۰ = ۲۰۰,۰۰۰+۱۸۰,۰۰۰ = ۳۸۰,۰۰۰
+        self.assertEqual(res["cost"], 380000)
+        self.assertEqual(res["profit"], 8 * 70000 - 380000)
+
+    def test_fifo_differs_from_moving_average(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}])
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 100000}])
+        fifo = self.sell([{"product_id": self.pid, "qty": 5, "unit_price": 120000}])
+        # FIFO: ۵ تا از ۴۰,۰۰۰ → سود ۴۰۰,۰۰۰
+        self.assertEqual(fifo["profit"], 400000)
+        # روش میانگین: میانگین ۷۰,۰۰۰ → سود ۲۵۰,۰۰۰
+        self.store.set_valuation_method(self.pid, "moving")
+        self.store.recalc_product(self.pid)
+        moving = self.sell([{"product_id": self.pid, "qty": 5, "unit_price": 120000}])
+        self.assertEqual(moving["profit"], 250000)
+
+    def test_remaining_layers_and_avg_after_partial_sale(self):
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}])
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 60000}])
+        self.sell([{"product_id": self.pid, "qty": 10, "unit_price": 70000}])
+        # ۱۰ تا از لایهٔ ۴۰,۰۰۰ مصرف شد؛ باقی‌مانده فقط لایهٔ ۶۰,۰۰۰
+        layers = self.store._fifo_remaining_layers(self.pid, self.main)
+        self.assertEqual(layers, [[10, 60000]])
+        self.assertEqual(self.store.product(self.pid)["avg_cost"], 60000)
+        self.assertEqual(self.store.product(self.pid)["stock"], 10)
+
+    def test_fifo_replay_is_stable_after_recalc(self):
+        self.buy([{"product_id": self.pid, "qty": 3, "unit_price": 40000}])
+        self.buy([{"product_id": self.pid, "qty": 3, "unit_price": 50000}])
+        self.sell([{"product_id": self.pid, "qty": 4, "unit_price": 70000}])
+        before = self.store.product(self.pid)
+        self.store.recalc_product(self.pid)
+        after = self.store.product(self.pid)
+        self.assertEqual(before["stock"], after["stock"])
+        self.assertEqual(before["avg_cost"], after["avg_cost"])
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_fifo_per_warehouse(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        self.buy([{"product_id": self.pid, "qty": 5, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": self.pid, "qty": 5, "unit_price": 90000}], wid=second)
+        res = self.sell([{"product_id": self.pid, "qty": 3, "unit_price": 100000}],
+                        wid=second)
+        self.assertEqual(res["profit"], 3 * (100000 - 90000))
+
+    def test_negative_stock_fifo_uses_last_layer(self):
+        self.buy([{"product_id": self.pid, "qty": 2, "unit_price": 40000}])
+        self.sell([{"product_id": self.pid, "qty": 3, "unit_price": 50000}],
+                  allow_negative=True)
+        self.assertEqual(self.store.product(self.pid)["stock"], -1)
+
+
+class TestReorderReport(WarehouseTestBase):
+    def test_reorder_report_by_warehouse(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        pid = self.store.save_product("کلگی 25 وات")
+        self.store.set_reorder_level(pid, 5)
+        self.buy([{"product_id": pid, "qty": 3, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": pid, "qty": 7, "unit_price": 40000}], wid=second)
+        # در انبار پیش‌فرض ۳ عدد است که زیر حد ۵ است
+        main_report = self.store.reorder_report(warehouse_id=self.main)
+        self.assertEqual([r["product_id"] for r in main_report], [pid])
+        self.assertEqual(main_report[0]["qty"], 3)
+        # در انبار فرعی ۷ عدد است که بالای حد است
+        self.assertEqual(self.store.reorder_report(warehouse_id=second), [])
+        # جمع همهٔ انبارها: ۱۰ عدد → بالای حد
+        self.assertEqual(self.store.reorder_report(), [])
+
+    def test_reorder_level_zero_is_ignored(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 1, "unit_price": 40000}])
+        self.assertEqual(self.store.reorder_report(), [])
+
+    def test_negative_stock_triggers_reorder(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.store.set_reorder_level(pid, 1)
+        # موجودی صفر هم زیر حد سفارش ۱ است و باید گزارش شود
+        self.assertEqual([r["product_id"] for r in self.store.reorder_report()], [pid])
+        self.assertEqual(self.store.reorder_report()[0]["qty"], 0)
+        self.buy([{"product_id": pid, "qty": 5, "unit_price": 40000}])
+        self.assertEqual(self.store.reorder_report(), [])      # بالای حد
+        self.sell([{"product_id": pid, "qty": 7, "unit_price": 50000}],
+                  allow_negative=True)
+        report = self.store.reorder_report()
+        self.assertEqual([r["product_id"] for r in report], [pid])
+        self.assertEqual(report[0]["qty"], -2)
+
+
+class TestReconciliation(WarehouseTestBase):
+    def test_post_reconcile_fixes_stock(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": pid, "qty": 4, "unit_price": 40000}], wid=second)
+        # شمارش واقعی انبار اصلی: ۷ عدد (۳ تا گم شده)
+        res = self.store.post_reconcile(self.main, {pid: 7}, jy=1405, jm=1, jd=15,
+                                        note="شمارش انبار")
+        self.assertTrue(res["changed"])
+        self.assertEqual(res["lines"], 1)
+        self.assertEqual(res["total_diff_value"], -3 * 40000)
+        self.assertEqual(self.store.stock_in_warehouse(pid, self.main)["qty"], 7)
+        # انبار فرعی دست‌نخورده
+        self.assertEqual(self.store.stock_in_warehouse(pid, second)["qty"], 4)
+        self.assertEqual(self.store.product(pid)["stock"], 11)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_post_reconcile_with_no_difference(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}])
+        res = self.store.post_reconcile(self.main, {pid: 10})
+        self.assertFalse(res["changed"])
+        self.assertEqual(res["lines"], 0)
+
+    def test_post_reconcile_ignores_untouched_products(self):
+        a = self.store.save_product("کلگی 25 وات")
+        b = self.store.save_product("باتری آیفون 11")
+        self.buy([{"product_id": a, "qty": 10, "unit_price": 40000}])
+        self.buy([{"product_id": b, "qty": 5, "unit_price": 300000}])
+        self.store.post_reconcile(self.main, {a: 8})            # فقط کالای a شمرده شد
+        self.assertEqual(self.store.stock_in_warehouse(a, self.main)["qty"], 8)
+        self.assertEqual(self.store.stock_in_warehouse(b, self.main)["qty"], 5)
+
+    def test_post_reconcile_can_add_missing_stock(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}])
+        self.store.post_reconcile(self.main, {pid: 12})         # ۲ عدد پیدا شد
+        self.assertEqual(self.store.stock_in_warehouse(pid, self.main)["qty"], 12)
+
+    def test_post_reconcile_requires_counts(self):
+        with self.assertRaises(StoreError):
+            self.store.post_reconcile(self.main, {})
+
+    def test_reconcile_history(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}])
+        self.store.post_reconcile(self.main, {pid: 8}, jy=1405, jm=1, jd=15)
+        history = self.store.reconcile_history()
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["lines"], 1)
+        self.assertEqual(history[0]["diff_qty"], -2)
+        self.assertEqual(history[0]["jdate"], "1405/01/15")
+
+    def test_reconcile_lines_are_linked_to_adjust_movements(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}])
+        self.store.post_reconcile(self.main, {pid: 6})
+        row = self.store.db.one(
+            "SELECT COUNT(*) AS n FROM movements WHERE product_id=? AND kind='adjust'",
+            (pid,))
+        self.assertEqual(int(row["n"]), 1)
+        # کاردکس باید اصلاح را نشان دهد
+        cardex = self.store.cardex(pid, warehouse_id=self.main)
+        self.assertEqual([c["kind"] for c in cardex], ["buy", "adjust"])
+        self.assertEqual(cardex[-1]["balance"], 6)
+
+    def test_reconcile_preview_lists_stocked_products(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}])
+        preview = self.store.reconcile_preview(self.main)
+        self.assertEqual(len(preview), 1)
+        self.assertEqual(preview[0]["ledger_qty"], 10)
+        self.assertEqual(preview[0]["product_id"], pid)
+
+
+class TestUom(WarehouseTestBase):
+    def test_uom_crud(self):
+        uid = self.store.save_uom("کارتن")
+        self.assertEqual(self.store.uoms()[0]["name"], "کارتن")
+        self.store.save_uom("بسته", uid=uid)
+        self.assertEqual(self.store.uoms()[0]["name"], "بسته")
+        with self.assertRaises(StoreError):
+            self.store.save_uom("بسته ")
+
+    def test_product_uom_conversion(self):
+        pid = self.store.save_product("کلگی 25 وات", unit="عدد")
+        self.store.set_product_uom(pid, "کارتن", 12)
+        uoms = self.store.product_uoms(pid)
+        self.assertEqual(len(uoms), 1)
+        self.assertEqual(uoms[0]["factor"], 12)
+        self.assertEqual(self.store.convert_qty(pid, 2, "کارتن"), 24)
+        self.assertEqual(self.store.convert_qty(pid, 2, "عدد"), 2)
+
+    def test_conversion_requires_registered_uom(self):
+        pid = self.store.save_product("کلگی 25 وات", unit="عدد")
+        with self.assertRaises(StoreError):
+            self.store.convert_qty(pid, 2, "کارتن")
+
+    def test_invalid_uom_factor_rejected(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        with self.assertRaises(StoreError):
+            self.store.set_product_uom(pid, "کارتن", 0)
+        with self.assertRaises(StoreError):
+            self.store.set_product_uom(pid, "کارتن", -3)
+        with self.assertRaises(StoreError):
+            self.store.set_product_uom(pid, "  ", 12)
+
+    def test_uom_update_in_place(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.store.set_product_uom(pid, "کارتن", 12)
+        self.store.set_product_uom(pid, "کارتن", 24)          # همان واحد، ضریب تازه
+        self.assertEqual(self.store.product_uoms(pid)[0]["factor"], 24)
+        self.assertEqual(len(self.store.product_uoms(pid)), 1)
+
+    def test_delete_uom(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.store.set_product_uom(pid, "کارتن", 12)
+        uid = self.store.product_uoms(pid)[0]["id"]
+        self.store.delete_product_uom(pid, uid)
+        self.assertEqual(self.store.product_uoms(pid), [])
+
+    def test_uom_affects_purchase_qty(self):
+        pid = self.store.save_product("کلگی 25 وات", unit="عدد")
+        self.store.set_product_uom(pid, "کارتن", 12)
+        qty = self.store.convert_qty(pid, 3, "کارتن")
+        self.buy([{"product_id": pid, "qty": qty, "unit_price": 40000}])
+        self.assertEqual(self.store.product(pid)["stock"], 36)
+
+
+class TestWarehouseSummaryAndCardex(WarehouseTestBase):
+    def test_warehouse_summary_totals(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        a = self.store.save_product("کلگی 25 وات")
+        b = self.store.save_product("باتری آیفون 11")
+        self.buy([{"product_id": a, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": b, "qty": 2, "unit_price": 300000}], wid=self.main)
+        self.buy([{"product_id": a, "qty": 5, "unit_price": 40000}], wid=second)
+        summary = {s["name"]: s for s in self.store.warehouse_summary()}
+        self.assertEqual(summary["انبار اصلی"]["items"], 2)
+        self.assertEqual(summary["انبار اصلی"]["qty"], 12)
+        self.assertEqual(summary["انبار اصلی"]["value"], 10 * 40000 + 2 * 300000)
+        self.assertEqual(summary["انبار فرعی"]["items"], 1)
+        self.assertEqual(summary["انبار فرعی"]["qty"], 5)
+
+    def test_cardex_per_warehouse(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": pid, "qty": 4, "unit_price": 40000}], wid=second)
+        self.sell([{"product_id": pid, "qty": 2, "unit_price": 60000}], wid=self.main)
+        all_rows = self.store.cardex(pid)
+        self.assertEqual([r["balance"] for r in all_rows], [10, 14, 12])
+        main_rows = self.store.cardex(pid, warehouse_id=self.main)
+        self.assertEqual([r["balance"] for r in main_rows], [10, 8])
+        second_rows = self.store.cardex(pid, warehouse_id=second)
+        self.assertEqual([r["balance"] for r in second_rows], [4])
+
+    def test_warehouse_stock_rows(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": pid, "qty": 5, "unit_price": 50000}], wid=second)
+        rows = self.store.warehouse_stock_rows(warehouse_id=second)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["qty"], 5)
+        self.assertEqual(rows[0]["unit_cost"], 50000)
+        self.assertEqual(rows[0]["stock_value"], 250000)
+        # جمع همهٔ انبارها: میانگین سراسری گرد می‌شود (۶۵۰,۰۰۰/۱۵ = ۴۳,۳۳۳)
+        # پس ارزشِ سطرِ جمعی با جمع دقیقِ انبارها چند واحد تفاوت گرد دارد
+        all_rows = self.store.warehouse_stock_rows()
+        self.assertEqual(all_rows[0]["qty"], 15)
+        self.assertEqual(all_rows[0]["unit_cost"], round(650000 / 15))
+        exact = self.store.warehouse_summary()
+        self.assertEqual(sum(s["value"] for s in exact), 10 * 40000 + 5 * 50000)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -65,6 +65,20 @@ class PurchaseTab(ttk.Frame):
         self.mode_label = ttk.Label(number_row, text="", style="Warn.TLabel")
         self.mode_label.pack(side="left")
 
+        # انتخاب انبار مقصد: کالای این فاکتور به کدام انبار می‌رود
+        wh_row = ttk.Frame(card.body, style="Card.TFrame")
+        wh_row.pack(fill="x", pady=(10, 0))
+        ttk.Label(wh_row, text="انبار مقصد:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.warehouse_var = tk.StringVar()
+        self.warehouse_combo = ttk.Combobox(
+            wh_row, textvariable=self.warehouse_var, state="readonly",
+            justify="right", width=22)
+        self.warehouse_combo.pack(side="right", ipady=3)
+        # ویرایش فاکتور: انبارِ همان فاکتور انتخاب می‌شود
+        self._prefill_warehouse = None
+        self._load_warehouses()
+
     def _build_editor(self):
         card = Card(self, "افزودن کالا به فاکتور")
         card.pack(fill="x", pady=(10, 0))
@@ -373,6 +387,7 @@ class PurchaseTab(ttk.Frame):
                 "is_new": False,
             })
         self.editing_id = int(invoice_id)
+        self.preset_warehouse(int(invoice.get("warehouse_id") or 0) or self.store.default_warehouse_id())
         self._render_lines()
         self._update_number_label()
         self.save_button.configure(text="💾 ذخیرهٔ تغییرات فاکتور")
@@ -421,17 +436,18 @@ class PurchaseTab(ttk.Frame):
             return
         items = self._collect_items()
         try:
+            wh_id = self._selected_warehouse_id()
             if self.editing_id:
                 result = self.store.update_invoice(
                     self.editing_id, items, date[0], date[1], date[2],
                     party=self.party_entry.get().strip(),
-                    note=self.note_entry.get().strip())
+                    note=self.note_entry.get().strip(), warehouse_id=wh_id)
                 action = "ویرایش شد"
             else:
                 result = self.store.add_purchase(
                     items, date[0], date[1], date[2],
                     party=self.party_entry.get().strip(),
-                    note=self.note_entry.get().strip())
+                    note=self.note_entry.get().strip(), warehouse_id=wh_id)
                 action = "ثبت شد"
         except StoreError as exc:
             error(self, "ثبت نشد", str(exc))
@@ -439,6 +455,7 @@ class PurchaseTab(ttk.Frame):
 
         message = (f"فاکتور خرید {action}.\n\n"
                    f"شمارهٔ فاکتور: {result.get('invoice_no') or '—'}\n"
+                   f"انبار: {self.warehouse_var.get()}\n"
                    f"جمع فاکتور: {self.fmt.money_t(result['total'])}\n"
                    f"تعداد سطر: {self.fmt.qty(result['lines'])}\n"
                    f"تاریخ: {self.fmt.date(result['jdate'])}\n\n"
@@ -455,6 +472,30 @@ class PurchaseTab(ttk.Frame):
         self.store.products(refresh=True)
         self._update_number_label()
         self._render_lines()
+
+    def _load_warehouses(self):
+        """پر کردن فهرست انبارها و انتخاب انبار پیش‌فرض."""
+        warehouses = self.store.warehouses()
+        names = [w["name"] for w in warehouses]
+        self.warehouse_combo.configure(values=names)
+        self._warehouse_by_name = {w["name"]: int(w["id"]) for w in warehouses}
+        default = self.store.default_warehouse()
+        if self._prefill_warehouse:
+            wanted = next((w["name"] for w in warehouses
+                           if int(w["id"]) == int(self._prefill_warehouse)), None)
+            if wanted:
+                self.warehouse_var.set(wanted)
+                return
+        if default and default["name"] in self._warehouse_by_name:
+            self.warehouse_var.set(default["name"])
+
+    def _selected_warehouse_id(self) -> Optional[int]:
+        return self._warehouse_by_name.get(self.warehouse_var.get())
+
+    def preset_warehouse(self, warehouse_id: int):
+        """انتخاب انبار هنگام ویرایش فاکتور."""
+        self._prefill_warehouse = warehouse_id
+        self._load_warehouses()
 
     def preset_product(self, product: Dict[str, Any]):
         self.picker.set_product(product)

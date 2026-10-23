@@ -20,6 +20,7 @@ from .tab_purchase import PurchaseTab
 from .tab_reports import ReportsTab
 from .tab_sale import SaleTab
 from .tab_settings import SettingsTab
+from .tab_warehouses import WarehouseTab
 
 TAB_SPECS = [
     ("dashboard", "🏠  داشبورد", DashboardTab),
@@ -27,6 +28,7 @@ TAB_SPECS = [
     ("purchase", "📥  خرید (فاکتور)", PurchaseTab),
     ("cash", "💼  خدمات و هزینه‌ها", CashTab),
     ("inventory", "📦  انبار", InventoryTab),
+    ("warehouses", "🏬  انبارها", WarehouseTab),
     ("reports", "📈  سود و فروش ماهانه", ReportsTab),
     ("history", "🗂  تاریخچهٔ فاکتورها", HistoryTab),
     ("settings", "⚙️  تنظیمات و پشتیبان", SettingsTab),

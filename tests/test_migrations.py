@@ -111,6 +111,35 @@ CREATE INDEX IF NOT EXISTS idx_mov_product ON movements(product_id, id);
 CREATE INDEX IF NOT EXISTS idx_mov_invoice ON movements(invoice_id);
 """
 
+# ---------------------------------------------------------------------------
+# ساختار دقیق نسخهٔ ۳ — یخ‌زده (همان چیزی که قبل از چندانباره منتشر شد)
+# ---------------------------------------------------------------------------
+SCHEMA_V3 = SCHEMA_V1.replace(
+    "last_sale_price INTEGER NOT NULL DEFAULT 0,",
+    "last_sale_price INTEGER NOT NULL DEFAULT 0,\n    sell_price      INTEGER NOT NULL DEFAULT 0,")
+SCHEMA_V3 += """
+CREATE TABLE IF NOT EXISTS meta (
+    key   TEXT PRIMARY KEY,
+    value TEXT
+);
+
+CREATE TABLE IF NOT EXISTS cash_entries (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT    NOT NULL CHECK (kind IN ('expense','service')),
+    title       TEXT    NOT NULL,
+    category    TEXT    NOT NULL DEFAULT '',
+    amount      INTEGER NOT NULL DEFAULT 0,
+    party       TEXT    NOT NULL DEFAULT '',
+    invoice_no  TEXT    NOT NULL DEFAULT '',
+    note        TEXT    NOT NULL DEFAULT '',
+    gdate       TEXT    NOT NULL,
+    jdate       TEXT    NOT NULL,
+    jyear       INTEGER NOT NULL,
+    jmonth      INTEGER NOT NULL,
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+"""
+
 
 class MigrationTestBase(unittest.TestCase):
     def setUp(self):
@@ -248,6 +277,111 @@ class TestMigrationFromV1(MigrationTestBase):
             self.assertEqual(len(store.products()), 2)
         finally:
             store.close()
+
+
+class TestMigrationFromV3(MigrationTestBase):
+    """۳ → ۴ : چند انباره + واحد شمارش + مغایرت‌گیری روی دادهٔ واقعی."""
+
+    def make_v3_database(self, products=2) -> Path:
+        """دیتابیس واقعی نسخهٔ ۳ با گردش انبار (بدون ستون‌های انبار)."""
+        con = sqlite3.connect(str(self.db_path))
+        con.executescript(SCHEMA_V3)
+        con.execute("INSERT INTO meta(key, value) VALUES('schema_version', '3')")
+        con.execute("INSERT INTO meta(key, value) VALUES('shop_name', 'موبایل امیر')")
+        for index in range(products):
+            con.execute(
+                "INSERT INTO products(name, norm, brand, category, unit, stock, avg_cost,"
+                " last_buy_price) VALUES(?, ?, 'اکس', 'کلگی', 'عدد', 10, 45000, 45000)",
+                (f"کلگی 25 وات {index}", f"کلگی 25 وات {index}"))
+        con.execute(
+            "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, total)"
+            " VALUES('buy','2026-10-14','1405/07/22',1405,7,'پخش تست',450000)")
+        con.execute(
+            "INSERT INTO movements(product_id, kind, qty_delta, unit_price, gdate,"
+            " jdate, jyear, jmonth, invoice_id)"
+            " VALUES(1, 'buy', 10, 45000, '2026-10-14', '1405/07/22', 1405, 7, 1)")
+        con.commit()
+        con.close()
+        return self.db_path
+
+    def test_v3_data_survives_and_lands_in_default_warehouse(self):
+        self.make_v3_database(products=2)
+        before = db_module.inspect_db(self.db_path)
+        self.assertEqual(before["schema_version"], 3)
+        self.assertNotIn("warehouses", before["tables"])
+
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            self.assertEqual(store.db.schema_version, db_module.SCHEMA_VERSION)
+            # داده‌های قبلی دست‌نخورده
+            self.assertEqual(len(store.products()), 2)
+            product = store.find_product("کلگی 25 وات 0")
+            self.assertEqual(int(product["stock"]), 10)
+            self.assertEqual(int(product["avg_cost"]), 45000)
+            # انبار پیش‌فرض ساخته شده و همهٔ گردش‌ها به آن نسبت داده شده‌اند
+            warehouses = store.warehouses(include_archived=True)
+            self.assertEqual(len(warehouses), 1)
+            default_wh = store.default_warehouse()
+            self.assertEqual(int(default_wh["is_default"]), 1)
+            self.assertEqual(store.stock_in_warehouse(int(product["id"]),
+                                                      int(default_wh["id"]))["qty"], 10)
+            # ستون warehouse_id روی گردش‌ها اضافه شده
+            row = store.db.one("SELECT warehouse_id FROM movements WHERE id=1")
+            self.assertEqual(int(row["warehouse_id"]), int(default_wh["id"]))
+            # قابلیت‌های تازه بلافاصله کار می‌کنند
+            second = store.save_warehouse("انبار فرعی")
+            self.store_buy_in(store, int(product["id"]), second, 5, 50000)
+            self.assertEqual(store.stock_in_warehouse(int(product["id"]), second)["qty"], 5)
+            self.assertEqual(store.product(int(product["id"]))["stock"], 15)
+            self.assertEqual(store.consistency_check(), [])
+        finally:
+            store.close()
+
+    @staticmethod
+    def store_buy_in(store, pid, wid, qty, price):
+        """ثبت خرید در انبار دلخواه (برای تست مهاجرت)."""
+        from amirhesab.core import jalali as _jalali
+        gdate = _jalali.gregorian_str_of(1405, 7, 23)
+        jdate = _jalali.format_j(1405, 7, 23)
+        with store._tx():
+            cur = store._x(
+                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no,"
+                " note, total, warehouse_id) VALUES('buy', ?, ?, ?, ?, '', '', '', ?, ?)",
+                (gdate, jdate, 1405, 7, qty * price, wid))
+            invoice_id = int(cur.lastrowid)
+            store._x(
+                "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost,"
+                " gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id)"
+                " VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, '', ?)",
+                (pid, qty, price, gdate, jdate, 1405, 7, invoice_id, wid))
+            store._recalc_with(pid)
+
+    def test_v3_products_without_movements_get_a_stock_row(self):
+        self.make_v3_database(products=2)
+        # کالای دوم گردشی ندارد؛ باید بعد از مهاجرت سطر خالی در انبار پیش‌فرض بگیرد
+        con = sqlite3.connect(str(self.db_path))
+        con.execute("DELETE FROM movements WHERE product_id=2")
+        con.execute("UPDATE products SET stock=0, avg_cost=0 WHERE id=2")
+        con.commit()
+        con.close()
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            wid = store.default_warehouse_id()
+            self.assertEqual(store.stock_in_warehouse(2, wid)["qty"], 0)
+            self.assertEqual(store.consistency_check(), [])
+        finally:
+            store.close()
+
+    def test_migration_is_idempotent_and_additive(self):
+        self.make_v3_database()
+        first = Store(self.db_path, auto_backup=False)
+        first.close()
+        second = Store(self.db_path, auto_backup=False)
+        try:
+            self.assertEqual(second.db.applied_migrations, [])
+            self.assertEqual(len(second.warehouses(include_archived=True)), 1)
+        finally:
+            second.close()
 
 
 class TestMigrationSafety(MigrationTestBase):

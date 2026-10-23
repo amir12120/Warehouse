@@ -61,6 +61,19 @@ class SaleTab(ttk.Frame):
         self.mode_label = ttk.Label(number_row, text="", style="Warn.TLabel")
         self.mode_label.pack(side="left")
 
+        # انبار مبدأ: کالا از کدام انبار فروخته می‌شود
+        wh_row = ttk.Frame(card.body, style="Card.TFrame")
+        wh_row.pack(fill="x", pady=(10, 0))
+        ttk.Label(wh_row, text="انبار مبدأ:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.warehouse_var = tk.StringVar()
+        self.warehouse_combo = ttk.Combobox(
+            wh_row, textvariable=self.warehouse_var, state="readonly",
+            justify="right", width=22)
+        self.warehouse_combo.pack(side="right", ipady=3)
+        self._prefill_warehouse = None
+        self._load_warehouses()
+
     def _build_editor(self):
         card = Card(self, "کالای فروشی")
         card.pack(fill="x", pady=(10, 0))
@@ -428,19 +441,21 @@ class SaleTab(ttk.Frame):
         items = [{"product_id": line["product_id"], "qty": line["qty"],
                   "unit_price": line["unit_price"]} for line in self.lines]
         allow_negative = any(line["allow_negative"] for line in self.lines)
+        wh_id = self._selected_warehouse_id()
         try:
             if self.editing_id:
                 result = self.store.update_invoice(
                     self.editing_id, items, date[0], date[1], date[2],
                     party=self.party_entry.get().strip(),
-                    note=self.note_entry.get().strip(), allow_negative=allow_negative)
+                    note=self.note_entry.get().strip(), allow_negative=allow_negative,
+                    warehouse_id=wh_id)
                 action = "ویرایش شد"
             else:
                 result = self.store.add_sale(
                     items, date[0], date[1], date[2],
                     party=self.party_entry.get().strip(),
                     note=self.note_entry.get().strip(),
-                    allow_negative=allow_negative)
+                    allow_negative=allow_negative, warehouse_id=wh_id)
                 action = "ثبت شد"
         except InsufficientStock as exc:
             if self._ask_negative(exc.details):
@@ -449,12 +464,14 @@ class SaleTab(ttk.Frame):
                         result = self.store.update_invoice(
                             self.editing_id, items, date[0], date[1], date[2],
                             party=self.party_entry.get().strip(),
-                            note=self.note_entry.get().strip(), allow_negative=True)
+                            note=self.note_entry.get().strip(), allow_negative=True,
+                            warehouse_id=wh_id)
                     else:
                         result = self.store.add_sale(
                             items, date[0], date[1], date[2],
                             party=self.party_entry.get().strip(),
-                            note=self.note_entry.get().strip(), allow_negative=True)
+                            note=self.note_entry.get().strip(), allow_negative=True,
+                            warehouse_id=wh_id)
                     action = "ثبت شد" if not self.editing_id else "ویرایش شد"
                 except StoreError as inner:
                     error(self, "ثبت نشد", str(inner))
@@ -467,6 +484,7 @@ class SaleTab(ttk.Frame):
 
         message = (f"فاکتور فروش {action}.\n\n"
                    f"شمارهٔ فاکتور: {result.get('invoice_no') or '—'}\n"
+                   f"انبار: {self.warehouse_var.get()}\n"
                    f"جمع فروش: {self.fmt.money_t(result['total'])}\n"
                    f"سود این فاکتور: {self.fmt.money_t(result['profit'])}\n"
                    f"تاریخ: {self.fmt.date(result['jdate'])}\n\n"
@@ -492,6 +510,30 @@ class SaleTab(ttk.Frame):
         self._update_number_label()
         self._render_lines()
         self.picker.refresh_selection()
+
+    def _load_warehouses(self):
+        """پر کردن فهرست انبارها و انتخاب انبار پیش‌فرض."""
+        warehouses = self.store.warehouses()
+        names = [w["name"] for w in warehouses]
+        self.warehouse_combo.configure(values=names)
+        self._warehouse_by_name = {w["name"]: int(w["id"]) for w in warehouses}
+        default = self.store.default_warehouse()
+        if self._prefill_warehouse:
+            wanted = next((w["name"] for w in warehouses
+                           if int(w["id"]) == int(self._prefill_warehouse)), None)
+            if wanted:
+                self.warehouse_var.set(wanted)
+                return
+        if default and default["name"] in self._warehouse_by_name:
+            self.warehouse_var.set(default["name"])
+
+    def _selected_warehouse_id(self) -> Optional[int]:
+        return self._warehouse_by_name.get(self.warehouse_var.get())
+
+    def preset_warehouse(self, warehouse_id: int):
+        """انتخاب انبار هنگام ویرایش فاکتور."""
+        self._prefill_warehouse = warehouse_id
+        self._load_warehouses()
 
     def preset_product(self, product: Dict[str, Any]):
         if product:
