@@ -384,6 +384,70 @@ class TestMigrationFromV3(MigrationTestBase):
             second.close()
 
 
+class TestMigrationFromV4(MigrationTestBase):
+    """۴ → ۵ : فقط جدول انتقال بین انبارها اضافه می‌شود (بدون تغییر داده)."""
+
+    def make_v4_database(self) -> Path:
+        """دیتابیس نسخهٔ ۵ می‌سازیم و با برداشتن جدول تازه، آن را به حالت ۴ برمی‌گردانیم."""
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            pid = store.save_product("کلگی 25 وات")
+            store.add_purchase([{"product_id": pid, "qty": 10, "unit_price": 45000}],
+                               1405, 7, 22, party="پخش تست")
+            store.add_sale([{"product_id": pid, "qty": 2, "unit_price": 60000}],
+                           1405, 7, 23, party="مشتری تست")
+        finally:
+            store.close()
+        con = sqlite3.connect(str(self.db_path))
+        con.execute("DROP TABLE stock_transfers")
+        con.execute("UPDATE meta SET value='4' WHERE key='schema_version'")
+        con.execute("UPDATE meta SET value='1.2.3' WHERE key='app_version'")
+        con.commit()
+        con.close()
+        return self.db_path
+
+    def test_v4_data_survives_and_transfer_table_is_added(self):
+        self.make_v4_database()
+        before = db_module.inspect_db(self.db_path)
+        self.assertEqual(before["schema_version"], 4)
+        self.assertNotIn("stock_transfers", before["tables"])
+        self.assertEqual(before["counts"]["products"], 1)
+        self.assertEqual(before["counts"]["invoices"], 2)
+
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            self.assertEqual(store.db.schema_version, db_module.SCHEMA_VERSION)
+            self.assertIn("stock_transfers", store.db._table_names())
+            self.assertEqual(len(store.products()), 1)
+            self.assertEqual(len(store.list_invoices()), 2)
+            self.assertEqual(int(store.product(1)["stock"]), 8)
+            self.assertEqual(store.consistency_check(), [])
+            # جدول تازه بلافاصله کار می‌کند
+            second = store.save_warehouse("انبار فرعی")
+            result = store.transfer_stock(1, store.default_warehouse_id(), second, 3)
+            self.assertEqual(int(result["qty"]), 3)
+            self.assertEqual(store.stock_in_warehouse(1, second)["qty"], 3)
+            self.assertEqual(store.consistency_check(), [])
+        finally:
+            store.close()
+
+        backup = next((b for b in db_module.list_backups()
+                       if "before-v4to-v5" in b.name), None)
+        self.assertIsNotNone(backup)
+        self.assertEqual(db_module.inspect_db(backup)["schema_version"], 4)
+
+    def test_second_open_does_not_migrate_v4_again(self):
+        self.make_v4_database()
+        first = Store(self.db_path, auto_backup=False)
+        first.close()
+        second = Store(self.db_path, auto_backup=False)
+        try:
+            self.assertEqual(second.db.applied_migrations, [])
+            self.assertEqual(second.db.schema_version, db_module.SCHEMA_VERSION)
+        finally:
+            second.close()
+
+
 class TestMigrationSafety(MigrationTestBase):
     def test_failed_migration_rolls_back_everything(self):
         """اگر مهاجرت خطا بدهد، نه ساختار و نه داده تغییر نمی‌کند."""

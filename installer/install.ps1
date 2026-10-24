@@ -1,12 +1,17 @@
 ﻿# نصب برنامهٔ حسابداری و انبارداری امیر
 # این اسکریپت نیازی به دسترسی مدیر ندارد: برنامه در پوشهٔ کاربر نصب می‌شود.
+#
+# -Silent : برای به‌روزرسانی از داخل برنامه. هیچ سؤالی نمی‌پرسد، برنامه را
+#           خودکار اجرا نمی‌کند و در پایان کد خروج ۰ (موفق) یا ۱ (ناموفق) می‌دهد.
+#           به‌روزرسان پس از پایان، خودش برنامه را دوباره باز می‌کند.
+param([switch]$Silent)
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $AppName = 'برنامه حسابداری و انبارداری امیر'
 $Slug = 'AmirHesab'
-$Version = '1.2.1'
+$Version = '1.3.0'
 $Source = Join-Path $PSScriptRoot 'app'
 $Target = Join-Path $env:LOCALAPPDATA "Programs\$Slug"
 $DataDir = Join-Path $env:LOCALAPPDATA $Slug
@@ -74,7 +79,7 @@ Write-Host ""
 if (-not (Test-Path (Join-Path $Source 'AmirHesab.exe'))) {
     Write-Host "پوشهٔ «app» در کنار این فایل نصب پیدا نشد." -ForegroundColor Red
     Write-Host "کل پوشهٔ بستهٔ نصب را از حالت zip خارج کنید و دوباره امتحان کنید." -ForegroundColor Red
-    Read-Host "برای بستن Enter بزنید"
+    if (-not $Silent) { Read-Host "برای بستن Enter بزنید" }
     exit 1
 }
 
@@ -152,9 +157,12 @@ if ($IsUpdate) {
     Write-Host "   خودکار به‌روز می‌کند و قبلش یک پشتیبان می‌گیرد." -ForegroundColor Yellow
 }
 Write-Host ""
-$answer = Read-Host 'همین حالا برنامه اجرا شود؟ (بله / خیر)'
-Write-Host ''
-if ($answer -match '^(b|B|y|Y|ب|بله|آری)') {
-    Start-Process $exePath
-    Write-Host "برنامه باز شد." -ForegroundColor Green
+if (-not $Silent) {
+    $answer = Read-Host 'همین حالا برنامه اجرا شود؟ (بله / خیر)'
+    Write-Host ''
+    if ($answer -match '^(b|B|y|Y|ب|بله|آری)') {
+        Start-Process $exePath
+        Write-Host "برنامه باز شد." -ForegroundColor Green
+    }
 }
+exit 0

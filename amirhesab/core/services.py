@@ -7,13 +7,14 @@
 from __future__ import annotations
 
 import csv
+import datetime as _dt
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from . import jalali, security
 from .db import Database, normalize_key
-from .ptext import (clean_display_name, normalize, normalize_name_key,
+from .ptext import (clean_display_name, format_num, normalize, normalize_name_key,
                     to_latin_digits)
 from .search import find_by_norm, has_exact, search_products
 
@@ -303,7 +304,8 @@ class Store:
 
     @staticmethod
     def fmt_qty(value: int) -> str:
-        return f"{int(value):,}".replace(",", "،")
+        """عدد با جداکنندهٔ هزارگان (برای متن پیام‌ها؛ مثل بقیهٔ برنامه)."""
+        return format_num(value)
 
     def set_default_warehouse(self, wid: int) -> None:
         row = self.warehouse(int(wid))
@@ -388,8 +390,14 @@ class Store:
     def cardex(self, product_id: int, warehouse_id: Optional[int] = None,
                limit: int = 500) -> List[Dict[str, Any]]:
         """کاردکس یک کالا (در یک انبار یا همهٔ انبارها) با ماندهٔ جاری."""
-        sql = ("SELECT m.*, i.kind AS inv_kind, i.party AS party "
-               "FROM movements m LEFT JOIN invoices i ON i.id = m.invoice_id "
+        sql = ("SELECT m.*, i.kind AS inv_kind, i.party AS party, "
+               "       t.id AS transfer_id, "
+               "       CASE WHEN t.out_adjust_id = m.adjust_id THEN 'out' "
+               "            WHEN t.in_adjust_id = m.adjust_id THEN 'in' END AS transfer_dir "
+               "FROM movements m "
+               "LEFT JOIN invoices i ON i.id = m.invoice_id "
+               "LEFT JOIN stock_transfers t "
+               "       ON m.adjust_id IN (t.out_adjust_id, t.in_adjust_id) "
                "WHERE m.product_id=?")
         params: List[Any] = [int(product_id)]
         if warehouse_id is not None:
@@ -402,13 +410,16 @@ class Store:
         for m in rows:
             qty = int(m["qty_delta"])
             balance += qty
+            kind = m["kind"]
+            if kind == "adjust" and m["transfer_id"]:
+                kind = "transfer_out" if m["transfer_dir"] == "out" else "transfer_in"
             out.append({
-                "jdate": m["jdate"], "kind": m["kind"], "qty": qty,
+                "jdate": m["jdate"], "kind": kind, "qty": qty,
                 "unit_price": int(m["unit_price"] or 0),
                 "unit_cost": int(m["unit_cost"] or 0),
                 "warehouse_id": int(m["warehouse_id"] or 1),
                 "party": m["party"] or "", "note": m["note"] or "",
-                "balance": balance,
+                "transfer_id": m["transfer_id"], "balance": balance,
             })
         return out[-limit:]
 
@@ -507,6 +518,178 @@ class Store:
             d["diff_qty"] = int(self.db.value(
                 "SELECT COALESCE(SUM(diff), 0) FROM reconcile_lines WHERE reconcile_id=?",
                 (int(r["id"]),), 0))
+            out.append(d)
+        return out
+
+    # ------------------------------------------------------------ انتقال بین انبارها
+    def transfer_stock(self, product_id: int, from_warehouse_id: int,
+                       to_warehouse_id: int, qty: int,
+                       jy: Optional[int] = None, jm: Optional[int] = None,
+                       jd: Optional[int] = None, note: str = "") -> Dict[str, Any]:
+        """انتقال کالا از یک انبار به انبار دیگر.
+
+        هر انتقال دو گردش «adjust» می‌سازد: خروج از مبدأ و ورود به مقصد. مبلغ
+        انتقال همان بهای تمام‌شدهٔ همان لحظهٔ مبدأ است، پس ارزش کل انبارها
+        تغییر نمی‌کند؛ فقط بین دو انبار جابه‌جا می‌شود. دو گردش در یک تراکنش
+        نوشته می‌شوند تا هرگز نصفه‌کاره نمانند.
+        """
+        prod = self.product(int(product_id))
+        if not prod:
+            raise StoreError("کالا پیدا نشد.")
+        qty = int(qty or 0)
+        if qty <= 0:
+            raise StoreError("تعداد انتقال باید بزرگ‌تر از صفر باشد.")
+        from_id = self.resolve_warehouse_id(from_warehouse_id)
+        to_id = self.resolve_warehouse_id(to_warehouse_id)
+        if from_id == to_id:
+            raise StoreError("انبار مبدأ و مقصد نباید یکی باشند.")
+        source_qty = int(self.stock_in_warehouse(int(product_id), from_id)["qty"])
+        if source_qty < qty:
+            raise InsufficientStock([{"name": prod["name"], "qty": qty,
+                                      "stock": source_qty}])
+        if jy is None or jm is None or jd is None:
+            jy, jm, jd = jalali.today()
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+        unit_cost = self.unit_cost_for_sale(int(product_id), from_id, qty)
+        from_name = (self.warehouse(from_id) or {}).get("name", "")
+        to_name = (self.warehouse(to_id) or {}).get("name", "")
+        out_note = f"انتقال به «{to_name}»"
+        in_note = f"انتقال از «{from_name}»"
+        with self._tx():
+            cur = self._x(
+                "INSERT INTO adjust(product_id, qty_delta, unit_cost, gdate, jdate, "
+                "jyear, jmonth, note, warehouse_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), -qty, unit_cost, gdate, jdate, jy, jm, out_note, from_id))
+            out_adjust_id = int(cur.lastrowid)
+            self._x(
+                "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                "gdate, jdate, jyear, jmonth, adjust_id, note, warehouse_id) "
+                "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), -qty, unit_cost, unit_cost, gdate, jdate, jy, jm,
+                 out_adjust_id, out_note, from_id))
+            cur = self._x(
+                "INSERT INTO adjust(product_id, qty_delta, unit_cost, gdate, jdate, "
+                "jyear, jmonth, note, warehouse_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), qty, unit_cost, gdate, jdate, jy, jm, in_note, to_id))
+            in_adjust_id = int(cur.lastrowid)
+            self._x(
+                "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
+                "gdate, jdate, jyear, jmonth, adjust_id, note, warehouse_id) "
+                "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), qty, unit_cost, unit_cost, gdate, jdate, jy, jm,
+                 in_adjust_id, in_note, to_id))
+            cur = self._x(
+                "INSERT INTO stock_transfers(product_id, from_warehouse_id, "
+                "to_warehouse_id, qty, unit_cost, gdate, jdate, jyear, jmonth, note, "
+                "out_adjust_id, in_adjust_id) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (int(product_id), from_id, to_id, qty, unit_cost, gdate, jdate, jy, jm,
+                 note.strip(), out_adjust_id, in_adjust_id))
+            transfer_id = int(cur.lastrowid)
+            self._recalc_with(int(product_id))
+        return {"transfer_id": transfer_id, "product": prod["name"], "qty": qty,
+                "unit_cost": unit_cost, "value": qty * unit_cost,
+                "from_warehouse_id": from_id, "to_warehouse_id": to_id,
+                "from_name": from_name, "to_name": to_name, "jdate": jdate,
+                "stock_in_source": source_qty - qty}
+
+    def transfer_history(self, product_id: Optional[int] = None,
+                         warehouse_id: Optional[int] = None,
+                         limit: int = 100) -> List[Dict[str, Any]]:
+        """تاریخچهٔ انتقال‌ها (برای نمایش در کاردکس/گزارش)."""
+        sql = ("SELECT t.*, p.name AS product_name, fw.name AS from_name, "
+               "       tw.name AS to_name FROM stock_transfers t "
+               "JOIN products p ON p.id=t.product_id "
+               "JOIN warehouses fw ON fw.id=t.from_warehouse_id "
+               "JOIN warehouses tw ON tw.id=t.to_warehouse_id WHERE 1=1")
+        params: List[Any] = []
+        if product_id is not None:
+            sql += " AND t.product_id=?"
+            params.append(int(product_id))
+        if warehouse_id is not None:
+            sql += " AND (t.from_warehouse_id=? OR t.to_warehouse_id=?)"
+            params.extend([int(warehouse_id), int(warehouse_id)])
+        sql += " ORDER BY t.id DESC LIMIT ?"
+        params.append(int(limit))
+        return [dict(r) for r in self.db.query(sql, tuple(params))]
+
+    # ------------------------------------------------------------ موجودی راکد
+    def aging_report(self, days: int = 90,
+                     warehouse_id: Optional[int] = None) -> List[Dict[str, Any]]:
+        """کالاهای دارای موجودی که مدت‌ها هیچ گردشی نداشته‌اند (سرمایهٔ راکد).
+
+        خروجی به تفکیک (انبار، کالا) است تا معلوم باشد کدام انبار خوابیده؛
+        مرتب‌سازی از قدیمی‌ترین گردش به جدیدترین.
+        """
+        days = max(1, int(days or 90))
+        try:
+            cutoff = (_dt.date.today() - _dt.timedelta(days=days)).isoformat()
+        except OverflowError:
+            cutoff = ""
+        sql = ("SELECT w.product_id, w.warehouse_id, wh.name AS warehouse_name, "
+               "       p.name, p.brand, p.unit, w.qty, w.avg_cost, w.value, "
+               "       (SELECT MAX(m.gdate) FROM movements m "
+               "         WHERE m.product_id=w.product_id "
+               "           AND m.warehouse_id=w.warehouse_id) AS last_move "
+               "FROM warehouse_stock w "
+               "JOIN products p ON p.id=w.product_id "
+               "JOIN warehouses wh ON wh.id=w.warehouse_id "
+               "WHERE w.qty>0 AND p.archived=0")
+        params: List[Any] = []
+        if warehouse_id is not None:
+            sql += " AND w.warehouse_id=?"
+            params.append(int(warehouse_id))
+        sql += " ORDER BY w.value DESC"
+        out: List[Dict[str, Any]] = []
+        today = _dt.date.today()
+        for row in self.db.query(sql, tuple(params)):
+            d = dict(row)
+            last_iso = str(d.get("last_move") or "")
+            idle = None
+            if last_iso:
+                if last_iso >= cutoff:
+                    continue
+                try:
+                    idle = (today - _dt.date.fromisoformat(last_iso)).days
+                except ValueError:
+                    idle = None
+            d["days_idle"] = idle
+            if last_iso:
+                try:
+                    jy, jm, jd = jalali.to_jalali(jalali.parse_g(last_iso))
+                    d["last_jdate"] = jalali.format_j(jy, jm, jd)
+                except Exception:
+                    d["last_jdate"] = last_iso
+            else:
+                d["last_jdate"] = ""
+            out.append(d)
+        out.sort(key=lambda r: (-(r["days_idle"] or 0), -int(r["value"] or 0)))
+        return out
+
+    # ------------------------------------------------------------ طرف حساب‌ها
+    def party_summary(self, kind: Optional[str] = None) -> List[Dict[str, Any]]:
+        """خلاصهٔ خرید/فروش هر طرف حساب (تأمین‌کننده یا خریدار)."""
+        sql = ("SELECT party, kind, COUNT(*) AS invoices, "
+               "       COALESCE(SUM(total), 0) AS total, MAX(gdate) AS last_gdate "
+               "FROM invoices WHERE party<>''")
+        params: List[Any] = []
+        if kind in ("buy", "sell"):
+            sql += " AND kind=?"
+            params.append(kind)
+        sql += " GROUP BY party, kind ORDER BY total DESC, party"
+        out = []
+        for row in self.db.query(sql, tuple(params)):
+            d = dict(row)
+            d["kind_label"] = "خرید" if d["kind"] == "buy" else "فروش"
+            last = str(d.get("last_gdate") or "")
+            if last:
+                try:
+                    jy, jm, jd = jalali.to_jalali(jalali.parse_g(last))
+                    d["last_jdate"] = jalali.format_j(jy, jm, jd)
+                except Exception:
+                    d["last_jdate"] = last
+            else:
+                d["last_jdate"] = ""
             out.append(d)
         return out
 

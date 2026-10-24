@@ -9,6 +9,7 @@
     python main.py --upgrade-data     به‌روزرسانی ساختار اطلاعات + پشتیبان خودکار
     python main.py --reset-pin        پاک کردن رمز ورود (اگر رمز را فراموش کرده‌ای)
     python main.py --version          نمایش نسخهٔ برنامه و نسخهٔ ساختار اطلاعات
+    python main.py --check-update     بررسی وجود نسخهٔ جدید در گیت‌هاب (بدون نصب)
 
 نکته: در نسخهٔ بسته‌بندی‌شده (exe) پنجرهٔ کنسول وجود ندارد؛ پس گزارش آزمون
 خودکار در فایل مقصد متغیر محیطی AMIRHESAB_SELFTEST_REPORT نوشته می‌شود.
@@ -77,7 +78,7 @@ def _parse_args(argv):
     """پارامترهای خط فرمان: --data-dir، --selftest، --data-info، --version"""
     options = {"data_dir": None, "selftest": False, "selftest_core": False,
                "data_info": False, "upgrade_data": False, "version": False,
-               "reset_pin": False}
+               "reset_pin": False, "check_update": False}
     for index, arg in enumerate(argv):
         if arg == "--selftest-core":
             options["selftest_core"] = True
@@ -91,6 +92,8 @@ def _parse_args(argv):
             options["reset_pin"] = True
         elif arg in ("--version", "-v"):
             options["version"] = True
+        elif arg == "--check-update":
+            options["check_update"] = True
         elif arg == "--data-dir" and index + 1 < len(argv):
             options["data_dir"] = argv[index + 1]
         elif arg.startswith("--data-dir="):
@@ -176,9 +179,10 @@ def run_selftest() -> int:
     from amirhesab.core.services import Store
     from amirhesab.core import db as db_module
     from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_purchase,
-                              tab_reports, tab_sale, tab_settings)
+                              tab_reports, tab_sale, tab_settings, tab_warehouses)
     from amirhesab.ui import widgets as widgets_module
     from amirhesab.ui.app import AmirApp
+    from amirhesab import VERSION
     from amirhesab.ui.widgets import LineEditDialog
 
     tmp = Path(tempfile.mkdtemp(prefix="amirhesab-selftest-"))
@@ -192,7 +196,7 @@ def run_selftest() -> int:
             return True
 
         for module in (tab_purchase, tab_sale, tab_cash, tab_inventory, tab_reports,
-                       tab_history, tab_settings, widgets_module):
+                       tab_history, tab_settings, tab_warehouses, widgets_module):
             for name in ("info", "warn", "error"):
                 setattr(module, name, _noop)
             setattr(module, "confirm", _noop)
@@ -500,6 +504,83 @@ def run_selftest() -> int:
         inventory.delete_product()
         checks.append(("حذف کالای بدون سابقه انجام می‌شود", store.product(fresh_pid) is None))
 
+        # --- انبارهای چندگانه: انتقال، موجودی راکد، طرف حساب‌ها و به‌روزرسان
+        from amirhesab.ui.tab_warehouses import AgingDialog, TransferDialog
+        from amirhesab.ui.tab_reports import PartyDialog
+        app.select_tab("warehouses")
+        wh_tab = app.tabs["warehouses"]
+        wh_tab.refresh()
+        second_wh = store.save_warehouse("انبار آزمون رابط")
+        app.refresh_all()
+        wh_tab.refresh()
+        transfer_product = store.find_product("کلگی 25 وات شرکت اکس")
+        transfer_pid = int(transfer_product["id"])
+        main_wh = store.default_warehouse_id()
+        source_before = store.stock_in_warehouse(transfer_pid, main_wh)["qty"]
+        transfer_dialog = TransferDialog(wh_tab, store, app.fmt, main_wh, transfer_pid)
+        transfer_dialog.to_var.set("انبار آزمون رابط")
+        transfer_dialog.qty_entry.set_value(1)
+        transfer_dialog._save()
+        app.root.update()
+        checks.append(("دکمهٔ انتقال، کالا را به انبار دیگر می‌برد",
+                       source_before > 0 and
+                       store.stock_in_warehouse(transfer_pid, main_wh)["qty"] == source_before - 1 and
+                       store.stock_in_warehouse(transfer_pid, second_wh)["qty"] == 1))
+        checks.append(("انتقال، جمع موجودی و ارزش کل را تغییر نمی‌دهد",
+                       store.consistency_check() == [] and
+                       store.transfer_history(product_id=transfer_pid)))
+        aging_dialog = AgingDialog(wh_tab, store, app.fmt, main_wh)
+        aging_rows = aging_dialog.tree.row_count()
+        aging_dialog.destroy()
+        checks.append(("گزارش موجودی راکد باز می‌شود",
+                       aging_rows == len(store.aging_report(90, warehouse_id=main_wh))))
+        party_dialog = PartyDialog(app.tabs["reports"], store, app.fmt)
+        party_rows = party_dialog.tree.row_count()
+        party_dialog.destroy()
+        checks.append(("خلاصهٔ طرف حساب‌ها ساخته می‌شود",
+                       party_rows == len(store.party_summary())))
+
+        # --- دکمه‌های به‌روزرسانی تنظیمات (بدون تماس با اینترنت)
+        settings_tab = app.tabs["settings"]
+        checks.append(("دکمهٔ به‌روزرسانی در تنظیمات فعال است",
+                       str(settings_tab.update_button.cget("state")) == "normal" and
+                       "به‌روزرسانی" in str(settings_tab.update_button.cget("text"))))
+        checks.append(("نسخهٔ فعلی در بخش دربارهٔ برنامه دیده می‌شود",
+                       VERSION in str(settings_tab.about_label.cget("text"))))
+
+        # --- نمایش اعداد و تاریخ فارسی
+        store.set_setting("fa_digits", "1")
+        checks.append(("اعداد رابط با ارقام فارسی نمایش داده می‌شوند",
+                       app.fmt.qty(1234567) == "۱,۲۳۴,۵۶۷" and
+                       app.fmt.date("1405/07/22") == "۱۴۰۵/۰۷/۲۲"))
+        store.set_setting("fa_digits", "0")
+        checks.append(("خاموش کردن اعداد فارسی ارقام لاتین می‌دهد",
+                       app.fmt.qty(1234567) == "1,234,567"))
+        store.set_setting("fa_digits", "1")
+
+        # --- همهٔ دکمه‌های همهٔ صفحه‌ها به یک کار وصل باشند
+        import tkinter as _tk
+        from tkinter import ttk as _ttk
+
+        def _buttons(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from _buttons(child)
+
+        unwired = []
+        for key, tab in app.tabs.items():
+            for widget in _buttons(tab):
+                if isinstance(widget, _ttk.Button):
+                    try:
+                        command = widget.cget("command")
+                    except _tk.TclError:
+                        command = ""
+                    if not str(command).strip():
+                        unwired.append(f"{key}:{widget.cget('text')}")
+        checks.append(("همهٔ دکمه‌های صفحه‌ها به یک کار وصل‌اند" + (
+            " (" + "، ".join(unwired[:3]) + ")" if unwired else ""),
+            not unwired))
+
         # --- قفل رمز ورود
         store.set_pin("1234")
         checks.append(("قفل رمز ورود فعال می‌شود",
@@ -735,6 +816,21 @@ def main(argv=None) -> int:
     if options["data_info"]:
         from amirhesab.core.db import data_info_text
         _emit(data_info_text())
+        return 0
+    if options["check_update"]:
+        from amirhesab import VERSION
+        from amirhesab.core import updater
+        try:
+            info = updater.fetch_latest()
+        except Exception as exc:              # noqa: BLE001 - پیام برای کاربر
+            _emit(f"بررسی به‌روزرسانی ممکن نشد: {exc}")
+            return 2
+        latest = updater.version_text(info["version"])
+        if updater.is_newer(info["version"], VERSION):
+            _emit(f"نسخهٔ جدید موجود است: {latest} (نسخهٔ فعلی: {VERSION})")
+            _emit("آدرس دانلود: " + info["url"])
+        else:
+            _emit(f"برنامه به‌روز است: {VERSION} (آخرین نسخه: {latest})")
         return 0
     if options["upgrade_data"]:
         # به‌روزرسانی ساختار اطلاعات بدون باز کردن پنجرهٔ برنامه (برای نصب‌کننده و پشتیبانی)

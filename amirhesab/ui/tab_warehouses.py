@@ -13,8 +13,8 @@ from typing import Any, Dict, List, Optional
 
 from ..core.services import (DuplicateWarehouse, StoreError, WarehouseInUse)
 from .theme import COLORS, fonts
-from .widgets import (Card, Dialog, QtyEntry, SortableTree, confirm,
-                      error, info, make_scroll_tree, warn)
+from .widgets import (Card, DateEntry, Dialog, QtyEntry, SortableTree,
+                      confirm, error, info, make_scroll_tree, warn)
 
 
 class WarehouseTab(ttk.Frame):
@@ -62,10 +62,14 @@ class WarehouseTab(ttk.Frame):
 
         actions = ttk.Frame(body, style="Card.TFrame")
         actions.pack(fill="x", pady=(10, 0))
+        ttk.Button(actions, text="🔀 انتقال بین انبارها",
+                   command=self.transfer_stock).pack(side="right", padx=(0, 6))
         ttk.Button(actions, text="🔢 انبارگردانی (مغایرت‌گیری)",
                    command=self.reconcile).pack(side="right", padx=(0, 6))
         ttk.Button(actions, text="⚠️ کالاهای زیر حد سفارش",
                    command=self.show_reorder).pack(side="right", padx=(0, 6))
+        ttk.Button(actions, text="⏳ موجودی راکد",
+                   command=self.show_aging).pack(side="right", padx=(0, 6))
         ttk.Button(actions, text="📄 کاردکس انبار فعال",
                    command=self.show_cardex).pack(side="right")
 
@@ -203,6 +207,20 @@ class WarehouseTab(ttk.Frame):
         if dialog.show():
             self.app.refresh_all()
             self.refresh()
+
+    def transfer_stock(self):
+        """انتقال کالای انتخاب‌شده به انبار دیگر (موجودی و بهای تمام‌شده حفظ می‌شود)."""
+        row = self._selected_product_row()
+        if not row:
+            return
+        dialog = TransferDialog(self, self.store, self.fmt, self._selected_id,
+                                int(row["__iid"]))
+        if dialog.show():
+            self.app.refresh_all()
+            self.refresh()
+
+    def show_aging(self):
+        AgingDialog(self, self.store, self.fmt, self._selected_id).show()
 
     def show_reorder(self):
         rows = self.store.reorder_report(warehouse_id=self._selected_id)
@@ -530,7 +548,9 @@ class CardexDialog(Dialog):
             {"key": "balance", "title": "مانده", "width": 80, "anchor": "center"},
         ], height=14)
         frame.pack(fill="both", expand=True)
-        kinds = {"buy": "خرید", "sell": "فروش", "adjust": "اصلاح"}
+        kinds = {"buy": "خرید", "sell": "فروش", "adjust": "اصلاح",
+                 "transfer_out": "انتقال (خروج)",
+                 "transfer_in": "انتقال (ورود)"}
         if not rows:
             tree.insert("", "end", values=("—", "—", "هنوز گردشی ثبت نشده", "", "", ""))
         for row in reversed(rows):
@@ -539,6 +559,187 @@ class CardexDialog(Dialog):
                 row["party"] or row["note"] or "—", fmt.qty(row["qty"]),
                 fmt.money(row["unit_cost"]), fmt.qty(row["balance"])))
         self.add_buttons(ok_text="بستن", cancel_text=None)
+
+
+class TransferDialog(Dialog):
+    """انتقال یک کالا از انبار فعلی به انبار دیگر.
+
+    موجودی مبدأ به‌صورت زنده نشان داده می‌شود تا اشتباهِ انتقال بیشتر از موجودی
+    پیش نیاید. مبلغ انتقال همان بهای تمام‌شدهٔ مبدأ است و در مقصد با همان مبلغ
+    وارد می‌شود؛ پس سود و ارزش کل انبارها تغییر نمی‌کند.
+    """
+
+    def __init__(self, parent, store, fmt, warehouse_id, product_id):
+        product = store.product(product_id) or {}
+        super().__init__(parent, f"انتقال کالا: {product.get('name', '')}", width=560)
+        self.store = store
+        self.fmt = fmt
+        self.product_id = int(product_id)
+        self.result = None
+        self._warehouses = store.warehouses()
+        self._by_name = {w["name"]: int(w["id"]) for w in self._warehouses}
+        self._by_id = {int(w["id"]): w["name"] for w in self._warehouses}
+        body = self.body
+
+        ttk.Label(body, text=product.get("name", ""), style="Card.TLabel",
+                  justify="right").pack(anchor="e")
+        ttk.Label(body, text=f"واحد: {product.get('unit', 'عدد')}",
+                  style="CardMuted.TLabel").pack(anchor="e", pady=(0, 8))
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 6))
+        ttk.Label(row, text="از انبار:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.from_var = tk.StringVar()
+        self.from_combo = ttk.Combobox(row, textvariable=self.from_var, state="readonly",
+                                       justify="right", width=22,
+                                       values=[w["name"] for w in self._warehouses])
+        self.from_combo.pack(side="right", ipady=3)
+        self.from_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_stock())
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x", pady=6)
+        ttk.Label(row, text="به انبار:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.to_var = tk.StringVar()
+        self.to_combo = ttk.Combobox(row, textvariable=self.to_var, state="readonly",
+                                     justify="right", width=22,
+                                     values=[w["name"] for w in self._warehouses])
+        self.to_combo.pack(side="right", ipady=3)
+
+        self.stock_label = ttk.Label(body, text="", style="CardMuted.TLabel",
+                                     justify="right")
+        self.stock_label.pack(anchor="e", pady=(4, 6))
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="تعداد:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.qty_entry = QtyEntry(row, value=1, width=10)
+        self.qty_entry.pack(side="right", ipady=3, padx=(0, 16))
+        ttk.Label(row, text="تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.date = DateEntry(row)
+        self.date.pack(side="right")
+
+        ttk.Label(body, text="توضیح (اختیاری)", style="Field.TLabel").pack(
+            anchor="e", pady=(10, 4))
+        self.note_entry = tk.Entry(body, width=32, justify="right", font=fonts()["base"],
+                                   bd=1, relief="solid", highlightthickness=0, bg="white")
+        self.note_entry.pack(anchor="e", fill="x", ipady=4)
+
+        if warehouse_id and int(warehouse_id) in self._by_id:
+            self.from_var.set(self._by_id[int(warehouse_id)])
+        elif self._warehouses:
+            self.from_var.set(self.store.default_warehouse()["name"])
+        others = [w["name"] for w in self._warehouses
+                  if w["name"] != self.from_var.get()]
+        if others:
+            self.to_var.set(others[0])
+        elif self._warehouses:
+            self.to_var.set(self._warehouses[0]["name"])
+        self._refresh_stock()
+
+        self.add_buttons(ok_text="ثبت انتقال", on_ok=self._save)
+        self.after(60, lambda: self.qty_entry.focus_set())
+
+    def _from_id(self) -> Optional[int]:
+        return self._by_name.get(self.from_var.get())
+
+    def _to_id(self) -> Optional[int]:
+        return self._by_name.get(self.to_var.get())
+
+    def _refresh_stock(self):
+        wid = self._from_id()
+        if not wid:
+            self.stock_label.configure(text="")
+            return
+        stock = self.store.stock_in_warehouse(self.product_id, wid)
+        self.stock_label.configure(
+            text=(f"موجودی این کالا در انبار مبدأ: {self.fmt.qty(stock['qty'])} "
+                  f"• میانگین خرید: {self.fmt.money_t(stock['avg_cost'])}"))
+
+    def _save(self):
+        to_id = self._to_id()
+        if not to_id:
+            warn(self, "انبار مقصد", "انبار مقصد را انتخاب کنید.")
+            return
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به‌صورت 1405/07/22 وارد کنید.")
+            return
+        qty = self.qty_entry.get_value(0) or 0
+        try:
+            self.result = self.store.transfer_stock(
+                self.product_id, self._from_id(), to_id, qty, date[0], date[1], date[2],
+                note=self.note_entry.get().strip())
+        except StoreError as exc:
+            error(self, "انتقال انجام نشد", str(exc))
+            return
+        info(self, "انتقال ثبت شد",
+             f"{self.fmt.qty(self.result['qty'])} {self.result['product']} از "
+             f"«{self.result['from_name']}» به «{self.result['to_name']}» منتقل شد.\n\n"
+             f"موجودی باقی‌مانده در مبدأ: {self.fmt.qty(self.result['stock_in_source'])}\n"
+             f"ارزش انتقال: {self.fmt.money_t(self.result['value'])}\n\n"
+             "ارزش کل انبارها تغییر نمی‌کند؛ فقط جابه‌جا می‌شود.")
+        self.destroy()
+
+
+class AgingDialog(Dialog):
+    """گزارش کالاهایی که مدت‌ها فروش/گردشی نداشته‌اند (سرمایهٔ خوابیده)."""
+
+    def __init__(self, parent, store, fmt, warehouse_id):
+        super().__init__(parent, "موجودی راکد (کالاهای بدون گردش)", width=880)
+        self.store = store
+        self.fmt = fmt
+        self.warehouse_id = warehouse_id
+        body = self.body
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x", pady=(0, 8))
+        ttk.Label(row, text="چند روز بدون گردش باشد؟", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.days_entry = QtyEntry(row, value=90, width=8)
+        self.days_entry.pack(side="right", ipady=3)
+        ttk.Button(row, text="نمایش", style="Primary.TButton",
+                   command=self.refresh_rows).pack(side="right", padx=8)
+        self.summary = ttk.Label(row, text="", style="CardMuted.TLabel")
+        self.summary.pack(side="left")
+
+        self.tree = SortableTree(body, [
+            {"key": "name", "title": "کالا", "width": 260, "anchor": "e"},
+            {"key": "warehouse", "title": "انبار", "width": 130, "anchor": "e"},
+            {"key": "qty", "title": "موجودی", "width": 80, "sort": "qty_raw",
+             "numeric": True},
+            {"key": "cost", "title": "میانگین خرید", "width": 120, "anchor": "center"},
+            {"key": "value", "title": "ارزش", "width": 130, "sort": "value_raw",
+             "numeric": True},
+            {"key": "last", "title": "آخرین گردش", "width": 110, "anchor": "center"},
+            {"key": "idle", "title": "روز راکد", "width": 90, "sort": "idle_raw",
+             "numeric": True},
+        ], height=12)
+        self.tree.pack(fill="both", expand=True)
+        self.add_buttons(ok_text="بستن", cancel_text=None)
+        self.refresh_rows()
+
+    def refresh_rows(self):
+        days = self.days_entry.get_value(90) or 90
+        rows = self.store.aging_report(days, warehouse_id=self.warehouse_id)
+        total_value = sum(int(r["value"] or 0) for r in rows)
+        self.summary.configure(
+            text=(f"{self.fmt.qty(len(rows))} قلم • "
+                  f"{self.fmt.money_t(total_value)}"))
+        self.tree.set_rows([
+            {
+                "__iid": f"{r['warehouse_id']}-{r['product_id']}",
+                "name": r["name"],
+                "warehouse": r["warehouse_name"],
+                "qty": self.fmt.qty(r["qty"]),
+                "cost": self.fmt.money(r["avg_cost"]),
+                "value": self.fmt.money(r["value"]),
+                "last": self.fmt.date(r["last_jdate"]) if r["last_jdate"] else "—",
+                "idle": self.fmt.qty(r["days_idle"]) if r["days_idle"] else "—",
+                "qty_raw": int(r["qty"]), "value_raw": int(r["value"]),
+                "idle_raw": int(r["days_idle"] or 0),
+            }
+            for r in rows
+        ])
 
 
 class ReorderDialog(Dialog):

@@ -458,5 +458,130 @@ class TestWarehouseSummaryAndCardex(WarehouseTestBase):
         self.assertEqual(sum(s["value"] for s in exact), 10 * 40000 + 5 * 50000)
 
 
+class TestStockTransfer(WarehouseTestBase):
+    """انتقال بین انبارها: موجودی جابه‌جا می‌شود، ارزش کل عوض نمی‌شود."""
+
+    def setUp(self):
+        super().setUp()
+        self.second = self.store.save_warehouse("انبار فرعی")
+        self.pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 40000}],
+                 wid=self.main)
+
+    def test_transfer_moves_quantity_and_keeps_total(self):
+        before_value = sum(s["value"] for s in self.store.warehouse_summary())
+        result = self.store.transfer_stock(self.pid, self.main, self.second, 4,
+                                           jy=1405, jm=1, jd=20)
+        self.assertEqual(result["qty"], 4)
+        self.assertEqual(result["unit_cost"], 40000)
+        self.assertEqual(result["value"], 160000)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 6)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 4)
+        self.assertEqual(self.store.product(self.pid)["stock"], 10)
+        after_value = sum(s["value"] for s in self.store.warehouse_summary())
+        self.assertEqual(before_value, after_value)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_transfer_uses_each_warehouse_average(self):
+        # میانگین انبار اصلی ۴۰,۰۰۰ و انبار فرعی خالی است؛ کالا با ۴۰,۰۰۰ وارد می‌شود
+        self.store.transfer_stock(self.pid, self.main, self.second, 2)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["avg_cost"], 40000)
+        # حالا در انبار فرعی گران‌تر می‌خریم و انتقال بعدی از همان انبار است
+        self.buy([{"product_id": self.pid, "qty": 2, "unit_price": 60000}],
+                 wid=self.second)
+        self.store.transfer_stock(self.pid, self.second, self.main, 4)
+        # میانگین انبار فرعی (۴۰,۰۰۰×۲ + ۶۰,۰۰۰×۲) / ۴ = ۵۰,۰۰۰
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 12)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["avg_cost"], 43333)
+
+    def test_transfer_history_and_cardex_labels(self):
+        result = self.store.transfer_stock(self.pid, self.main, self.second, 3,
+                                           note="جابه‌جایی قفسه")
+        history = self.store.transfer_history(product_id=self.pid)
+        self.assertEqual(len(history), 1)
+        self.assertEqual(history[0]["from_name"], "انبار اصلی")
+        self.assertEqual(history[0]["to_name"], "انبار فرعی")
+        self.assertEqual(history[0]["note"], "جابه‌جایی قفسه")
+        kinds = [row["kind"] for row in self.store.cardex(self.pid, self.main)]
+        self.assertIn("transfer_out", kinds)
+        kinds_second = [row["kind"] for row in self.store.cardex(self.pid, self.second)]
+        self.assertIn("transfer_in", kinds_second)
+        self.assertEqual(self.store.transfer_history(warehouse_id=self.main)[0]["id"],
+                         result["transfer_id"])
+
+    def test_transfer_rejects_bad_input(self):
+        with self.assertRaises(StoreError):
+            self.store.transfer_stock(self.pid, self.main, self.main, 1)
+        with self.assertRaises(StoreError):
+            self.store.transfer_stock(self.pid, self.main, self.second, 0)
+        with self.assertRaises(StoreError):
+            self.store.transfer_stock(self.pid, self.main, self.second, -2)
+        with self.assertRaises(InsufficientStock):
+            self.store.transfer_stock(self.pid, self.main, self.second, 99)
+        with self.assertRaises(StoreError):
+            self.store.transfer_stock(self.pid, self.main, 9999, 1)
+        self.assertEqual(self.store.transfer_history(), [])
+
+    def test_transfer_with_fifo_valuation(self):
+        self.store.set_valuation_method(self.pid, "fifo")
+        self.buy([{"product_id": self.pid, "qty": 10, "unit_price": 60000}], wid=self.main)
+        # ۱۰ عدد ۴۰,۰۰۰ + ۱۰ عدد ۶۰,۰۰۰ → FIFO چهار عدد اول ۴۰,۰۰۰ است
+        result = self.store.transfer_stock(self.pid, self.main, self.second, 4)
+        self.assertEqual(result["unit_cost"], 40000)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.main)["qty"], 16)
+        self.assertEqual(self.store.stock_in_warehouse(self.pid, self.second)["qty"], 4)
+        self.assertEqual(self.store.product(self.pid)["stock"], 20)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_transfer_does_not_touch_sales_profit(self):
+        before = self.store.month_totals(1405, 1)
+        self.store.transfer_stock(self.pid, self.main, self.second, 5, jy=1405, jm=1, jd=21)
+        after = self.store.month_totals(1405, 1)
+        self.assertEqual(int(before["profit"]), int(after["profit"]))
+        self.assertEqual(int(before["sell_total"]), int(after["sell_total"]))
+
+
+class TestAgingAndParty(WarehouseTestBase):
+    def test_aging_report_finds_old_stock_and_skips_fresh(self):
+        old = self.store.save_product("کالای قدیمی")
+        fresh = self.store.save_product("کالای تازه")
+        self.store.add_adjustment(old, new_qty=5, unit_cost=1000, jy=1404, jm=1, jd=1)
+        self.store.add_adjustment(fresh, new_qty=2, unit_cost=2000, jy=1405, jm=7, jd=20)
+        rows = self.store.aging_report(90)
+        names = {row["name"] for row in rows}
+        self.assertIn("کالای قدیمی", names)
+        # تاریخ فروش/خرید کالای تازه نزدیک امروز است و نباید در گزارش باشد
+        self.assertNotIn("کالای تازه", names)
+        self.assertGreater(rows[0]["days_idle"], 90)
+        self.assertTrue(rows[0]["last_jdate"].count("/") == 2)
+
+    def test_aging_report_respects_warehouse_and_days(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        pid = self.store.save_product("کلگی 25 وات")
+        self.store.add_adjustment(pid, new_qty=3, unit_cost=5000, jy=1404, jm=2, jd=2,
+                                  warehouse_id=second)
+        self.assertEqual(len(self.store.aging_report(30, warehouse_id=second)), 1)
+        self.assertEqual(self.store.aging_report(30, warehouse_id=self.main), [])
+        self.assertEqual(self.store.aging_report(3650), [])
+
+    def test_party_summary_groups_buyers_and_suppliers(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 2, "unit_price": 1000}], party="پخش الف")
+        self.buy([{"product_id": pid, "qty": 3, "unit_price": 2000}], party="پخش الف")
+        self.sell([{"product_id": pid, "qty": 1, "unit_price": 5000}], party="مشتری ب")
+        rows = self.store.party_summary()
+        by_party = {(r["party"], r["kind"]): r for r in rows}
+        self.assertEqual(by_party[("پخش الف", "buy")]["invoices"], 2)
+        self.assertEqual(by_party[("پخش الف", "buy")]["total"], 8000)
+        self.assertEqual(by_party[("مشتری ب", "sell")]["total"], 5000)
+        self.assertEqual(by_party[("مشتری ب", "sell")]["kind_label"], "فروش")
+        self.assertEqual(len(self.store.party_summary(kind="sell")), 1)
+
+    def test_empty_party_is_not_a_party(self):
+        pid = self.store.save_product("کلگی 25 وات")
+        self.buy([{"product_id": pid, "qty": 1, "unit_price": 1000}], party="")
+        self.assertEqual(self.store.party_summary(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

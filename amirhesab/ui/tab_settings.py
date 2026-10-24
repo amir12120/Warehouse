@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import datetime as _dt
 import os
+import queue
 import subprocess
 import sys
+import tempfile
+import threading
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, ttk
 
 from .. import APP_NAME, VERSION
-from ..core import jalali, security
+from ..core import jalali, security, updater
 from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
                        list_backups)
 from ..core.services import StoreError
@@ -25,13 +29,17 @@ class SettingsTab(ttk.Frame):
         self.store = app.store
         self.fmt = app.fmt
 
+        self._update_queue: "queue.Queue" = queue.Queue()
+        self._update_busy = False
+        self._update_info = None
+
         self._build_shop_card()
         self._build_view_card()
         self._build_security_card()
-        self._build_data_card()
         self._build_numbering_card()
+        self._build_update_card()
+        self._build_data_card()
         self._build_maintenance_card()
-        self._build_about_card()
         self.refresh()
 
     # ------------------------------------------------------------------ ساخت
@@ -130,12 +138,153 @@ class SettingsTab(ttk.Frame):
                                         justify="right")
         self.migration_label.pack(anchor="e", pady=(4, 0))
 
-    def _build_about_card(self):
-        card = Card(self, "دربارهٔ برنامه")
+    def _build_update_card(self):
+        card = Card(self, "درباره و به‌روزرسانی برنامه")
         card.pack(fill="x", pady=(10, 0))
-        self.about_label = ttk.Label(card.body, text="", style="CardMuted.TLabel",
-                                     justify="right")
-        self.about_label.pack(anchor="e")
+        body = card.body
+        self.about_label = ttk.Label(body, text="", style="CardMuted.TLabel",
+                                     justify="right", wraplength=980)
+        self.about_label.pack(anchor="e", fill="x")
+
+        action = ttk.Frame(body, style="Card.TFrame")
+        action.pack(fill="x", pady=(8, 0))
+        self.update_button = ttk.Button(
+            action, text="⬆️ بررسی و به‌روزرسانی", style="Primary.TButton",
+            command=self.start_update)
+        self.update_button.pack(side="right")
+        ttk.Button(action, text="🌐 صفحهٔ دانلود در گیت‌هاب",
+                   command=self.open_download_page).pack(side="right", padx=(0, 8))
+        self.update_status = ttk.Label(action, text="", style="CardMuted.TLabel",
+                                       justify="right")
+        self.update_status.pack(side="right", padx=(0, 14))
+
+    # -------------------------------------------------------- به‌روزرسانی
+    def open_download_page(self):
+        """اگر دانلود خودکار ممکن نشد، کاربر به صفحهٔ رسمی نسخه‌ها می‌رود."""
+        import webbrowser
+        try:
+            webbrowser.open(updater.RELEASES_PAGE)
+        except Exception as exc:
+            warn(self, "باز نشد", f"مرورگر باز نشد: {exc}\n\n{updater.RELEASES_PAGE}")
+
+    def start_update(self):
+        """دکمهٔ به‌روزرسانی: بررسی، دانلود، پشتیبان و نصب را خودکار انجام می‌دهد."""
+        if self._update_busy:
+            return
+        self._update_busy = True
+        self.update_button.configure(state="disabled", text="… در حال بررسی")
+        self.update_status.configure(text="در حال بررسی نسخهٔ جدید در گیت‌هاب…",
+                                     foreground=COLORS["muted"])
+        threading.Thread(target=self._check_worker, daemon=True).start()
+        self.after(120, self._poll_update)
+
+    def _check_worker(self):
+        try:
+            self._update_queue.put(("checked", updater.fetch_latest()))
+        except Exception as exc:              # noqa: BLE001 - برای نمایش به کاربر
+            self._update_queue.put(("error", exc))
+
+    def _download_worker(self, info):
+        try:
+            name = updater.SETUP_NAME.format(
+                version=updater.version_text(info["version"]))
+            dest = Path(tempfile.gettempdir()) / "AmirHesabUpdate" / name
+            updater.download(
+                info["url"], dest, expected_size=int(info.get("size") or 0),
+                asset_id=int(info.get("asset_id") or 0),
+                progress=lambda done, total: self._update_queue.put(
+                    ("progress", (done, total))))
+            self._update_queue.put(("downloaded", (info, dest)))
+        except Exception as exc:              # noqa: BLE001
+            self._update_queue.put(("error", exc))
+
+    def _poll_update(self):
+        try:
+            while True:
+                kind, payload = self._update_queue.get_nowait()
+                self._handle_update_event(kind, payload)
+        except queue.Empty:
+            pass
+        if self._update_busy:
+            self.after(120, self._poll_update)
+
+    def _finish_update(self, text: str, color: str | None = None):
+        self._update_busy = False
+        self.update_button.configure(state="normal", text="⬆️ بررسی و به‌روزرسانی")
+        self.update_status.configure(text=text, foreground=color or COLORS["muted"])
+
+    def _handle_update_event(self, kind: str, payload):
+        if kind == "error":
+            self._finish_update("بررسی/دانلود به‌روزرسانی انجام نشد.", COLORS["bad"])
+            error(self, "به‌روزرسانی انجام نشد", str(payload))
+            return
+        if kind == "progress":
+            done, total = payload
+            if total:
+                percent = min(99, int(done * 100 / max(total, 1)))
+                self.update_status.configure(
+                    text=(f"در حال دانلود نسخهٔ {updater.version_text(self._update_info['version'])}"
+                          f" — {self.fmt.qty(percent)}٪"))
+            else:
+                self.update_status.configure(
+                    text=(f"در حال دانلود — {self.fmt.qty(done // 1024)} کیلوبایت"))
+            return
+        if kind == "checked":
+            release = payload
+            if not updater.is_newer(release["version"], VERSION):
+                self._finish_update(
+                    f"نسخهٔ شما به‌روز است ({VERSION}).", COLORS["ok"])
+                info(self, "به‌روز هستید",
+                     f"نسخهٔ نصب‌شدهٔ برنامه ({VERSION}) آخرین نسخه است؛ "
+                     "کار دیگری لازم نیست.")
+                return
+            self._update_info = release
+            notes = updater.install_notes(release.get("notes") or "")
+            message = (f"نسخهٔ جدید {updater.version_text(release['version'])} موجود است.\n"
+                       f"نسخهٔ فعلی شما: {VERSION}\n\n"
+                       + ((notes + "\n\n") if notes else "")
+                       + "اطلاعات فروشگاه شما بیرون از پوشهٔ برنامه است و قبل از نصب "
+                         "هم یک پشتیبان گرفته می‌شود؛ پس پاک نمی‌شود.\n\n"
+                         "دانلود و نصب خودکار انجام شود؟")
+            if not confirm(self, "نسخهٔ جدید موجود است", message,
+                           ok_text="بله، به‌روزرسانی کن"):
+                self._finish_update("به‌روزرسانی به‌خواست شما لغو شد.")
+                return
+            self.update_status.configure(text="در حال دانلود بستهٔ نصب…")
+            threading.Thread(target=self._download_worker, args=(release,),
+                             daemon=True).start()
+            return
+        if kind == "downloaded":
+            release, zip_path = payload
+            self.update_status.configure(text="گرفتن پشتیبان و آماده‌سازی نصب…")
+            try:
+                backup = updater.backup_before_update(self.store, release["version"])
+                prepared = updater.prepare_update(zip_path, release["version"])
+                if not updater.is_frozen():
+                    self._finish_update(
+                        "بسته دانلود و بررسی شد؛ نصب خودکار فقط در نسخهٔ نصب‌شده "
+                        "انجام می‌شود.", COLORS["warn"])
+                    info(self, "بستهٔ به‌روزرسانی آماده است",
+                         "این اجرا از سورس است، پس فایل‌ها عوض نشدند. بستهٔ رسمی در "
+                         "پوشهٔ موقت دانلود و سالم تشخیص داده شد.\n\n"
+                         f"پشتیبان: {backup}\n{zip_path}")
+                    return
+                updater.launch_helper(prepared)
+            except Exception as exc:          # noqa: BLE001
+                self._finish_update("آماده‌سازی نصب انجام نشد.", COLORS["bad"])
+                error(self, "نصب انجام نشد", str(exc))
+                return
+            self._finish_update(
+                "نسخهٔ جدید نصب می‌شود و برنامه دوباره باز می‌شود…", COLORS["ok"])
+            version = updater.version_text(release["version"])
+            info(self, "آمادهٔ نصب",
+                 f"نسخهٔ {version} دانلود شد و از اطلاعات شما پشتیبان گرفته شد:\n"
+                 f"{backup}\n\n"
+                 "برنامه بسته می‌شود، نسخهٔ جدید نصب می‌شود و خودکار باز می‌شود. "
+                 "این کار چند ثانیه طول می‌کشد؛ لطفاً برنامه را دستی باز نکنید.")
+            self.after(800, self.app.quit_app)
+            return
+        self._finish_update("وضعیت نامشخص در به‌روزرسانی.", COLORS["warn"])
 
     # ------------------------------------------------------------------ کارها
     def save_shop(self):
@@ -255,7 +404,7 @@ class SettingsTab(ttk.Frame):
         """همهٔ داده‌ها را به حالت کارخانه بازگرداند و کاربر را اخطار می‌دهد."""
         if not confirm(self, "بازگرداندن به تنظیمات پیش‌فرض",
                        "همهٔ اطلاعات (کالا، فاکتورها، حرکات انبار و تنظیمات) \n"
-                       "به حالتFactory Defaults بازگردانده می‌شود.\n\n"
+                       "به حالت کارخانه بازگردانده می‌شود.\n\n"
                        "این عمل غیرقابل بازگشت است. آیا مطمئن هستید؟",
                        ok_text="بله، بازگردان", danger=True):
             return
@@ -348,6 +497,9 @@ class SettingsTab(ttk.Frame):
         if problem:
             about += f"\n⚠️ {problem}"
         self.about_label.configure(text=about)
+        if not self._update_busy:
+            self.update_status.configure(
+                text=f"نسخهٔ نصب‌شده: {VERSION} — برای بررسی نسخهٔ جدید دکمه را بزنید.")
         if self.store.has_pin():
             since = self.store.pin_set_at()
             self.pin_label.configure(

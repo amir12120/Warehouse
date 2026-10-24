@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -126,6 +126,31 @@ CREATE TABLE IF NOT EXISTS reconcile_lines (
 
 CREATE INDEX IF NOT EXISTS idx_reconcile_wh ON reconcile(warehouse_id, id);
 CREATE INDEX IF NOT EXISTS idx_reconcile_lines ON reconcile_lines(reconcile_id)"""
+
+# انتقال کالا بین انبارها: هر انتقال دو گردش «adjust» (خروج از مبدأ و ورود به
+# مقصد) می‌سازد و همین جدول پیوند آن دو را نگه می‌دارد تا کاردکس بتواند سطرها
+# را «انتقال» نشان دهد. هیچ جدول موجودی تغییر نمی‌کند (فقط افزودنی).
+STOCK_TRANSFERS_TABLE = """
+CREATE TABLE IF NOT EXISTS stock_transfers (
+    id                INTEGER PRIMARY KEY AUTOINCREMENT,
+    product_id        INTEGER NOT NULL REFERENCES products(id),
+    from_warehouse_id INTEGER NOT NULL REFERENCES warehouses(id),
+    to_warehouse_id   INTEGER NOT NULL REFERENCES warehouses(id),
+    qty               INTEGER NOT NULL,
+    unit_cost         INTEGER NOT NULL DEFAULT 0,
+    gdate             TEXT    NOT NULL,
+    jdate             TEXT    NOT NULL,
+    jyear             INTEGER NOT NULL,
+    jmonth            INTEGER NOT NULL,
+    note              TEXT    NOT NULL DEFAULT '',
+    out_adjust_id     INTEGER,
+    in_adjust_id      INTEGER,
+    created_at        TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_transfer_product ON stock_transfers(product_id, id);
+CREATE INDEX IF NOT EXISTS idx_transfer_out ON stock_transfers(out_adjust_id);
+CREATE INDEX IF NOT EXISTS idx_transfer_in ON stock_transfers(in_adjust_id)
+"""
 
 # ------------------------------------------------------------------ جدول‌ها
 
@@ -254,6 +279,9 @@ SCHEMA_V4 = (SCHEMA
              + ";\n" + RECONCILE_TABLES
              + ";\n")
 
+# ساختار نصب تازه: همهٔ جدول‌های نسخهٔ ۴ + انتقال بین انبارها
+SCHEMA_V5 = SCHEMA_V4 + STOCK_TRANSFERS_TABLE + ";\n"
+
 
 # ------------------------------------------------------------------ خطاها
 
@@ -305,6 +333,17 @@ def _migrate_1_to_2(conn: sqlite3.Connection) -> None:
 def _migrate_2_to_3(conn: sqlite3.Connection) -> None:
     """۲ → ۳ : افزودن قیمت فروش پیشفروش به کالاها."""
     add_column_if_missing(conn, "products", "sell_price", "INTEGER NOT NULL DEFAULT 0")
+
+
+def _migrate_4_to_5(conn: sqlite3.Connection) -> None:
+    """۴ → ۵ : افزودن جدول انتقال بین انبارها (فقط افزودنی).
+
+    هیچ جدول یا ستونی حذف/تغییرنام نمی‌شود؛ فقط یک جدول تازه برای نگه‌داشتن
+    پیوند دو گردشِ هر انتقال ساخته می‌شود تا کاردکس بتواند آن‌ها را از اصلاح
+    موجودی تشخیص دهد.
+    """
+    for ddl in _split_sql(STOCK_TRANSFERS_TABLE):
+        conn.execute(ddl)
 
 
 def _seed_default_warehouse(conn: sqlite3.Connection) -> None:
@@ -383,6 +422,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     1: ("افزودن دفتر خدمات و هزینه‌ها", _migrate_1_to_2),
     2: ("افزودن قیمت فروش پیشفروش", _migrate_2_to_3),
     3: ("چند انباره + واحد شمارش + مغایرت‌گیری", _migrate_3_to_4),
+    4: ("انتقال کالا بین انبارها", _migrate_4_to_5),
 }
 
 
@@ -522,7 +562,7 @@ class Database:
         tables = self._table_names()
         if not tables:
             # نصب تازه: ساخت کامل ساختار نسخهٔ فعلی
-            self.conn.executescript(SCHEMA_V4)
+            self.conn.executescript(SCHEMA_V5)
             _seed_default_warehouse(self.conn)
             _meta_set(self.conn, "schema_version", SCHEMA_VERSION)
             _meta_set(self.conn, "app_version", VERSION)
@@ -757,9 +797,10 @@ def data_info_text(path: str | Path | None = None) -> str:
 
 
 __all__ = [
-    "SCHEMA", "SCHEMA_V4", "SCHEMA_VERSION", "CASH_ENTRIES_TABLE", "CASH_ENTRIES_INDEXES",
-    "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE", "WAREHOUSE_STOCK_INDEXES",
-    "UOM_TABLES", "RECONCILE_TABLES", "DEFAULT_WAREHOUSE_NAME", "normalize_key", "_split_sql",
+    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_VERSION", "CASH_ENTRIES_TABLE",
+    "CASH_ENTRIES_INDEXES", "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE",
+    "WAREHOUSE_STOCK_INDEXES", "UOM_TABLES", "RECONCILE_TABLES", "STOCK_TRANSFERS_TABLE",
+    "DEFAULT_WAREHOUSE_NAME", "normalize_key", "_split_sql",
     "MIGRATIONS", "MigrationError", "DataTooNewError", "Database", "add_column_if_missing",
     "migration_chain", "data_dir", "default_db_path", "backups_dir", "list_backups",
     "inspect_db", "data_info_text",

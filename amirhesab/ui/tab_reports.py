@@ -7,7 +7,7 @@ from tkinter import filedialog, ttk
 from typing import Any, Dict, List
 
 from .theme import COLORS
-from .widgets import Card, SortableTree, StatCard, error, info
+from .widgets import Card, Dialog, SortableTree, StatCard, error, info
 
 
 class ReportsTab(ttk.Frame):
@@ -32,6 +32,8 @@ class ReportsTab(ttk.Frame):
                    command=self.export_month_csv).pack(side="left")
         ttk.Button(toolbar, text="⬇️ خروجی CSV خدمات و هزینه‌های ماه",
                    command=self.export_month_cash_csv).pack(side="left", padx=6)
+        ttk.Button(toolbar, text="👥 خلاصهٔ طرف حساب‌ها",
+                   command=self.show_parties).pack(side="left", padx=6)
 
         stats = ttk.Frame(self, style="TFrame")
         stats.pack(fill="x")
@@ -113,6 +115,9 @@ class ReportsTab(ttk.Frame):
         self.refresh()
 
     # ------------------------------------------------------------------ رخدادها
+    def show_parties(self):
+        PartyDialog(self, self.store, self.fmt).show()
+
     def _month_selected(self, row):
         y, m = row.get("__ym")
         if not y:
@@ -277,3 +282,42 @@ class ReportsTab(ttk.Frame):
             for i, e in enumerate(entries)
         ])
         self.entries_tree.tree.tag_configure("neg", foreground=COLORS["bad"])
+
+
+class PartyDialog(Dialog):
+    """خلاصهٔ هر تأمین‌کننده/خریدار: تعداد سند، جمع مبلغ و آخرین تاریخ."""
+
+    def __init__(self, parent, store, fmt):
+        super().__init__(parent, "خلاصهٔ طرف حساب‌ها", width=820)
+        self.fmt = fmt
+        rows = store.party_summary()
+        total_buy = sum(int(r["total"]) for r in rows if r["kind"] == "buy")
+        total_sell = sum(int(r["total"]) for r in rows if r["kind"] == "sell")
+        ttk.Label(self.body,
+                  text=(f"جمع خرید از تأمین‌کنندگان: {fmt.money_t(total_buy)}   •   "
+                        f"جمع فروش به خریداران: {fmt.money_t(total_sell)}"),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e",
+                                                                  pady=(0, 8))
+        self.tree = tree = SortableTree(self.body, [
+            {"key": "party", "title": "طرف حساب", "width": 240, "anchor": "e"},
+            {"key": "kind", "title": "نوع", "width": 70, "anchor": "center"},
+            {"key": "count", "title": "تعداد سند", "width": 90, "sort": "count_raw",
+             "numeric": True},
+            {"key": "total", "title": "جمع مبلغ", "width": 160, "sort": "total_raw",
+             "numeric": True},
+            {"key": "last", "title": "آخرین سند", "width": 110, "anchor": "center"},
+        ], height=12)
+        tree.pack(fill="both", expand=True)
+        tree.set_rows([
+            {
+                "__iid": f"{r['kind']}-{r['party']}",
+                "party": r["party"],
+                "kind": r["kind_label"],
+                "count": fmt.qty(r["invoices"]),
+                "total": fmt.money(r["total"]),
+                "last": fmt.date(r["last_jdate"]) if r["last_jdate"] else "—",
+                "count_raw": int(r["invoices"]), "total_raw": int(r["total"]),
+            }
+            for r in rows
+        ])
+        self.add_buttons(ok_text="بستن", cancel_text=None)
