@@ -505,7 +505,7 @@ def run_selftest() -> int:
         checks.append(("حذف کالای بدون سابقه انجام می‌شود", store.product(fresh_pid) is None))
 
         # --- انبارهای چندگانه: انتقال، موجودی راکد، طرف حساب‌ها و به‌روزرسان
-        from amirhesab.ui.tab_warehouses import AgingDialog, TransferDialog
+        from amirhesab.ui.tab_warehouses import AgingDialog, TransferDialog, UomDialog
         from amirhesab.ui.tab_reports import PartyDialog
         app.select_tab("warehouses")
         wh_tab = app.tabs["warehouses"]
@@ -534,6 +534,20 @@ def run_selftest() -> int:
         aging_dialog.destroy()
         checks.append(("گزارش موجودی راکد باز می‌شود",
                        aging_rows == len(store.aging_report(90, warehouse_id=main_wh))))
+        uom_dialog = UomDialog(wh_tab, store, app.fmt, transfer_pid, main_wh)
+        uom_dialog.unit_var.set("کارتن")
+        uom_dialog.factor.set_value(12)
+        uom_dialog._add()
+        uoms = store.product_uoms(transfer_pid)
+        checks.append(("تعریف واحد فرعی (کارتن = ۱۲ عدد) ذخیره می‌شود",
+                       len(uoms) == 1 and uoms[0]["name"] == "کارتن" and
+                       float(uoms[0]["factor"]) == 12))
+        uom_dialog.tree.tree.selection_set(str(uoms[0]["id"]))
+        uom_dialog._delete()
+        checks.append(("حذف واحد فرعی، موجودی انبار را تغییر نمی‌دهد",
+                       store.product_uoms(transfer_pid) == [] and
+                       store.stock_in_warehouse(transfer_pid, main_wh)["qty"] > 0))
+        uom_dialog.destroy()
         party_dialog = PartyDialog(app.tabs["reports"], store, app.fmt)
         party_rows = party_dialog.tree.row_count()
         party_dialog.destroy()

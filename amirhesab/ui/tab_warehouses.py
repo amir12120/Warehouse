@@ -109,6 +109,8 @@ class WarehouseTab(ttk.Frame):
                    command=self.set_reorder).pack(side="left")
         ttk.Button(footer, text="💱 روش ارزش‌گذاری کالا",
                    command=self.set_method).pack(side="left", padx=6)
+        ttk.Button(footer, text="📦 واحدهای کالا (کارتن/بسته)",
+                   command=self.manage_uoms).pack(side="left", padx=6)
 
     # ------------------------------------------------------------------ کمکی
     def _selected_product_row(self) -> Optional[Dict[str, Any]]:
@@ -256,6 +258,16 @@ class WarehouseTab(ttk.Frame):
         if dialog.show():
             self.app.refresh_all()
             self.refresh()
+
+    def manage_uoms(self):
+        """تعریف واحدهای فرعی کالا (مثل کارتن ۱۲ عددی) برای همین انبار."""
+        row = self._selected_product_row()
+        if not row:
+            return
+        dialog = UomDialog(self, self.store, self.fmt, int(row["__iid"]),
+                           self._selected_id)
+        dialog.show()
+        self.refresh()
 
     # ------------------------------------------------------------------ بروزرسانی
     def refresh(self):
@@ -740,6 +752,115 @@ class AgingDialog(Dialog):
             }
             for r in rows
         ])
+
+
+class UomDialog(Dialog):
+    """واحدهای شمارش فرعی یک کالا و ضریب تبدیل آن‌ها به واحد پایه.
+
+    مثال: واحد پایه «عدد» است و «کارتن» با ضریب ۱۲ تعریف می‌شود؛ ستون «معادل»
+    نشان می‌دهد موجودی فعلی این انبار چند کارتن است. تعریف‌ها در فاکتورهای
+    قبلی اثری نمی‌گذارند و فقط برای شمارش/خرید بسته‌ای استفاده می‌شوند.
+    """
+
+    def __init__(self, parent, store, fmt, product_id, warehouse_id):
+        product = store.product(product_id) or {}
+        super().__init__(parent, f"واحدهای شمارش: {product.get('name', '')}", width=680)
+        self.store = store
+        self.fmt = fmt
+        self.product_id = int(product_id)
+        self.warehouse_id = warehouse_id
+        self.base_unit = str(product.get("unit") or "عدد")
+        self.stock = (store.stock_in_warehouse(self.product_id, warehouse_id)["qty"]
+                      if warehouse_id else int(product.get("stock") or 0))
+        body = self.body
+
+        ttk.Label(body,
+                  text=(f"واحد پایه: {self.base_unit}   •   موجودی این انبار: "
+                        f"{self.fmt.qty(self.stock)}"),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", pady=(0, 6))
+
+        self.tree = SortableTree(body, [
+            {"key": "unit", "title": "واحد فرعی", "width": 220, "anchor": "e"},
+            {"key": "factor", "title": "ضریب (چند واحد پایه)", "width": 180,
+             "anchor": "center", "sort": "factor_raw", "numeric": True},
+            {"key": "equivalent", "title": "معادل موجودی", "width": 150,
+             "anchor": "center"},
+        ], height=7)
+        self.tree.pack(fill="both", expand=True)
+
+        form = ttk.Frame(body, style="Card.TFrame")
+        form.pack(fill="x", pady=(10, 0))
+        ttk.Label(form, text="واحد:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.unit_var = tk.StringVar()
+        names = [u["name"] for u in store.uoms()]
+        self.unit_combo = ttk.Combobox(form, textvariable=self.unit_var, width=16,
+                                       justify="right", values=names)
+        self.unit_combo.pack(side="right", ipady=3, padx=(0, 10))
+        ttk.Label(form, text="ضریب:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.factor = QtyEntry(form, value=12, width=8)
+        self.factor.pack(side="right", ipady=3, padx=(0, 10))
+        ttk.Button(form, text="➕ افزودن / ویرایش", style="Primary.TButton",
+                   command=self._add).pack(side="right")
+        ttk.Button(form, text="🗑 حذف واحد انتخاب‌شده",
+                   command=self._delete).pack(side="left")
+
+        ttk.Label(body,
+                  text=("ضریب یعنی هر واحد فرعی چند واحد پایه است (مثلاً کارتن = ۱۲).\n"
+                        "این تعریف برای شمارش و سفارش بسته‌ای است و موجودی انبار را تغییر نمی‌دهد."),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", pady=(8, 0))
+
+        self.add_buttons(ok_text="بستن", cancel_text=None)
+        self._refresh()
+
+    def _refresh(self):
+        rows = self.store.product_uoms(self.product_id)
+        self.tree.set_rows([
+            {
+                "__iid": str(row["id"]),
+                "unit": row["name"],
+                "factor": self.fmt.num(int(row["factor"])),
+                "equivalent": self.fmt.qty(int(self.stock * float(row["factor"]))),
+                "factor_raw": int(row["factor"]),
+            }
+            for row in rows
+        ])
+
+    def _add(self):
+        name = self.unit_var.get().strip()
+        if not name:
+            warn(self, "واحد خالی است", "نام واحد فرعی را بنویسید.")
+            return
+        if name == self.base_unit:
+            warn(self, "واحد پایه",
+                 f"«{self.base_unit}» واحد پایهٔ این کالاست؛ برای آن ضریب تعریف نمی‌شود.")
+            return
+        factor = self.factor.get_value(0) or 0
+        if factor <= 1:
+            warn(self, "ضریب نامعتبر", "ضریب باید بزرگ‌تر از ۱ باشد (مثلاً ۱۲ برای کارتن).")
+            return
+        try:
+            existing = {u["name"] for u in self.store.uoms()}
+            if name not in existing:
+                self.store.save_uom(name)
+            self.store.set_product_uom(self.product_id, name, factor)
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.unit_var.set("")
+        self.factor.set_value(12)
+        self._refresh()
+
+    def _delete(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "واحد انتخاب نشده", "اول یک واحد فرعی را از فهرست انتخاب کنید.")
+            return
+        if not confirm(self, "حذف واحد",
+                       f"تعریف واحد «{row['unit']}» برای این کالا حذف شود؟\n"
+                       "موجودی انبار تغییر نمی‌کند."):
+            return
+        self.store.delete_product_uom(self.product_id, int(row["__iid"]))
+        self._refresh()
 
 
 class ReorderDialog(Dialog):
