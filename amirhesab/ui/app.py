@@ -96,6 +96,29 @@ class AmirApp:
         self._build_status()
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+
+        # ------------------------------------------------------------------ تنظیم جهت RTL
+        # RTL (right-to-left) برای نمایش فارسی فعال می‌شود
+        #Widgets از safe_justify و bidi_display.theme.py استفاده می‌کنند
+        self._rtl_mode = True
+        
+        # Apply RTL direction recursively to all widgets
+        def _apply_rtl(widget):
+            try:
+                if hasattr(widget, 'cget'):
+                    wtype = type(widget).__name__
+                    auto_types = ["Entry", "Label", "Button", "Frame", "TEntry", "TButton", "TLabel"]
+                    if wtype in auto_types:
+                        current = widget.cget("justify") if widget.cget else ''
+                        if not current or current == 'right':
+                            widget.config(justify="right")
+            except Exception:
+                pass
+            for child in widget.winfo_children():
+                _apply_rtl(child)
+        
+        # Apply on root and propagate
+        _apply_rtl(self.root)
         self.root.bind("<Control-q>", lambda e: self.on_close())
         self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
         if start_hidden:

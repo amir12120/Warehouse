@@ -28,6 +28,61 @@ COLORS = {
     "sidebar": "#1b2a38",
 }
 
+
+# ------------------------------------------------------------------ کمک cụم Bidi (Unicode Bidirectional Algorithm)
+# برای نمایش صحیح متن ترکیبی فارسی و انگلیسی از الگوریتم Bidi استفاده می‌کنیم.
+
+from bidi.algorithm import get_display as _bidi_get_display
+
+def detect_dominant_script(text: str) -> str:
+    """چک‌کنندهٔ выя겠어ٔ yağane: Persians vs Latin characters count."""
+    persian = sum(1 for c in text if '؀' <= c <= 'ۿ' or 'ݐ' <= c <= 'ݿ' or 'ࢠ' <= c <= 'ࣿ')
+    latin = sum(1 for c in text if c.isalpha() and c.isascii())
+    if persian > latin and persian > 0:
+        return 'persian'
+    elif latin > 0:
+        return 'latin'
+    return 'unknown'
+
+def bidi_display(text: str, justify: str = 'right') -> str:
+    """
+    تولید_display متنی با اعمال الگوریتم Bidi و راست‌چینی مناسب.
+    
+    - متن صرف فارسی → راست‌چین (justify='right')
+    - متن صرف انگلیسی → چپ‌چین (justify='left')  
+    - متن ترکیبی → Bidi اعمال شده + راست‌چین parcial
+    """
+    if not text:
+        return text
+    
+    # تعیین dominante script
+    dominant = detect_dominant_script(text)
+    
+    if dominant == 'persian':
+        # فقط فارسی → از 바로 Bidi +justify right
+        return _bidi_get_display(text, 'rtl')
+    elif dominant == 'latin':
+        # فقط انگلیسی → unchanged (LTR already)
+        return text
+    else:
+        # mixte → Bidi applied, majd частично right-justified
+        treated = _bidi_get_display(text, 'auto')
+        # برای.widgets tkinter،justify right می‌کشد همه‌چیز را از راست(arrange start)
+        return treated
+
+# --------------------------------------------------------------- publicadahelper
+
+def safe_justify(text: str, default: str = 'right') -> str:
+    """
+    چیدمان امن برایウィджет‌های tkinter.
+    اگر متن فارسی باشد، justify='right'; اگر انگلیسی، justify='left'.
+    """
+    if not text:
+        return default
+    dominant = detect_dominant_script(text)
+    return 'right' if dominant == 'persian' else 'left'
+
+
 # فهرست فونت‌های نامزد و دلیل رد‌شدن فونت‌های نمایشیِ قدیمی در
 # ``amirhesab.core.fontcheck`` توضیح داده شده است.
 FONT_CANDIDATES = fontcheck.CANDIDATES
