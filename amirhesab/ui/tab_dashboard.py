@@ -25,7 +25,14 @@ class DashboardTab(ttk.Frame):
                    command=lambda: app.select_tab("cash")).pack(side="right")
         ttk.Button(bar, text="📦  انبار",
                    command=lambda: app.select_tab("inventory")).pack(side="right")
-        ttk.Button(bar, text="🔄  بروزرسانی", command=self.refresh).pack(side="left")
+        ttk.Button(bar, text="💵  صندوق",
+                   command=lambda: app.select_tab("till")).pack(side="right", padx=6)
+        ttk.Button(bar, text="👥  طرف حساب‌ها",
+                   command=lambda: app.select_tab("parties")).pack(side="right")
+        ttk.Button(bar, text="⬆️  به‌روزرسانی برنامه", style="Primary.TButton",
+                   command=self.start_update).pack(side="left")
+        ttk.Button(bar, text="🔄  بروزرسانی صفحه",
+                   command=self.refresh).pack(side="left", padx=6)
 
         # ---------------------------------------------------------- کارت‌های آمار
         grid = ttk.Frame(self, style="TFrame")
@@ -39,12 +46,16 @@ class DashboardTab(ttk.Frame):
             ("month_buy", "خرید این ماه"),
             ("last_month_profit", "سود خالص ماه گذشته"),
             ("inventory", "ارزش انبار (به قیمت خرید)"),
+            ("cash", "موجودی صندوق"),
+            ("receivables", "طلب از مشتریان"),
+            ("payables", "بدهی به تأمین‌کنندگان"),
+            ("month_sell", "فروش این ماه"),
         ]
         self.cards = {}
         for index, (key, title) in enumerate(specs):
             card = StatCard(grid, title)
-            col = 2 - (index % 3)
-            card.grid(row=index // 3, column=col, sticky="nsew", padx=5, pady=5)
+            col = 3 - (index % 4)
+            card.grid(row=index // 4, column=col, sticky="nsew", padx=5, pady=5)
             grid.columnconfigure(col, weight=1)
             self.cards[key] = card
 
@@ -86,6 +97,13 @@ class DashboardTab(ttk.Frame):
         self.low_label.pack(anchor="e", pady=(8, 0), fill="x")
 
     # ------------------------------------------------------------------ رخدادها
+    def start_update(self):
+        """دکمهٔ داشبورد همان به‌روزرسانی واقعی برنامه را شروع می‌کند."""
+        self.app.select_tab("settings")
+        tab = self.app.tabs.get("settings")
+        if tab is not None:
+            tab.start_update()
+
     def _open_invoice(self, row):
         invoice_id = row.get("__invoice_id")
         if invoice_id:
@@ -137,6 +155,25 @@ class DashboardTab(ttk.Frame):
         self.cards["inventory"].set(
             self.fmt.money_t(ov["inventory_value"]),
             f"{self.fmt.qty(ov['product_count'])} کالا در انبار")
+        cash = int(ov.get("cash_balance", 0))
+        self.cards["cash"].set(
+            self.fmt.money_t(cash),
+            "دریافت‌ها − پرداخت‌ها + موجودی اولیه",
+            COLORS["ok"] if cash >= 0 else COLORS["bad"])
+        receivables = int(ov.get("receivables", 0))
+        self.cards["receivables"].set(
+            self.fmt.money_t(receivables),
+            "از مشتریان طلب داریم",
+            COLORS["ok"] if receivables else None)
+        payables = int(ov.get("payables", 0))
+        self.cards["payables"].set(
+            self.fmt.money_t(payables),
+            "به تأمین‌کنندگان بدهکاریم",
+            COLORS["bad"] if payables else None)
+        self.cards["month_sell"].set(
+            self.fmt.money_t(month.get("sell_total", 0)),
+            f"{self.fmt.qty(month.get('sell_count', 0))} فاکتور فروش — "
+            f"{month.get('label', '')}")
 
         months = self.store.months_summary()[:6]
         rows = []

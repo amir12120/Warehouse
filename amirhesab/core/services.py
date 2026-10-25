@@ -31,6 +31,16 @@ DEFAULT_VALUATION = "moving"
 
 CASH_KINDS = {"expense": "هزینه", "service": "خدمت"}
 
+# ---------------------------------------------------------------- طرف حساب‌ها
+PARTY_KINDS = {"customer": "مشتری", "supplier": "تأمین‌کننده",
+               "both": "مشتری و تأمین‌کننده"}
+PAYMENT_METHODS = {"cash": "نقدی", "card": "کارت‌خوان",
+                   "transfer": "کارت به کارت / حواله", "other": "سایر"}
+PAYMENT_SOURCES = {"invoice": "همراه فاکتور", "receive": "دریافت از مشتری",
+                   "pay": "پرداخت به تأمین‌کننده", "deposit": "واریز به صندوق",
+                   "withdraw": "برداشت از صندوق", "settled": "تسویهٔ قبلی",
+                   "manual": "ثبت دستی"}
+
 # دسته‌های پیشنهادی؛ کاربر هر عنوان دیگری هم می‌تواند بنویسد
 EXPENSE_CATEGORIES = ("اجاره", "آب و برق و گاز", "تلفن و اینترنت", "حقوق و دستمزد",
                       "حمل و نقل", "لوازم مصرفی", "تعمیرات مغازه", "تبلیغات و بنر",
@@ -693,6 +703,704 @@ class Store:
             out.append(d)
         return out
 
+    # ------------------------------------------------------------ طرف حساب‌ها
+    @staticmethod
+    def _party_kind_from_invoice(kind: str) -> str:
+        return "customer" if kind == "sell" else "supplier"
+
+    @staticmethod
+    def _clean_party_name(name: str) -> str:
+        """نام طرف حساب را تمیز می‌کند ولی نیم‌فاصله (ZWNJ) را نگه می‌دارد."""
+        return " ".join(str(name or "").split()).strip()
+
+    def _ensure_party(self, name: str, kind: str) -> Optional[int]:
+        """ساخت طرف حساب در صورت نبودن (داخل تراکنش جاری)."""
+        display = self._clean_party_name(name)
+        if not display:
+            return None
+        norm = normalize_key(display)
+        row = self._x("SELECT id, kind FROM parties WHERE norm=?", (norm,)).fetchone()
+        if row:
+            current = str(row["kind"])
+            if kind in ("customer", "supplier") and current not in (kind, "both"):
+                # یک نام هم خریدار است و هم فروشنده؛ هر دو نقش را نگه می‌داریم.
+                self._x("UPDATE parties SET kind='both' WHERE id=?", (int(row["id"]),))
+            return int(row["id"])
+        cur = self._x("INSERT INTO parties(name, norm, kind) VALUES(?, ?, ?)",
+                      (display, norm, kind if kind in PARTY_KINDS else "both"))
+        return int(cur.lastrowid)
+
+    def party(self, party_id: int) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM parties WHERE id=?", (int(party_id),))
+        if not row:
+            return None
+        d = dict(row)
+        d["kind_label"] = PARTY_KINDS.get(d["kind"], d["kind"])
+        return d
+
+    def party_by_name(self, name: str) -> Optional[Dict[str, Any]]:
+        norm = normalize_key(self._clean_party_name(name))
+        if not norm:
+            return None
+        row = self.db.one("SELECT * FROM parties WHERE norm=?", (norm,))
+        if not row:
+            return None
+        d = dict(row)
+        d["kind_label"] = PARTY_KINDS.get(d["kind"], d["kind"])
+        return d
+
+    def parties(self, kind: Optional[str] = None, text: str = "",
+                include_archived: bool = False) -> List[Dict[str, Any]]:
+        """فهرست طرف حساب‌ها با فیلتر نوع و جست‌وجو."""
+        sql = "SELECT * FROM parties WHERE 1=1"
+        params: List[Any] = []
+        if not include_archived:
+            sql += " AND archived=0"
+        if kind in ("customer", "supplier"):
+            sql += " AND kind IN (?, 'both')"
+            params.append(kind)
+        sql += " ORDER BY name"
+        rows = [dict(r) for r in self.db.query(sql, tuple(params))]
+        needle = normalize(text)
+        if needle:
+            rows = [r for r in rows
+                    if needle in normalize(r["name"])
+                    or needle in normalize(r["phone"])]
+        for row in rows:
+            row["kind_label"] = PARTY_KINDS.get(row["kind"], row["kind"])
+        return rows
+
+    def save_party(self, name: str, kind: str = "both", phone: str = "",
+                   address: str = "", note: str = "", opening_balance: int = 0,
+                   party_id: Optional[int] = None) -> Dict[str, Any]:
+        """ساخت یا ویرایش طرف حساب؛ با تغییر نام، سابقه هم به نام تازه می‌رود."""
+        display = self._clean_party_name(name)
+        if not display:
+            raise StoreError("نام طرف حساب نمی‌تواند خالی باشد.")
+        if kind not in PARTY_KINDS:
+            raise StoreError("نوع طرف حساب باید مشتری، تأمین‌کننده یا هر دو باشد.")
+        norm = normalize_key(display)
+        try:
+            opening = int(opening_balance or 0)
+        except (TypeError, ValueError):
+            raise StoreError("ماندهٔ اولیه باید عدد باشد.")
+        clash = self.db.one("SELECT id FROM parties WHERE norm=? AND id IS NOT ?",
+                            (norm, party_id))
+        if clash:
+            raise StoreError(f"طرف حساب دیگری با همین نام وجود دارد: «{display}»")
+        with self._tx():
+            if party_id:
+                old = self._x("SELECT * FROM parties WHERE id=?", (int(party_id),)).fetchone()
+                if not old:
+                    raise StoreError("طرف حساب پیدا نشد.")
+                old_norm = str(old["norm"])
+                self._x(
+                    "UPDATE parties SET name=?, norm=?, kind=?, phone=?, address=?, "
+                    "note=?, opening_balance=? WHERE id=?",
+                    (display, norm, kind, phone.strip(), address.strip(), note.strip(),
+                     opening, int(party_id)))
+                if old_norm != norm:
+                    # نام تازه در همهٔ سندهای قبلی هم نوشته می‌شود تا صورت‌حساب
+                    # و فهرست بدهکاران یکپارچه بماند.
+                    self._x("UPDATE invoices SET party=?, party_norm=? WHERE party_norm=?",
+                            (display, norm, old_norm))
+                    self._x("UPDATE payments SET party=?, party_norm=? WHERE party_norm=?",
+                            (display, norm, old_norm))
+                    self._x("UPDATE cash_entries SET party=? WHERE party=?",
+                            (display, str(old["name"])))
+                result_id = int(party_id)
+            else:
+                cur = self._x(
+                    "INSERT INTO parties(name, norm, kind, phone, address, note, "
+                    "opening_balance) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (display, norm, kind, phone.strip(), address.strip(), note.strip(),
+                     opening))
+                result_id = int(cur.lastrowid)
+        return self.party(result_id) or {}
+
+    def set_party_archived(self, party_id: int, archived: bool) -> None:
+        self.db.execute("UPDATE parties SET archived=? WHERE id=?",
+                        (1 if archived else 0, int(party_id)))
+
+    def delete_party(self, party_id: int) -> None:
+        """حذف طرف حساب فقط وقتی هیچ سابقه‌ای ندارد؛ وگرنه آرشیو می‌شود."""
+        row = self.party(party_id)
+        if not row:
+            raise StoreError("طرف حساب پیدا نشد.")
+        norm = str(row["norm"])
+        used = int(self.db.value("SELECT COUNT(*) FROM invoices WHERE party_norm=?",
+                                 (norm,), 0)) + int(self.db.value(
+            "SELECT COUNT(*) FROM payments WHERE party_norm=?", (norm,), 0))
+        if used:
+            raise StoreError(
+                f"«{row['name']}» {used} سابقهٔ فاکتور/پرداخت دارد و حذفش گردش حساب را "
+                "خراب می‌کند.\n\nاگر دیگر با او کار نمی‌کنی، دکمهٔ «آرشیو» را بزن؛ "
+                "از فهرست کنار می‌رود ولی سابقه‌اش محفوظ می‌ماند.")
+        self.db.execute("DELETE FROM parties WHERE id=?", (int(party_id),))
+
+    def party_balances(self, kind: Optional[str] = None, text: str = "",
+                       only: Optional[str] = None) -> List[Dict[str, Any]]:
+        """ماندهٔ همهٔ طرف حساب‌ها: مثبت = از او طلب داریم، منفی = بدهکاریم."""
+        inv = [dict(r) for r in self.db.query(
+            "SELECT party, party_norm, kind, total, gdate FROM invoices")]
+        pays = [dict(r) for r in self.db.query(
+            "SELECT party, party_norm, direction, amount, gdate FROM payments")]
+        data: Dict[str, Dict[str, Any]] = {}
+
+        def slot(norm: str, name: str) -> Dict[str, Any]:
+            row = data.get(norm)
+            if row is None:
+                row = {"norm": norm, "name": name, "phone": "", "address": "",
+                       "kind": "both", "opening_balance": 0, "sell": 0, "buy": 0,
+                       "paid_in": 0, "paid_out": 0, "invoice_count": 0,
+                       "payment_count": 0, "last_gdate": "", "archived": 0}
+                data[norm] = row
+            elif name and (not row["name"] or len(name) > len(row["name"])):
+                row["name"] = name
+            return row
+
+        for row in self.parties(include_archived=True):
+            item = slot(str(row["norm"]), str(row["name"]))
+            item.update({"phone": row["phone"], "address": row["address"],
+                         "kind": row["kind"], "opening_balance": int(row["opening_balance"]),
+                         "archived": int(row["archived"]), "party_id": int(row["id"])})
+        for row in inv:
+            name = self._clean_party_name(row["party"])
+            norm = str(row["party_norm"] or "") or normalize_key(name)
+            if not norm:
+                continue
+            item = slot(norm, name)
+            if row["kind"] == "sell":
+                item["sell"] += int(row["total"] or 0)
+                inv_kind = "customer"
+            else:
+                item["buy"] += int(row["total"] or 0)
+                inv_kind = "supplier"
+            item["invoice_count"] += 1
+            if item.get("inferred_kind") and item["inferred_kind"] != inv_kind:
+                item["inferred_kind"] = "both"
+            else:
+                item.setdefault("inferred_kind", inv_kind)
+            item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
+        for row in pays:
+            name = self._clean_party_name(row["party"])
+            norm = str(row["party_norm"] or "") or normalize_key(name)
+            if not norm:
+                continue
+            item = slot(norm, name)
+            if row["direction"] == "in":
+                item["paid_in"] += int(row["amount"] or 0)
+            else:
+                item["paid_out"] += int(row["amount"] or 0)
+            item["payment_count"] += 1
+            item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
+
+        out: List[Dict[str, Any]] = []
+        for norm, item in data.items():
+            balance = (int(item["opening_balance"]) + int(item["sell"])
+                       - int(item["buy"]) - int(item["paid_in"]) + int(item["paid_out"]))
+            item["balance"] = balance
+            item["receivable"] = max(balance, 0)
+            item["payable"] = max(-balance, 0)
+            if not item.get("party_id"):
+                item["kind"] = item.get("inferred_kind") or "both"
+            item["kind_label"] = PARTY_KINDS.get(str(item["kind"]), str(item["kind"]))
+            last = str(item["last_gdate"] or "")
+            item["last_jdate"] = self._jdate_of_iso(last)
+            out.append(item)
+        if kind in ("customer", "supplier"):
+            out = [r for r in out if r["kind"] in (kind, "both")]
+        if only == "receivable":
+            out = [r for r in out if int(r["balance"]) > 0]
+        elif only == "payable":
+            out = [r for r in out if int(r["balance"]) < 0]
+        elif only == "settled":
+            out = [r for r in out if int(r["balance"]) == 0]
+        needle = normalize(text)
+        if needle:
+            out = [r for r in out if needle in normalize(r["name"])
+                   or needle in normalize(r.get("phone", ""))]
+        out.sort(key=lambda r: (-abs(int(r["balance"])), normalize(r["name"])))
+        return out
+
+    @staticmethod
+    def _jdate_of_iso(gdate: str) -> str:
+        text = str(gdate or "")
+        if not text:
+            return ""
+        try:
+            jy, jm, jd = jalali.to_jalali(jalali.parse_g(text))
+            return jalali.format_j(jy, jm, jd)
+        except Exception:
+            return text
+
+    def party_balance(self, name: str) -> int:
+        norm = normalize_key(self._clean_party_name(name))
+        for row in self.party_balances():
+            if row["norm"] == norm:
+                return int(row["balance"])
+        return 0
+
+    def receivables_total(self) -> int:
+        return sum(int(r["balance"]) for r in self.party_balances()
+                   if int(r["balance"]) > 0)
+
+    def payables_total(self) -> int:
+        return sum(-int(r["balance"]) for r in self.party_balances()
+                   if int(r["balance"]) < 0)
+
+    def party_ledger(self, name: str, from_iso: Optional[str] = None,
+                     to_iso: Optional[str] = None) -> Dict[str, Any]:
+        """صورت‌حساب و گردش حساب یک مشتری/تأمین‌کننده با ماندهٔ شناور."""
+        display = self._clean_party_name(name)
+        norm = normalize_key(display)
+        party_row = self.party_by_name(display) or {}
+        opening = int(party_row.get("opening_balance") or 0)
+        if not party_row and not norm:
+            return {"party": {}, "opening": 0, "closing": 0, "rows": [],
+                    "debit_total": 0, "credit_total": 0, "from_iso": from_iso,
+                    "to_iso": to_iso, "label": ""}
+        if not display:
+            display = str(party_row.get("name") or "")
+
+        params: List[Any] = [norm]
+        prior = opening
+        if from_iso:
+            prior += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN kind='sell' THEN total ELSE -total END), 0) "
+                "FROM invoices WHERE party_norm=? AND gdate<?", (norm, from_iso), 0))
+            prior += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN -amount ELSE amount END), 0) "
+                "FROM payments WHERE party_norm=? AND gdate<?", (norm, from_iso), 0))
+
+        entries: List[Dict[str, Any]] = []
+        invoice_sql = ("SELECT id, kind, total, gdate, jdate, invoice_no, note "
+                       "FROM invoices WHERE party_norm=?")
+        inv_params: List[Any] = [norm]
+        if from_iso:
+            invoice_sql += " AND gdate>=?"
+            inv_params.append(from_iso)
+        if to_iso:
+            invoice_sql += " AND gdate<=?"
+            inv_params.append(to_iso)
+        for row in self.db.query(invoice_sql, tuple(inv_params)):
+            is_sell = row["kind"] == "sell"
+            amount = int(row["total"] or 0)
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "invoice", "kind_label": "فاکتور فروش" if is_sell else "فاکتور خرید",
+                "title": (("فروش" if is_sell else "خرید") + " — شمارهٔ "
+                          + str(row["invoice_no"] or "—")),
+                "ref": str(row["invoice_no"] or ""),
+                "debit": amount if is_sell else 0,
+                "credit": 0 if is_sell else amount,
+                "note": str(row["note"] or ""), "invoice_id": int(row["id"]),
+            })
+
+        pay_sql = ("SELECT id, direction, amount, gdate, jdate, source, method, "
+                   "invoice_no, note, invoice_id FROM payments WHERE party_norm=?")
+        pay_params: List[Any] = [norm]
+        if from_iso:
+            pay_sql += " AND gdate>=?"
+            pay_params.append(from_iso)
+        if to_iso:
+            pay_sql += " AND gdate<=?"
+            pay_params.append(to_iso)
+        for row in self.db.query(pay_sql, tuple(pay_params)):
+            amount = int(row["amount"] or 0)
+            source = str(row["source"] or "manual")
+            label = PAYMENT_SOURCES.get(source, "پرداخت")
+            if source == "settled":
+                label = "تسویهٔ قبلی"
+            is_in = row["direction"] == "in"
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "payment", "kind_label": label,
+                "title": label + (f" — {row['invoice_no']}" if row["invoice_no"] else ""),
+                "ref": str(row["invoice_no"] or ""),
+                "debit": 0 if is_in else amount,
+                "credit": amount if is_in else 0,
+                "note": str(row["note"] or ""),
+                "method": PAYMENT_METHODS.get(str(row["method"] or "cash"), ""),
+                "payment_id": int(row["id"]),
+            })
+
+        entries.sort(key=lambda r: (r["gdate"], 0 if r["kind"] == "invoice" else 1,
+                                    int(r.get("invoice_id") or r.get("payment_id") or 0)))
+        running = prior
+        debit_total = 0
+        credit_total = 0
+        for entry in entries:
+            debit_total += int(entry["debit"])
+            credit_total += int(entry["credit"])
+            running += int(entry["debit"]) - int(entry["credit"])
+            entry["balance"] = running
+        label = ("از این طرف حساب طلب داریم" if running > 0 else
+                 ("به این طرف حساب بدهکاریم" if running < 0 else "تسویه است"))
+        party_info = party_row or {"name": display, "norm": norm, "kind": "both",
+                                  "kind_label": "طرف حساب"}
+        if party_info and not party_info.get("kind_label"):
+            party_info = dict(party_info)
+            party_info["kind_label"] = PARTY_KINDS.get(party_info.get("kind", "both"),
+                                                       "طرف حساب")
+        return {"party": party_info, "opening": prior, "closing": running,
+                "rows": entries, "debit_total": debit_total, "credit_total": credit_total,
+                "from_iso": from_iso, "to_iso": to_iso, "label": label}
+
+    # ------------------------------------------------------------ پرداخت‌ها
+    def _allocate_payment_no(self, direction: str, jy: int) -> str:
+        """شمارهٔ یکتای دریافت/پرداخت (داخل تراکنش جاری)."""
+        key = f"payment_seq_{direction}_{int(jy)}"
+        try:
+            seq = int(self.db.meta_value(key, 0) or 0)
+        except (TypeError, ValueError):
+            seq = 0
+        prefix = "دریافت" if direction == "in" else "پرداخت"
+        while True:
+            seq += 1
+            candidate = f"{prefix}-{int(jy)}-{seq:04d}"
+            if not self._x("SELECT 1 FROM payments WHERE invoice_no=?", (candidate,)).fetchone():
+                break
+        self._x("INSERT INTO meta(key, value) VALUES(?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, str(seq)))
+        return candidate
+
+    def invoice_paid(self, invoice_id: int) -> int:
+        return int(self.db.value(
+            "SELECT COALESCE(SUM(amount), 0) FROM payments WHERE invoice_id=?",
+            (int(invoice_id),), 0))
+
+    def invoice_remaining(self, invoice_id: int) -> int:
+        inv = self.invoice(invoice_id)
+        if not inv:
+            return 0
+        return max(int(inv["total"]) - self.invoice_paid(invoice_id), 0)
+
+    def _sync_invoice_paid(self, invoice_id: int) -> None:
+        self._x("UPDATE invoices SET paid=(SELECT COALESCE(SUM(amount), 0) FROM payments "
+                "WHERE invoice_id=?) WHERE id=?", (int(invoice_id), int(invoice_id)))
+
+    def add_payment(self, direction: str, amount: int, jy: int, jm: int, jd: int,
+                    party: str = "", invoice_id: Optional[int] = None,
+                    method: str = "cash", note: str = "", source: str = "manual",
+                    cash_effect: int = 1, invoice_no: str = "") -> Dict[str, Any]:
+        """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق."""
+        direction = (direction or "").strip()
+        if direction not in ("in", "out"):
+            raise StoreError("نوع پرداخت باید دریافت یا پرداخت باشد.")
+        try:
+            value = int(amount or 0)
+        except (TypeError, ValueError):
+            raise StoreError("مبلغ باید عدد باشد.")
+        if value <= 0:
+            raise StoreError("مبلغ باید بزرگ‌تر از صفر باشد.")
+        if method not in PAYMENT_METHODS:
+            method = "cash"
+        if source not in PAYMENT_SOURCES:
+            source = "manual"
+        inv = None
+        if invoice_id:
+            inv = self.invoice(int(invoice_id))
+            if not inv:
+                raise StoreError("فاکتور مورد نظر پیدا نشد.")
+            expected = "in" if inv["kind"] == "sell" else "out"
+            if expected != direction:
+                raise StoreError("نوع پرداخت با نوع فاکتور هم‌خوان نیست.")
+            remaining = self.invoice_remaining(int(invoice_id))
+            if value > remaining:
+                raise StoreError(
+                    f"ماندهٔ این فاکتور {format_num(remaining, fa=False)} تومان است؛ "
+                    "مبلغ بیشتری نمی‌توان به همین فاکتور نسبت داد. برای پیش‌پرداخت، "
+                    "پرداخت را بدون انتخاب فاکتور ثبت کنید.")
+            if not party:
+                party = str(inv.get("party") or "")
+        party = self._clean_party_name(party)
+        if not party and source in ("receive", "pay"):
+            raise StoreError("نام طرف حساب را وارد کنید.")
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+        norm = normalize_key(party)
+        with self._tx():
+            if party:
+                self._ensure_party(party, "customer" if direction == "in" else "supplier")
+            number = (self._allocate_payment_no(direction, jy)
+                      if not invoice_no.strip() else invoice_no.strip())
+            cur = self._x(
+                "INSERT INTO payments(direction, amount, gdate, jdate, jyear, jmonth, "
+                "party, party_norm, invoice_id, source, method, cash_effect, invoice_no, note) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (direction, value, gdate, jdate, int(jy), int(jm), party, norm,
+                 int(invoice_id) if invoice_id else None, source, method,
+                 1 if cash_effect else 0, number, note.strip()))
+            payment_id = int(cur.lastrowid)
+            if invoice_id:
+                self._sync_invoice_paid(int(invoice_id))
+        return {"id": payment_id, "invoice_no": number, "direction": direction,
+                "direction_label": "دریافت" if direction == "in" else "پرداخت",
+                "amount": value, "party": party, "party_norm": norm,
+                "method": method, "method_label": PAYMENT_METHODS[method],
+                "source": source, "source_label": PAYMENT_SOURCES[source],
+                "jdate": jdate, "gdate": gdate, "invoice_id": invoice_id}
+
+    def payment(self, payment_id: int) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM payments WHERE id=?", (int(payment_id),))
+        if not row:
+            return None
+        d = dict(row)
+        d["direction_label"] = "دریافت" if d["direction"] == "in" else "پرداخت"
+        d["method_label"] = PAYMENT_METHODS.get(d["method"], d["method"])
+        d["source_label"] = PAYMENT_SOURCES.get(d["source"], d["source"])
+        d["signed_amount"] = int(d["amount"]) if d["direction"] == "in" else -int(d["amount"])
+        return d
+
+    def delete_payment(self, payment_id: int) -> Dict[str, Any]:
+        """حذف یک دریافت/پرداخت دستی (برای سندهای همراه فاکتور از ویرایش فاکتور استفاده کن)."""
+        row = self.payment(payment_id)
+        if not row:
+            raise StoreError("پرداخت پیدا نشد.")
+        if row["source"] in ("settled", "invoice"):
+            raise StoreError(
+                "این پرداخت به یک فاکتور گره خورده است. برای تغییر آن، همان فاکتور را "
+                "ویرایش کن یا مبلغ دریافتی/پرداختی را در فرم فاکتور اصلاح کن.")
+        with self._tx():
+            invoice_id = row.get("invoice_id")
+            self._x("DELETE FROM payments WHERE id=?", (int(payment_id),))
+            if invoice_id:
+                self._sync_invoice_paid(int(invoice_id))
+        return row
+
+    def list_payments(self, party_norm: Optional[str] = None,
+                      from_iso: Optional[str] = None, to_iso: Optional[str] = None,
+                      limit: int = 1000) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM payments WHERE 1=1"
+        params: List[Any] = []
+        if party_norm:
+            sql += " AND party_norm=?"
+            params.append(party_norm)
+        if from_iso:
+            sql += " AND gdate>=?"
+            params.append(from_iso)
+        if to_iso:
+            sql += " AND gdate<=?"
+            params.append(to_iso)
+        sql += " ORDER BY gdate DESC, id DESC LIMIT ?"
+        params.append(int(limit))
+        out = [dict(r) for r in self.db.query(sql, tuple(params))]
+        for row in out:
+            row["direction_label"] = "دریافت" if row["direction"] == "in" else "پرداخت"
+            row["method_label"] = PAYMENT_METHODS.get(row["method"], row["method"])
+            row["source_label"] = PAYMENT_SOURCES.get(row["source"], row["source"])
+            row["signed_amount"] = (int(row["amount"]) if row["direction"] == "in"
+                                    else -int(row["amount"]))
+        return out
+
+    # ------------------------------------------------------------ صندوق
+    def cash_opening(self) -> int:
+        try:
+            return int(self.db.meta_value("cash_opening", 0) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def cash_opening_note(self) -> str:
+        return str(self.db.meta_value("cash_opening_note", "") or "")
+
+    def set_cash_opening(self, amount: int, note: str = "") -> int:
+        try:
+            value = int(amount or 0)
+        except (TypeError, ValueError):
+            raise StoreError("ماندهٔ اولیهٔ صندوق باید عدد باشد.")
+        with self._tx():
+            self._x("INSERT INTO meta(key, value) VALUES('cash_opening', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (str(value),))
+            self._x("INSERT INTO meta(key, value) VALUES('cash_opening_note', ?) "
+                    "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (note.strip(),))
+        return value
+
+    def _cash_totals(self, from_iso: Optional[str] = None,
+                     to_iso: Optional[str] = None) -> Dict[str, int]:
+        where = ""
+        params: List[Any] = []
+        if from_iso:
+            where += " AND gdate>=?"
+            params.append(from_iso)
+        if to_iso:
+            where += " AND gdate<=?"
+            params.append(to_iso)
+        pay = self.db.one(
+            "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount END),0) AS in_total,"
+            " COALESCE(SUM(CASE WHEN direction='out' THEN amount END),0) AS out_total"
+            " FROM payments WHERE cash_effect=1" + where, tuple(params))
+        cash = self.db.one(
+            "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN amount END),0) AS in_total,"
+            " COALESCE(SUM(CASE WHEN kind='expense' THEN amount END),0) AS out_total"
+            " FROM cash_entries WHERE cash_effect=1" + where, tuple(params))
+        return {"in_total": int(pay["in_total"] or 0) + int(cash["in_total"] or 0),
+                "out_total": int(pay["out_total"] or 0) + int(cash["out_total"] or 0)}
+
+    def cash_balance(self) -> int:
+        totals = self._cash_totals()
+        return self.cash_opening() + totals["in_total"] - totals["out_total"]
+
+    def cash_summary(self, from_iso: Optional[str] = None,
+                     to_iso: Optional[str] = None) -> Dict[str, Any]:
+        """خلاصهٔ صندوق: موجودی، دریافت/پرداخت بازه و طلب/بدهی کل."""
+        opening = self.cash_opening()
+        if from_iso:
+            opening += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0)"
+                " FROM payments WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
+            opening += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN amount ELSE -amount END),0)"
+                " FROM cash_entries WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
+        totals = self._cash_totals(from_iso, to_iso)
+        today_iso = jalali.gdate_today_iso()
+        today = self._cash_totals(today_iso, today_iso)
+        return {"opening": opening, "in_total": totals["in_total"],
+                "out_total": totals["out_total"],
+                "balance": opening + totals["in_total"] - totals["out_total"],
+                "today_in": today["in_total"], "today_out": today["out_total"],
+                "whole_balance": self.cash_balance(),
+                "receivables": self.receivables_total(),
+                "payables": self.payables_total()}
+
+    def cash_movements(self, from_iso: Optional[str] = None,
+                       to_iso: Optional[str] = None, text: str = "",
+                       limit: int = 2000) -> List[Dict[str, Any]]:
+        """دفتر صندوق: دریافت‌ها، پرداخت‌ها، خدمات، هزینه و واریز/برداشت."""
+        entries: List[Dict[str, Any]] = []
+        pay_sql = ("SELECT id, direction, amount, gdate, jdate, party, source, method, "
+                   "invoice_no, note, invoice_id FROM payments WHERE cash_effect=1")
+        pay_params: List[Any] = []
+        if from_iso:
+            pay_sql += " AND gdate>=?"
+            pay_params.append(from_iso)
+        if to_iso:
+            pay_sql += " AND gdate<=?"
+            pay_params.append(to_iso)
+        for row in self.db.query(pay_sql, tuple(pay_params)):
+            source = str(row["source"] or "manual")
+            is_in = row["direction"] == "in"
+            if source == "invoice":
+                label = "دریافت فاکتور" if is_in else "پرداخت فاکتور"
+            elif source in ("receive", "pay", "deposit", "withdraw"):
+                label = PAYMENT_SOURCES[source]
+            else:
+                label = "دریافت" if is_in else "پرداخت"
+            desc = label
+            if row["invoice_no"]:
+                desc += " — " + str(row["invoice_no"])
+            if row["party"]:
+                desc += " — " + str(row["party"])
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "payment", "label": label, "amount": int(row["amount"] or 0),
+                "direction": "in" if is_in else "out",
+                "signed": int(row["amount"] or 0) if is_in else -int(row["amount"] or 0),
+                "party": str(row["party"] or ""),
+                "method": PAYMENT_METHODS.get(str(row["method"] or "cash"), ""),
+                "description": str(row["note"] or ""), "ref": str(row["invoice_no"] or ""),
+                "__seq": int(row["id"] or 0), "source": source,
+                "invoice_id": row["invoice_id"], "payment_id": int(row["id"]),
+            })
+        cash_sql = ("SELECT id, kind, title, category, amount, gdate, jdate, party, "
+                    "invoice_no, note FROM cash_entries WHERE cash_effect=1")
+        cash_params: List[Any] = []
+        if from_iso:
+            cash_sql += " AND gdate>=?"
+            cash_params.append(from_iso)
+        if to_iso:
+            cash_sql += " AND gdate<=?"
+            cash_params.append(to_iso)
+        for row in self.db.query(cash_sql, tuple(cash_params)):
+            is_service = row["kind"] == "service"
+            label = "درآمد خدمت" if is_service else "هزینه"
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "service" if is_service else "expense", "label": label,
+                "amount": int(row["amount"] or 0),
+                "direction": "in" if is_service else "out",
+                "signed": int(row["amount"] or 0) if is_service else -int(row["amount"] or 0),
+                "party": str(row["party"] or ""), "method": "",
+                "description": str(row["title"] or ""),
+                "ref": str(row["invoice_no"] or ""),
+                "__seq": int(row["id"] or 0) + 100000000,
+                "source": "service" if is_service else "expense",
+                "cash_id": int(row["id"]),
+            })
+        opening = self.cash_opening()
+        if from_iso:
+            opening += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0)"
+                " FROM payments WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
+            opening += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN amount ELSE -amount END),0)"
+                " FROM cash_entries WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
+        entries.sort(key=lambda r: (r["gdate"], r["__seq"]))
+        running = opening
+        for entry in entries:
+            running += int(entry["signed"])
+            entry["balance"] = running
+        needle = normalize(text)
+        if needle:
+            entries = [e for e in entries
+                       if any(needle in normalize(str(e.get(key, "")))
+                              for key in ("label", "description", "party", "ref", "method"))]
+        if limit:
+            entries = entries[-int(limit):]
+        return entries
+
+    def export_parties_csv(self, path: str | Path,
+                           rows: Optional[List[Dict[str, Any]]] = None) -> Path:
+        path = Path(path)
+        rows = rows if rows is not None else self.party_balances()
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["نام", "نوع", "تلفن", "نشانی", "ماندهٔ اولیه", "جمع فروش",
+                        "جمع خرید", "دریافت‌شده", "پرداخت‌شده", "مانده (مثبت=طلب ما)",
+                        "آخرین گردش", "یادداشت"])
+            for r in rows:
+                w.writerow([r["name"], r["kind_label"], r.get("phone", ""),
+                            r.get("address", ""), r["opening_balance"], r["sell"],
+                            r["buy"], r["paid_in"], r["paid_out"], r["balance"],
+                            r.get("last_jdate", ""), r.get("note", "")])
+        return path
+
+    def export_statement_csv(self, path: str | Path, statement: Dict[str, Any]) -> Path:
+        path = Path(path)
+        party = statement.get("party") or {}
+        rows = statement.get("rows") or []
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["صورت‌حساب", party.get("name", "")])
+            w.writerow(["ماندهٔ قبل از بازه", statement.get("opening", 0)])
+            w.writerow(["تاریخ", "شرح", "بدهکار (طلب ما)", "بستانکار (بدهی ما)",
+                        "مانده", "توضیح"])
+            for r in rows:
+                w.writerow([r.get("jdate", ""), r.get("title", ""), r.get("debit", 0),
+                            r.get("credit", 0), r.get("balance", 0), r.get("note", "")])
+            w.writerow([])
+            w.writerow(["جمع بدهکار", statement.get("debit_total", 0)])
+            w.writerow(["جمع بستانکار", statement.get("credit_total", 0)])
+            w.writerow(["ماندهٔ پایانی", statement.get("closing", 0)])
+        return path
+
+    def export_till_csv(self, path: str | Path, from_iso: Optional[str] = None,
+                        to_iso: Optional[str] = None, text: str = "") -> Path:
+        path = Path(path)
+        rows = self.cash_movements(from_iso=from_iso, to_iso=to_iso, text=text)
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            w = csv.writer(fh)
+            w.writerow(["تاریخ", "نوع", "شرح", "طرف حساب", "روش", "دریافت",
+                        "پرداخت", "ماندهٔ صندوق", "شمارهٔ سند"])
+            for r in rows:
+                w.writerow([r.get("jdate", ""), r.get("label", ""),
+                            r.get("description", ""), r.get("party", ""),
+                            r.get("method", ""),
+                            r["amount"] if r["direction"] == "in" else "",
+                            r["amount"] if r["direction"] == "out" else "",
+                            r.get("balance", 0), r.get("ref", "")])
+        return path
+
     # ------------------------------------------------------------ واحد شمارش
     def uoms(self) -> List[Dict[str, Any]]:
         return [dict(r) for r in self.db.query("SELECT * FROM uom ORDER BY name")]
@@ -876,10 +1584,45 @@ class Store:
             raise StoreError("نام کالا نمی‌تواند خالی باشد.")
         return self.save_product(name, brand=brand, category=category, unit=unit, sell_price=sell_price), True
 
+    # -------------------------------------------------- پرداخت همراه فاکتور
+    def _record_invoice_payment(self, invoice_id: int, invoice_kind: str, total: int,
+                                paid: Optional[int], party: str, gdate: str,
+                                jdate: str, jy: int, jm: int,
+                                cash_effect: int = 1) -> int:
+        """ثبت مبلغ نقدی/پرداخت‌شدهٔ همان لحظهٔ صدور فاکتور (داخل تراکنش)."""
+        if paid is None:
+            amount = int(total)
+        else:
+            try:
+                amount = int(paid)
+            except (TypeError, ValueError):
+                raise StoreError("مبلغ پرداختی باید عدد باشد.")
+            if amount < 0:
+                raise StoreError("مبلغ پرداختی نمی‌تواند منفی باشد.")
+            if amount > int(total):
+                raise StoreError(
+                    f"مبلغ پرداختی ({format_num(amount, fa=False)} تومان) از جمع فاکتور "
+                    f"({format_num(int(total), fa=False)} تومان) بیشتر است.")
+        self._x("UPDATE invoices SET paid=? WHERE id=?", (amount, int(invoice_id)))
+        if amount <= 0:
+            return 0
+        direction = "in" if invoice_kind == "sell" else "out"
+        number = self._allocate_payment_no(direction, int(jy))
+        norm = normalize_key(party)
+        self._x(
+            "INSERT INTO payments(direction, amount, gdate, jdate, jyear, jmonth, party, "
+            "party_norm, invoice_id, source, method, cash_effect, invoice_no, note) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'invoice', 'cash', ?, ?, ?)",
+            (direction, amount, gdate, jdate, int(jy), int(jm), party, norm,
+             int(invoice_id), 1 if cash_effect else 0, number,
+             "دریافت همراه فاکتور" if direction == "in" else "پرداخت همراه فاکتور"))
+        return amount
+
     # -------------------------------------------------- فاکتور خرید (ورود کالا)
     def add_purchase(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
                      party: str = "", invoice_no: str = "", note: str = "",
-                     warehouse_id: Optional[int] = None) -> Dict[str, Any]:
+                     warehouse_id: Optional[int] = None,
+                     paid: Optional[int] = None) -> Dict[str, Any]:
         """ثبت فاکتور خرید: موجودی زیاد می‌شود و میانگین قیمت خرید به‌روز می‌شود."""
         if not items:
             raise StoreError("فاکتور هیچ سطری ندارد.")
@@ -917,12 +1660,19 @@ class Store:
         with self._tx():
             number = (to_latin_digits(invoice_no.strip())
                       or self._allocate_invoice_no("buy", jy))
+            party_clean = self._clean_party_name(party)
+            party_norm = normalize_key(party_clean)
             cur = self._x(
-                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, "
-                "total, warehouse_id) "
-                "VALUES('buy', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total, wh_id))
+                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, party_norm, "
+                "invoice_no, note, total, warehouse_id) "
+                "VALUES('buy', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(),
+                 total, wh_id))
             invoice_id = int(cur.lastrowid)
+            if party_clean:
+                self._ensure_party(party_clean, "supplier")
+            paid_amount = self._record_invoice_payment(
+                invoice_id, "buy", total, paid, party_clean, gdate, jdate, jy, jm)
 
             for row in prepared:
                 line_total = row["qty"] * row["unit_price"]
@@ -940,6 +1690,7 @@ class Store:
                 self._recalc_with(int(row["product_id"]))
             self._invalidate()
         return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
+                "paid": paid_amount, "remaining": max(total - paid_amount, 0),
                 "lines": len(prepared), "new_products": new_products, "jdate": jdate,
                 "warehouse_id": wh_id}
 
@@ -947,7 +1698,8 @@ class Store:
     def add_sale(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
                  party: str = "", invoice_no: str = "", note: str = "",
                  allow_negative: bool = False,
-                 warehouse_id: Optional[int] = None) -> Dict[str, Any]:
+                 warehouse_id: Optional[int] = None,
+                 paid: Optional[int] = None) -> Dict[str, Any]:
         """ثبت فروش: موجودی کم می‌شود، سود با قیمت خرید همان لحظه قفل می‌شود."""
         if not items:
             raise StoreError("فاکتور هیچ سطری ندارد.")
@@ -1001,13 +1753,19 @@ class Store:
         with self._tx():
             number = (to_latin_digits(invoice_no.strip())
                       or self._allocate_invoice_no("sell", jy))
+            party_clean = self._clean_party_name(party)
+            party_norm = normalize_key(party_clean)
             cur = self._x(
-                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, invoice_no, note, "
-                "total, total_cost, profit, warehouse_id) "
-                "VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (gdate, jdate, jy, jm, party.strip(), number, note.strip(),
+                "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, party_norm, "
+                "invoice_no, note, total, total_cost, profit, warehouse_id) "
+                "VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(),
                  total, total_cost, profit_total, wh_id))
             invoice_id = int(cur.lastrowid)
+            if party_clean:
+                self._ensure_party(party_clean, "customer")
+            paid_amount = self._record_invoice_payment(
+                invoice_id, "sell", total, paid, party_clean, gdate, jdate, jy, jm)
 
             for row in prepared:
                 self._x(
@@ -1024,6 +1782,7 @@ class Store:
                 self._recalc_with(int(row["product_id"]))
             self._invalidate()
         return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
+                "paid": paid_amount, "remaining": max(total - paid_amount, 0),
                 "profit": profit_total, "cost": total_cost, "lines": len(prepared),
                 "jdate": jdate, "negative": bool(problems), "warehouse_id": wh_id}
 
@@ -1032,7 +1791,8 @@ class Store:
                        jy: int, jm: int, jd: int, party: str = "", note: str = "",
                        invoice_no: Optional[str] = None,
                        allow_negative: bool = False,
-                       warehouse_id: Optional[int] = None) -> Dict[str, Any]:
+                       warehouse_id: Optional[int] = None,
+                       paid: Optional[int] = None) -> Dict[str, Any]:
         """ویرایش فاکتور خرید یا فروش.
 
         سطرهای قبلی پاک و سطرهای تازه نوشته می‌شوند؛ بعد موجودی و میانگین قیمت
@@ -1046,6 +1806,11 @@ class Store:
             raise StoreError("فاکتور هیچ سطری ندارد.")
         kind = inv["kind"]
         is_sell = kind == "sell"
+        old_payments = self.db.query(
+            "SELECT cash_effect FROM payments WHERE invoice_id=? ORDER BY id",
+            (int(invoice_id),))
+        old_cash_effect = int(old_payments[0]["cash_effect"]) if old_payments else 1
+        paid_before = self.invoice_paid(int(invoice_id))
         wh_id = self.resolve_warehouse_id(
             warehouse_id if warehouse_id is not None else inv.get("warehouse_id"))
         gdate = jalali.gregorian_str_of(jy, jm, jd)
@@ -1080,6 +1845,8 @@ class Store:
             # اثر فاکتور قبلی برداشته می‌شود تا موجودی واقعی (بدون این فاکتور) دیده شود
             self._x("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
             self._x("DELETE FROM invoice_lines WHERE invoice_id=?", (int(invoice_id),))
+            # پرداخت‌های گره‌خورده به این فاکتور هم با مبلغ تازه بازنویسی می‌شوند.
+            self._x("DELETE FROM payments WHERE invoice_id=?", (int(invoice_id),))
             for pid in set(old_products) | {int(r["product_id"]) for r in prepared}:
                 self._recalc_with(pid)
 
@@ -1135,14 +1902,26 @@ class Store:
             number = (invoice_no or inv["invoice_no"] or "").strip()
             if not number:
                 number = self._allocate_invoice_no(kind, jy)
+            party_clean = self._clean_party_name(party)
+            party_norm = normalize_key(party_clean)
+            if party_clean:
+                self._ensure_party(party_clean, "customer" if is_sell else "supplier")
             self._x(
-                "UPDATE invoices SET gdate=?, jdate=?, jyear=?, jmonth=?, party=?, invoice_no=?, "
-                "note=?, total=?, total_cost=?, profit=?, warehouse_id=? WHERE id=?",
-                (gdate, jdate, jy, jm, party.strip(), number, note.strip(), total,
+                "UPDATE invoices SET gdate=?, jdate=?, jyear=?, jmonth=?, party=?, "
+                "party_norm=?, invoice_no=?, note=?, total=?, total_cost=?, profit=?, "
+                "warehouse_id=? WHERE id=?",
+                (gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(), total,
                  total_cost, profit_total, wh_id, int(invoice_id)))
+            paid_target = (min(int(paid), int(total)) if paid is not None
+                           else min(paid_before, int(total)))
+            paid_amount = self._record_invoice_payment(
+                int(invoice_id), kind, int(total), paid_target, party_clean, gdate, jdate,
+                jy, jm, cash_effect=old_cash_effect)
             self._invalidate()
         return {"invoice_id": int(invoice_id), "invoice_no": number, "kind": kind,
-                "total": total, "profit": profit_total, "cost": total_cost,
+                "total": total, "paid": paid_amount,
+                "remaining": max(int(total) - int(paid_amount), 0),
+                "profit": profit_total, "cost": total_cost,
                 "lines": len(prepared), "jdate": jdate, "new_products": new_products}
 
     # -------------------------------------------------- اطلاعات قیمت خرید
@@ -1648,7 +2427,11 @@ class Store:
             params.extend([f"%{text}%"] * 4 + [like])
         sql += " ORDER BY i.gdate DESC, i.id DESC LIMIT ?"
         params.append(int(limit))
-        return [dict(r) for r in self.db.query(sql, tuple(params))]
+        rows = [dict(r) for r in self.db.query(sql, tuple(params))]
+        for row in rows:
+            row["remaining"] = max(int(row.get("total") or 0)
+                                   - int(row.get("paid") or 0), 0)
+        return rows
 
     def delete_invoice(self, invoice_id: int) -> Dict[str, Any]:
         """حذف فاکتور و برگرداندن همهٔ اثرهایش روی انبار (و سود)."""
@@ -1661,6 +2444,7 @@ class Store:
                 (int(invoice_id),)).fetchall()]
             self._x("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
             self._x("DELETE FROM invoice_lines WHERE invoice_id=?", (int(invoice_id),))
+            self._x("DELETE FROM payments WHERE invoice_id=?", (int(invoice_id),))
             self._x("DELETE FROM invoices WHERE id=?", (int(invoice_id),))
             for pid in affected:
                 self._recalc_with(pid)
@@ -1837,6 +2621,9 @@ class Store:
             "product_count": len([p for p in self.products() if not p["archived"]]),
             "low_stock_count": len(low_items),
             "low_stock_items": low_items[:8],
+            "cash_balance": self.cash_balance(),
+            "receivables": self.receivables_total(),
+            "payables": self.payables_total(),
         }
 
     # -------------------------------------------------- فهرست انبار

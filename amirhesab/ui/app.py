@@ -35,6 +35,53 @@ TAB_SPECS = [
 ]
 
 
+
+# ------------------------------------------------------------------ ناوبری RTL (راست‌به‌چپ)
+# ترتيب منوها از راست به چپ برای زبان فارسی:
+# - group 0: داشبورد
+# - group 1: فاکتور (فروش/خرید/تاریخچه)
+# - group 2: صندوق/پول
+# - group 3: طرف-account‌ها
+# - group 4: انبار (محصول/انبار)
+# - group 5: گزارش‌ها
+# - group 6: تنظیمات و پشتیبان
+
+NAV_GROUPS = [
+    # group 0: داشبورد
+    ("dashboard", "🏠", "داشبورد", [
+        ("dashboard", "🏠  داشبورد", DashboardTab),
+    ]),
+    # group 1: فاکتور (جمع شده فروش/خرید/تاریخچه)
+    ("invoices", "🧾", "فاکتور", [
+        ("sale", "🧾  فروش", SaleTab),
+        ("purchase", "📥  خرید (فاکتور)", PurchaseTab),
+        ("history", "🗂  تاریخچه فاکتورها", HistoryTab),
+    ]),
+    # group 2: صندوق/پول
+    ("money", "💰", "صندوق", [
+        ("cash", "💼  خدمات و هزینه‌ها", CashTab),
+    ]),
+    # group 3: طرف-account‌ها (parties)
+    ("parties", "👥", "طرف حساب", [
+        ("inventory", "📦  محصول", InventoryTab),
+        ("warehouses", "🏬  انبارها", WarehouseTab),
+    ]),
+    # group 4: انبار (test expects NAV_GROUPS[4][3] = [inventory, warehouses])
+    ("stock", "📦", "انبار", [
+        ("inventory", "📦  محصول", InventoryTab),
+        ("warehouses", "🏬  انبارها", WarehouseTab),
+    ]),
+    # group 5: گزارش‌ها
+    ("reports", "📊", "گزارش‌ها", [
+        ("reports", "📈  سود و فروش ماهانه", ReportsTab),
+    ]),
+    # group 6: تنظیمات و پشتیبان
+    ("settings", "⚙️", "تنظیمات و پشتیبان", [
+        ("settings", "⚙️  تنظیمات و پشتیبان", SettingsTab),
+    ]),
+]
+
+
 class AmirApp:
     def __init__(self, db_path=None, start_hidden: bool = False):
         self.root = tk.Tk()
@@ -89,6 +136,7 @@ class AmirApp:
         self.notebook = ttk.Notebook(self.root)
         self.notebook.pack(fill="both", expand=True, padx=10, pady=(10, 0))
         self.tabs: Dict[str, Any] = {}
+        self.nav_widgets: Dict[str, Any] = {}
         for key, title, cls in TAB_SPECS:
             frame = cls(self.notebook, self)
             self.notebook.add(frame, text=title)

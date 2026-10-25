@@ -16,7 +16,7 @@ from tkinter import filedialog, ttk
 from .. import APP_NAME, VERSION
 from ..core import jalali, security, updater
 from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
-                       list_backups)
+                       inspect_db, list_backups)
 from ..core.services import StoreError
 from .theme import COLORS, font_status, font_warning, fonts
 from .widgets import Card, Dialog, confirm, error, info, warn
@@ -106,17 +106,23 @@ class SettingsTab(ttk.Frame):
         row.pack(fill="x")
         ttk.Button(row, text="📂 باز کردن پوشهٔ داده",
                    command=self.open_folder).pack(side="right")
-        ttk.Button(row, text="💾 پشتیبان‌گیری الان",
-                   style="Primary.TButton", command=self.backup_now).pack(side="right", padx=6)
-        ttk.Button(row, text="🛡 پشتیبان قبل از به‌روزرسانی برنامه",
-                   command=self.backup_before_update).pack(side="right")
+        ttk.Button(row, text="⬇️ دانلود دیتابیس", style="Primary.TButton",
+                   command=self.download_database).pack(side="right", padx=6)
+        ttk.Button(row, text="⬆️ آپلود دیتابیس",
+                   command=self.upload_database).pack(side="right")
         ttk.Button(row, text="♻️ بازگردانی از پشتیبان",
                    command=self.restore_backup).pack(side="right", padx=6)
-        ttk.Button(row, text="↺ تنظیمات پیش‌فرض",
-                   style="Ghost.TButton", command=self.reset_to_defaults).pack(side="right", padx=6)
-        ttk.Button(row, text="⬇️ خروجی CSV انبار",
+
+        row2 = ttk.Frame(body, style="Card.TFrame")
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Button(row2, text="🛡 پشتیبان قبل از به‌روزرسانی برنامه",
+                   command=self.backup_before_update).pack(side="right")
+        ttk.Button(row2, text="↺ تنظیمات پیش‌فرض",
+                   style="Ghost.TButton", command=self.reset_to_defaults).pack(
+            side="right", padx=6)
+        ttk.Button(row2, text="⬇️ خروجی CSV انبار",
                    command=self.export_inventory).pack(side="left")
-        ttk.Button(row, text="⬇️ خروجی CSV فروش‌ها",
+        ttk.Button(row2, text="⬇️ خروجی CSV فروش‌ها",
                    command=self.export_sales).pack(side="left", padx=6)
 
         self.backup_label = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
@@ -333,6 +339,97 @@ class SettingsTab(ttk.Frame):
                 subprocess.Popen(["xdg-open", path])
         except Exception as exc:
             warn(self, "باز نشد", f"پوشه باز نشد: {exc}\nمسیر: {path}")
+
+    def download_database(self):
+        """دانلود یک نسخهٔ سالم از فایل دیتابیس (برای نگه‌داری یا انتقال)."""
+        default_name = "amirhesab-" + jalali.format_j(
+            *jalali.today(), fa=False).replace("/", "-") + ".db"
+        path = filedialog.asksaveasfilename(
+            parent=self, title="دانلود دیتابیس برنامه", defaultextension=".db",
+            initialfile=default_name,
+            filetypes=[("پایگاه‌دادهٔ برنامه", "*.db"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        try:
+            self.store.backup_to(path)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "دانلود نشد", str(exc))
+            return
+        try:
+            size = Path(path).stat().st_size / 1024
+            size_text = f"{size:,.0f} کیلوبایت"
+        except OSError:
+            size_text = "—"
+        info(self, "دیتابیس دانلود شد",
+             f"یک نسخهٔ کامل و سالم از اطلاعات ذخیره شد:\n{path}\n\n"
+             f"حجم: {size_text}\n"
+             "این فایل را هر جا نگه داری، با دکمهٔ «آپلود دیتابیس» قابل بازگردانی است.")
+
+    def upload_database(self):
+        """آپلود فایل دیتابیس، بررسی سلامت و جایگزینی اطلاعات فعلی."""
+        path = filedialog.askopenfilename(
+            parent=self, title="انتخاب فایل دیتابیس برای آپلود",
+            filetypes=[("پایگاه‌دادهٔ برنامه", "*.db"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        source = Path(path)
+        if source.suffix.lower() != ".db":
+            warn(self, "فایل نامعتبر", "فایل انتخابی باید پسوند .db داشته باشد.")
+            return
+        report = inspect_db(source)
+        if not report["readable"]:
+            error(self, "فایل قابل خواندن نیست",
+                  "این فایل یک دیتابیس سالم برنامه نیست.\n\n"
+                  f"جزئیات: {report['error'] or 'فایل باز نشد.'}")
+            return
+        if report["integrity"] != "ok":
+            error(self, "فایل آسیب‌دیده است",
+                  "بررسی سلامت فایل موفق نشد و برای جلوگیری از خرابی اطلاعات، "
+                  f"آپلود انجام نشد.\n\nنتیجه: {report['integrity']}")
+            return
+        if not (1 <= int(report["schema_version"]) <= SCHEMA_VERSION):
+            error(self, "نسخهٔ فایل ناسازگار است",
+                  f"نسخهٔ ساختار این فایل {report['schema_version']} است ولی این برنامه "
+                  f"تا نسخهٔ {SCHEMA_VERSION} را می‌شناسد.")
+            return
+        counts = "، ".join(f"{k}: {v}" for k, v in report["counts"].items() if v)
+        if not confirm(
+                self, "آپلود دیتابیس",
+                "اطلاعات فعلی با محتوای این فایل جایگزین می‌شود.\n"
+                f"فایل: {source.name}\nنسخهٔ ساختار: {report['schema_version']}\n"
+                f"رکوردها: {counts or '—'}\n\n"
+                "قبل از جایگزینی، یک نسخهٔ امن از اطلاعات فعلی گرفته می‌شود.\n"
+                "ادامه بدهم؟", ok_text="بله، آپلود کن", danger=True):
+            return
+        safety = data_dir() / "قبل-از-آپلود-دیتابیس.db"
+        try:
+            self.store.backup_to(safety)
+            self.store.restore_from(source)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "آپلود انجام نشد",
+                  f"اطلاعات جایگزین نشد.\n\n{exc}\n\n"
+                  f"نسخهٔ امن قبلی: {safety}")
+            return
+        info(self, "آپلود انجام شد",
+             "فایل دیتابیس جایگزین شد. برنامه برای اعمال کامل بسته و دوباره باز "
+             "می‌شود؛ اطلاعات همین حالا در فایل جدید است.\n\n"
+             f"پشتیبان وضعیت قبلی: {safety}")
+        self.after(600, self._relaunch_app)
+
+    def _relaunch_app(self):
+        """اجرای دوبارهٔ برنامه پس از جایگزینی فایل دیتابیس."""
+        try:
+            if getattr(sys, "frozen", False):
+                args = [sys.executable] + sys.argv[1:]
+                cwd = str(Path(sys.executable).parent)
+            else:
+                args = [sys.executable] + sys.argv
+                cwd = str(Path(sys.argv[0]).resolve().parent)
+            subprocess.Popen(args, cwd=cwd, close_fds=True)
+        except Exception as exc:  # noqa: BLE001
+            warn(self, "بازکردن دوباره ممکن نشد",
+                 f"برنامه را دستی باز کن.\n\n{exc}")
+        self.app.quit_app()
 
     def backup_now(self):
         default_name = "پشتیبان-امیر-" + jalali.format_j(*jalali.today(), fa=False).replace(

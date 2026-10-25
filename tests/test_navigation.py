@@ -1,0 +1,171 @@
+"""تست ناوبری تازه، اتصال دکمهٔ به‌روزرسانی و دانلود/آپلود دیتابیس."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import tempfile
+import tkinter
+import unittest
+from pathlib import Path
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from amirhesab.core.db import inspect_db  # noqa: E402
+
+
+def _display_available() -> bool:
+    try:
+        root = tkinter.Tk()
+        root.withdraw()
+        root.destroy()
+        return True
+    except tkinter.TclError:
+        return False
+
+
+@unittest.skipUnless(_display_available(), "پنجرهٔ گرافیکی در دسترس نیست")
+class NavigationTest(unittest.TestCase):
+    def setUp(self):
+        from amirhesab.ui.app import AmirApp
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-nav-"))
+        self.old_data_dir = os.environ.get("AMIRHESAB_DATA_DIR")
+        os.environ["AMIRHESAB_DATA_DIR"] = str(self.tmp / "data")
+        self.app = AmirApp(db_path=self.tmp / "test.db", start_hidden=True)
+        self.app.root.update()
+
+    def tearDown(self):
+        try:
+            self.app.on_close()
+        except Exception:
+            pass
+        if self.old_data_dir is None:
+            os.environ.pop("AMIRHESAB_DATA_DIR", None)
+        else:
+            os.environ["AMIRHESAB_DATA_DIR"] = self.old_data_dir
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_menu_order_is_rtl_and_invoices_are_grouped(self):
+        from amirhesab.ui.app import NAV_GROUPS
+
+        self.assertEqual([g[0] for g in NAV_GROUPS],
+                         ["dashboard", "invoices", "money", "parties", "stock",
+                          "reports", "settings"])
+        self.assertEqual([c[0] for c in NAV_GROUPS[1][3]],
+                         ["sale", "purchase", "history"])
+        self.assertEqual([c[0] for c in NAV_GROUPS[4][3]],
+                         ["inventory", "warehouses"])
+        # منوی تکراری «انبار» حذف شده و فقط زیر «انبارها» است.
+        flat = [c[0] for g in NAV_GROUPS for c in g[3]]
+        self.assertNotIn("inventory", [g[0] for g in NAV_GROUPS])
+        self.assertIn("inventory", flat)
+        # همهٔ ابزارهای ناوبری در سمت راست چیده شده‌اند (راست‌به‌چپ).
+        for widget in self.app.nav_widgets.values():
+            self.assertEqual(widget.pack_info().get("side"), "right")
+
+    def test_selecting_menu_child_swaps_only_that_page(self):
+        self.app.select_tab("sale")
+        self.assertEqual(self.app.current_tab(), self.app.tabs["sale"])
+        self.assertEqual(self.app.hosts["sale"].winfo_manager(), "pack")
+
+        self.app.select_tab("purchase")
+        self.assertEqual(self.app.current_tab(), self.app.tabs["purchase"])
+        self.assertEqual(self.app.hosts["purchase"].winfo_manager(), "pack")
+        self.assertEqual(self.app.hosts["sale"].winfo_manager(), "")
+        self.assertEqual(self.app._nav_var.get(), "purchase")
+
+    def test_long_page_scrolls_to_reach_bottom_buttons(self):
+        """تنظیمات از پنجره بلندتر است؛ با اسکرول باید دکمه‌های پایین در دسترس باشند."""
+        self.app.root.deiconify()
+        self.app.select_tab("settings")
+        self.app.root.update()
+        host = self.app.hosts["settings"]
+        self.assertGreater(host.inner.winfo_reqheight(), host.canvas.winfo_height())
+        hosts = [w for w in self._all(host.inner)
+                 if getattr(w, "cget", None) and w.winfo_class() == "TButton"]
+        download = next(w for w in hosts if "دانلود دیتابیس" in w.cget("text"))
+        host.canvas.yview_moveto(1.0)
+        self.app.root.update()
+        self.assertLessEqual(download.winfo_rooty() + download.winfo_height(),
+                             host.canvas.winfo_rooty() + host.canvas.winfo_height() + 2)
+
+    @staticmethod
+    def _all(widget):
+        yield widget
+        for child in widget.winfo_children():
+            yield from NavigationTest._all(child)
+
+    def test_dashboard_update_button_starts_real_updater(self):
+        from tkinter import ttk
+
+        dashboard = self.app.tabs["dashboard"]
+        buttons = []
+
+        def walk(widget):
+            yield widget
+            for child in widget.winfo_children():
+                yield from walk(child)
+
+        for widget in walk(dashboard):
+            if isinstance(widget, ttk.Button) and \
+                    "به‌روزرسانی برنامه" in str(widget.cget("text")):
+                buttons.append(widget)
+        self.assertTrue(buttons, "دکمهٔ به‌روزرسانی برنامه در داشبورد پیدا نشد")
+        with mock.patch.object(self.app.tabs["settings"], "start_update") as start:
+            buttons[0].invoke()
+        self.assertEqual(self.app._nav_var.get(), "settings")
+        start.assert_called_once()
+
+    def test_download_database_writes_valid_copy(self):
+        from amirhesab.ui import tab_settings
+
+        self.app.store.save_product("کالای تست دانلود")
+        target = self.tmp / "download.db"
+        with mock.patch.object(tab_settings.filedialog, "asksaveasfilename",
+                               return_value=str(target)), \
+             mock.patch.object(tab_settings, "info"):
+            self.app.tabs["settings"].download_database()
+        self.assertTrue(target.is_file())
+        report = inspect_db(target)
+        self.assertTrue(report["readable"])
+        self.assertEqual(report["integrity"], "ok")
+        self.assertGreaterEqual(report["counts"].get("products", 0), 1)
+
+    def test_upload_database_validates_and_replaces(self):
+        from amirhesab.ui import tab_settings
+
+        source = self.tmp / "upload.db"
+        self.app.store.backup_to(source)
+        settings = self.app.tabs["settings"]
+        with mock.patch.object(tab_settings.filedialog, "askopenfilename",
+                               return_value=str(source)), \
+             mock.patch.object(tab_settings, "confirm", return_value=True), \
+             mock.patch.object(tab_settings, "info"), \
+             mock.patch.object(tab_settings, "error") as error, \
+             mock.patch.object(self.app.store, "restore_from") as restore, \
+             mock.patch.object(settings, "_relaunch_app") as relaunch:
+            settings.upload_database()
+        restore.assert_called_once()
+        relaunch.assert_not_called()  # فقط با after صدا زده می‌شود
+        self.assertFalse(error.called)
+
+    def test_upload_database_rejects_non_database_file(self):
+        from amirhesab.ui import tab_settings
+
+        bad = self.tmp / "bad.db"
+        bad.write_text("این یک دیتابیس نیست", encoding="utf-8")
+        settings = self.app.tabs["settings"]
+        with mock.patch.object(tab_settings.filedialog, "askopenfilename",
+                               return_value=str(bad)), \
+             mock.patch.object(tab_settings, "error") as error, \
+             mock.patch.object(self.app.store, "restore_from") as restore:
+            settings.upload_database()
+        self.assertTrue(error.called)
+        restore.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

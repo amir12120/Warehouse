@@ -178,8 +178,9 @@ def run_selftest() -> int:
     from amirhesab.core import jalali
     from amirhesab.core.services import Store
     from amirhesab.core import db as db_module
-    from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_purchase,
-                              tab_reports, tab_sale, tab_settings, tab_warehouses)
+    from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_parties,
+                              tab_purchase, tab_reports, tab_sale, tab_settings,
+                              tab_till, tab_warehouses)
     from amirhesab.ui import widgets as widgets_module
     from amirhesab.ui.app import AmirApp
     from amirhesab import VERSION
@@ -196,7 +197,8 @@ def run_selftest() -> int:
             return True
 
         for module in (tab_purchase, tab_sale, tab_cash, tab_inventory, tab_reports,
-                       tab_history, tab_settings, tab_warehouses, widgets_module):
+                       tab_history, tab_settings, tab_warehouses, tab_parties,
+                       tab_till, widgets_module):
             for name in ("info", "warn", "error"):
                 setattr(module, name, _noop)
             setattr(module, "confirm", _noop)
@@ -554,6 +556,50 @@ def run_selftest() -> int:
         checks.append(("خلاصهٔ طرف حساب‌ها ساخته می‌شود",
                        party_rows == len(store.party_summary())))
 
+        # --- دفتر مشتری/تأمین‌کننده، صورت‌حساب و صندوق
+        linked_sale = store.add_sale(
+            [{"product_id": transfer_pid, "qty": 1, "unit_price": 120000}],
+            jy, jm, jd, party="مشتری آزمون رابط", paid=50000)
+        app.refresh_all()
+        app.select_tab("parties")
+        parties_tab = app.tabs["parties"]
+        parties_tab.refresh()
+        checks.append(("صفحهٔ طرف حساب‌ها ماندهٔ مشتری را نشان می‌دهد",
+                       parties_tab.tree.row_count() == len(store.party_balances()) and
+                       any(r["name"] == "مشتری آزمون رابط"
+                           for r in store.party_balances())))
+        statement_dialog = tab_parties.StatementDialog(
+            parties_tab, store, app.fmt, "مشتری آزمون رابط")
+        statement_dialog.refresh()
+        statement_rows = statement_dialog.tree.row_count()
+        statement_closing = int(statement_dialog.statement.get("closing") or 0)
+        statement_dialog.destroy()
+        checks.append(("صورت‌حساب و گردش حساب مشتری ساخته می‌شود",
+                       statement_rows >= 2 and statement_closing == 70000))
+
+        app.select_tab("till")
+        till_tab = app.tabs["till"]
+        till_tab.refresh()
+        checks.append(("دفتر صندوق همهٔ گردش‌ها را نشان می‌دهد",
+                       till_tab.tree.row_count() == len(store.cash_movements()) and
+                       store.cash_balance() == int(till_tab.summary["balance"])))
+        cash_before = store.cash_balance()
+        pay_dialog = tab_parties.PaymentDialog(
+            till_tab, store, app.fmt, "in", party="مشتری آزمون رابط")
+        pay_dialog.amount.set_value(20000)
+        pay_dialog.note_entry.insert(0, "دریافت آزمون رابط")
+        pay_dialog._save()
+        checks.append(("پنجرهٔ دریافت از مشتری پرداخت را ثبت می‌کند",
+                       pay_dialog.result is not None and
+                       store.cash_balance() == cash_before + 20000 and
+                       store.party_balance("مشتری آزمون رابط") == 50000))
+        app.refresh_all()
+        checks.append(("ماندهٔ صندوق در نوار بالای برنامه دیده می‌شود",
+                       bool(app.cash_var.get()) and
+                       app.fmt.money(store.cash_balance()) in app.cash_var.get()))
+        checks.append(("همهٔ گردش‌های فاکتور و پرداخت در صندوق سالم است",
+                       store.consistency_check() == []))
+
         # --- دکمه‌های به‌روزرسانی تنظیمات (بدون تماس با اینترنت)
         settings_tab = app.tabs["settings"]
         checks.append(("دکمهٔ به‌روزرسانی در تنظیمات فعال است",
@@ -766,6 +812,30 @@ def run_core_selftest() -> int:
         checks.append(("تغییر قیمت خرید جدید تشخیص داده می‌شود",
                        price_info["changed"] and price_info["latest_price"] == 55000
                        and price_info["previous_price"] == 45000))
+
+        # --- طرف حساب، پرداخت و صندوق
+        store.add_purchase(
+            [{"product_id": pid, "qty": 1, "unit_price": 10000}],
+            jy, jm, jd, party="تأمین‌کنندهٔ آزمون", paid=4000)
+        supplier = store.party_by_name("تأمین‌کنندهٔ آزمون")
+        checks.append(("طرف حساب از فاکتور خرید ساخته می‌شود",
+                       supplier is not None and supplier["kind"] == "supplier"))
+        checks.append(("ماندهٔ تأمین‌کننده و جمع بدهی درست است",
+                       store.party_balance("تأمین‌کنندهٔ آزمون") == -6000 and
+                       store.payables_total() >= 6000))
+        cash_before = store.cash_balance()
+        store.add_payment("out", 1000, jy, jm, jd,
+                          party="تأمین‌کنندهٔ آزمون", source="pay",
+                          method="card", note="پرداخت آزمون")
+        checks.append(("پرداخت به تأمین‌کننده از صندوق کم می‌کند",
+                       store.cash_balance() == cash_before - 1000 and
+                       store.party_balance("تأمین‌کنندهٔ آزمون") == -5000))
+        statement = store.party_ledger("تأمین‌کنندهٔ آزمون")
+        checks.append(("صورت‌حساب تأمین‌کننده گردش و مانده را نشان می‌دهد",
+                       len(statement["rows"]) >= 2 and statement["closing"] < 0))
+        store.set_cash_opening(250000, "موجودی آزمون")
+        checks.append(("تنظیم موجودی اولیهٔ صندوق اعمال می‌شود",
+                       store.cash_balance() == cash_before - 1000 + 250000))
 
         # --- حذف کالا
         temp_pid = store.save_product("کالای بدون سابقه (آزمون)")

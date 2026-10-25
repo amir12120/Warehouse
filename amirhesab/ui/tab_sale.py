@@ -74,6 +74,23 @@ class SaleTab(ttk.Frame):
         self._prefill_warehouse = None
         self._load_warehouses()
 
+        # مبلغ دریافتی همین لحظه؛ باقی‌مانده به بدهی مشتری می‌رود.
+        pay_row = ttk.Frame(card.body, style="Card.TFrame")
+        pay_row.pack(fill="x", pady=(10, 0))
+        ttk.Label(pay_row, text="مبلغ دریافتی (تومان):", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.paid_entry = MoneyEntry(pay_row, value=0, width=16)
+        self.paid_entry.pack(side="right", padx=(0, 10), ipady=3)
+        ttk.Button(pay_row, text="تمام نقدی", command=self._pay_full).pack(
+            side="right", padx=(0, 4))
+        ttk.Button(pay_row, text="نسیه", command=self._pay_none).pack(
+            side="right", padx=(0, 12))
+        self.remaining_label = ttk.Label(pay_row, text="", style="Money.TLabel")
+        self.remaining_label.pack(side="left")
+        self._paid_touched = False
+        self.paid_entry.bind("<KeyRelease>", lambda e: self._paid_changed(), add="+")
+        self.paid_entry.bind("<FocusOut>", lambda e: self._paid_changed(), add="+")
+
     def _build_editor(self):
         card = Card(self, "کالای فروشی")
         card.pack(fill="x", pady=(10, 0))
@@ -156,6 +173,43 @@ class SaleTab(ttk.Frame):
         self.tree.pack(fill="both", expand=True, pady=(0, 6))
         self.tree.tree.tag_configure("loss", foreground=COLORS["bad"])
         self.tree.tree.tag_configure("profit", foreground=COLORS["ok"])
+
+    # ------------------------------------------------------------------ پرداخت
+    def _paid_changed(self):
+        self._paid_touched = True
+        self._update_payment_hint()
+
+    def _pay_full(self):
+        total = sum(int(line["qty"]) * int(line["unit_price"]) for line in self.lines)
+        self.paid_entry.set_value(total)
+        # حالت «تمام نقدی» تا وقتی کاربر خودش مبلغ را عوض نکند، با تغییر سطرها
+        # به‌روز می‌ماند.
+        self._paid_touched = False
+        self._update_payment_hint()
+
+    def _pay_none(self):
+        self.paid_entry.set_value(0)
+        self._paid_touched = True
+        self._update_payment_hint()
+
+    def _update_payment_hint(self):
+        if not hasattr(self, "remaining_label"):
+            return
+        total = sum(int(line["qty"]) * int(line["unit_price"]) for line in self.lines)
+        paid = self.paid_entry.get_value(0) or 0
+        remaining = max(total - paid, 0)
+        if paid > total:
+            self.remaining_label.configure(
+                text=f"⚠️ مبلغ دریافتی از جمع فاکتور بیشتر است ({self.fmt.money_t(paid - total)})",
+                foreground=COLORS["bad"])
+        elif remaining:
+            self.remaining_label.configure(
+                text=f"مانده / بدهی مشتری: {self.fmt.money_t(remaining)}",
+                foreground=COLORS["warn"])
+        else:
+            self.remaining_label.configure(
+                text="تسویهٔ کامل (نقدی)",
+                foreground=COLORS["ok"])
 
     # ------------------------------------------------------------------ رخدادها
     def _changed(self, product):
@@ -372,10 +426,15 @@ class SaleTab(ttk.Frame):
             text=(f"جمع فاکتور: {self.fmt.money_t(total)}   •   "
                   f"سود این فاکتور: {self.fmt.money_t(total_profit)}   •   "
                   f"{self.fmt.qty(len(self.lines))} سطر"))
+        if not getattr(self, "_paid_touched", False) and not self.editing_id:
+            self.paid_entry.set_value(total)
+        self._update_payment_hint()
 
     def clear_all(self):
         self.lines = []
         self.editing_id = None
+        self._paid_touched = False
+        self.paid_entry.set_value(0)
         self.save_button.configure(text="✅ ثبت فاکتور فروش")
         self._render_lines()
         self.party_entry.delete(0, "end")
@@ -407,6 +466,8 @@ class SaleTab(ttk.Frame):
                 "allow_negative": False,
             })
         self.editing_id = int(invoice_id)
+        self.paid_entry.set_value(self.store.invoice_paid(int(invoice_id)))
+        self._paid_touched = True
         self._render_lines()
         self._update_number_label()
         self.save_button.configure(text="💾 ذخیرهٔ تغییرات فاکتور")
@@ -442,20 +503,21 @@ class SaleTab(ttk.Frame):
                   "unit_price": line["unit_price"]} for line in self.lines]
         allow_negative = any(line["allow_negative"] for line in self.lines)
         wh_id = self._selected_warehouse_id()
+        paid = self.paid_entry.get_value(0) or 0
         try:
             if self.editing_id:
                 result = self.store.update_invoice(
                     self.editing_id, items, date[0], date[1], date[2],
                     party=self.party_entry.get().strip(),
                     note=self.note_entry.get().strip(), allow_negative=allow_negative,
-                    warehouse_id=wh_id)
+                    warehouse_id=wh_id, paid=paid)
                 action = "ویرایش شد"
             else:
                 result = self.store.add_sale(
                     items, date[0], date[1], date[2],
                     party=self.party_entry.get().strip(),
                     note=self.note_entry.get().strip(),
-                    allow_negative=allow_negative, warehouse_id=wh_id)
+                    allow_negative=allow_negative, warehouse_id=wh_id, paid=paid)
                 action = "ثبت شد"
         except InsufficientStock as exc:
             if self._ask_negative(exc.details):
@@ -465,13 +527,13 @@ class SaleTab(ttk.Frame):
                             self.editing_id, items, date[0], date[1], date[2],
                             party=self.party_entry.get().strip(),
                             note=self.note_entry.get().strip(), allow_negative=True,
-                            warehouse_id=wh_id)
+                            warehouse_id=wh_id, paid=paid)
                     else:
                         result = self.store.add_sale(
                             items, date[0], date[1], date[2],
                             party=self.party_entry.get().strip(),
                             note=self.note_entry.get().strip(), allow_negative=True,
-                            warehouse_id=wh_id)
+                            warehouse_id=wh_id, paid=paid)
                     action = "ثبت شد" if not self.editing_id else "ویرایش شد"
                 except StoreError as inner:
                     error(self, "ثبت نشد", str(inner))
@@ -486,9 +548,14 @@ class SaleTab(ttk.Frame):
                    f"شمارهٔ فاکتور: {result.get('invoice_no') or '—'}\n"
                    f"انبار: {self.warehouse_var.get()}\n"
                    f"جمع فروش: {self.fmt.money_t(result['total'])}\n"
+                   f"دریافت‌شده: {self.fmt.money_t(result.get('paid', result['total']))}\n"
+                   f"مانده (بدهی مشتری): {self.fmt.money_t(result.get('remaining', 0))}\n"
                    f"سود این فاکتور: {self.fmt.money_t(result['profit'])}\n"
                    f"تاریخ: {self.fmt.date(result['jdate'])}\n\n"
                    "این سود به سود همین ماه اضافه شد و از موجودی انبار کم شد.")
+        if result.get("remaining"):
+            message += ("\nماندهٔ فاکتور در حساب مشتری ثبت شد و از منوی «طرف حساب‌ها» "
+                        "یا «صندوق» می‌توانی دریافت بعدی را ثبت کنی.")
         self.clear_all()
         self.app.refresh_all()
         info(self, f"فاکتور فروش {action}", message)

@@ -18,6 +18,53 @@ from .theme import COLORS, fonts
 POPUP_MAX_ROWS = 10
 
 
+# ------------------------------------------------------------------ صفحهٔ اسکرول‌دار
+
+class ScrollPage(ttk.Frame):
+    """میزبان یک صفحهٔ بلند با نوار اسکرول عمودی.
+
+    روی نمایشگرهای ۷۶۸ پیکسلی، تنظیمات و بعضی صفحه‌ها بلندتر از پنجره بودند و
+    کارت‌های پایینی (مثل دانلود دیتابیس یا به‌روزرسانی) اصلاً دیده نمی‌شدند.
+    """
+
+    def __init__(self, parent, style: str = "TFrame"):
+        super().__init__(parent, style=style)
+        self.canvas = tk.Canvas(self, bg=COLORS["bg"], highlightthickness=0, bd=0)
+        self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=self.vsb.set)
+        self.vsb.pack(side="left", fill="y")
+        self.canvas.pack(side="right", fill="both", expand=True)
+        self.inner = ttk.Frame(self.canvas, style=style)
+        self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self.inner.bind("<Configure>", self._sync_region)
+        self.canvas.bind("<Configure>", self._sync_width)
+
+    def _sync_region(self, _event=None):
+        try:
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except tk.TclError:
+            pass
+
+    def _sync_width(self, event):
+        try:
+            self.canvas.itemconfigure(self._window, width=max(event.width, 1))
+            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except tk.TclError:
+            pass
+
+    def scroll_by_wheel(self, event) -> bool:
+        if not event.delta:
+            return False
+        self.canvas.yview_scroll(int(-event.delta / 120), "units")
+        return True
+
+    def reset_scroll(self):
+        try:
+            self.canvas.yview_moveto(0)
+        except tk.TclError:
+            pass
+
+
 # ------------------------------------------------------------------ کارت‌ها
 
 class Card(ttk.Frame):

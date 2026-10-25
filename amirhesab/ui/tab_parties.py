@@ -1,0 +1,682 @@
+"""صفحهٔ مشتریان و تأمین‌کنندگان + صورت‌حساب و ثبت دریافت/پرداخت.
+
+ماندهٔ هر طرف حساب از فاکتورها و پرداخت‌ها ساخته می‌شود؛ پس با ویرایش یا حذف
+فاکتور، مانده و صورت‌حساب خودبه‌خود درست می‌ماند.
+"""
+
+from __future__ import annotations
+
+import tkinter as tk
+from pathlib import Path
+from tkinter import filedialog, ttk
+from typing import Any, Dict, List, Optional
+
+from ..core import jalali, printing
+from ..core.db import normalize_key
+from ..core.services import (PAYMENT_METHODS, PARTY_KINDS, StoreError)
+from .theme import COLORS, fonts
+from .widgets import (Card, DateEntry, Dialog, MoneyEntry, SortableTree, StatCard,
+                      confirm, error, info, warn)
+
+KIND_CHOICES = ((PARTY_KINDS["customer"], "customer"),
+                (PARTY_KINDS["supplier"], "supplier"),
+                (PARTY_KINDS["both"], "both"))
+ONLY_CHOICES = (("همهٔ طرف حساب‌ها", None),
+                ("فقط مشتریان", "customer"),
+                ("فقط تأمین‌کنندگان", "supplier"),
+                ("فقط بدهکاران به ما (طلب ما)", "receivable"),
+                ("فقط بستانکاران ما (بدهی ما)", "payable"),
+                ("تسویه‌شده‌ها", "settled"))
+
+
+def _kind_key(label: str) -> str:
+    for text, key in KIND_CHOICES:
+        if text == label:
+            return key
+    return "both"
+
+
+def _kind_label(key: str) -> str:
+    for text, value in KIND_CHOICES:
+        if value == key:
+            return text
+    return PARTY_KINDS.get(key, key)
+
+
+class PartyFormDialog(Dialog):
+    """ساخت یا ویرایش یک مشتری/تأمین‌کننده."""
+
+    def __init__(self, parent, store, fmt, party: Optional[Dict[str, Any]] = None):
+        super().__init__(parent, "ویرایش طرف حساب" if party else "افزودن طرف حساب",
+                         width=560)
+        self.store = store
+        self.fmt = fmt
+        self.party = party or {}
+
+        row = ttk.Frame(self.body, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="نام:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.name_entry = tk.Entry(row, width=34, justify="right", font=fonts()["base"],
+                                   bd=1, relief="solid", highlightthickness=0, bg="white")
+        self.name_entry.pack(side="right", padx=(0, 14), ipady=3)
+        ttk.Label(row, text="نوع:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.kind_combo = ttk.Combobox(row, values=[c[0] for c in KIND_CHOICES],
+                                       state="readonly", width=22, justify="right")
+        self.kind_combo.pack(side="right", ipady=3)
+
+        row2 = ttk.Frame(self.body, style="Card.TFrame")
+        row2.pack(fill="x", pady=(10, 0))
+        ttk.Label(row2, text="تلفن:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.phone_entry = tk.Entry(row2, width=18, justify="right", font=fonts()["base"],
+                                    bd=1, relief="solid", highlightthickness=0, bg="white")
+        self.phone_entry.pack(side="right", padx=(0, 14), ipady=3)
+        ttk.Label(row2, text="نشانی:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.address_entry = tk.Entry(row2, width=32, justify="right",
+                                      font=fonts()["base"], bd=1, relief="solid",
+                                      highlightthickness=0, bg="white")
+        self.address_entry.pack(side="right", ipady=3)
+
+        row3 = ttk.Frame(self.body, style="Card.TFrame")
+        row3.pack(fill="x", pady=(10, 0))
+        ttk.Label(row3, text="ماندهٔ اولیه (تومان):", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.opening = MoneyEntry(row3, value=int(self.party.get("opening_balance") or 0),
+                                  width=16)
+        self.opening.pack(side="right", padx=(0, 10), ipady=3)
+        ttk.Label(row3, text="مثبت = از او طلب داریم، منفی = به او بدهکاریم",
+                  style="CardMuted.TLabel").pack(side="right")
+
+        ttk.Label(self.body, text="یادداشت:", style="Field.TLabel").pack(
+            anchor="e", pady=(10, 0))
+        self.note_entry = tk.Entry(self.body, justify="right", font=fonts()["base"],
+                                   bd=1, relief="solid", highlightthickness=0, bg="white")
+        self.note_entry.pack(fill="x", ipady=3)
+
+        self.name_entry.insert(0, self.party.get("name") or "")
+        self.phone_entry.insert(0, self.party.get("phone") or "")
+        self.address_entry.insert(0, self.party.get("address") or "")
+        self.note_entry.insert(0, self.party.get("note") or "")
+        self.kind_combo.set(_kind_label(self.party.get("kind") or "both"))
+        self.add_buttons(ok_text="💾 ذخیره", on_ok=self._save)
+        self.after(80, self.name_entry.focus_set)
+
+    def _save(self):
+        name = self.name_entry.get().strip()
+        if not name:
+            warn(self, "نام خالی است", "نام طرف حساب را وارد کنید.")
+            self.name_entry.focus_set()
+            return
+        try:
+            result = self.store.save_party(
+                name, kind=_kind_key(self.kind_combo.get()),
+                phone=self.phone_entry.get(),
+                address=self.address_entry.get(),
+                note=self.note_entry.get(),
+                opening_balance=self.opening.get_value(0) or 0,
+                party_id=self.party.get("id"))
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.result = result
+        self.destroy()
+
+
+class PaymentDialog(Dialog):
+    """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق."""
+
+    def __init__(self, parent, store, fmt, direction: str = "in",
+                 party: str = "", manual: bool = False):
+        self.direction = "in" if direction == "in" else "out"
+        self.manual = manual
+        if manual:
+            title = "واریز به صندوق" if self.direction == "in" else "برداشت از صندوق"
+        else:
+            title = "دریافت از مشتری" if self.direction == "in" else "پرداخت به تأمین‌کننده"
+        super().__init__(parent, title, width=620)
+        self.store = store
+        self.fmt = fmt
+        self.result = None
+        self._invoice_map: Dict[str, Dict[str, Any]] = {}
+
+        top = ttk.Frame(self.body, style="Card.TFrame")
+        top.pack(fill="x")
+        ttk.Label(top, text="تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.date = DateEntry(top, width=13)
+        self.date.pack(side="right", padx=(0, 16))
+        ttk.Label(top, text="مبلغ (تومان):", style="Field.TLabel").pack(side="right",
+                                                                      padx=(0, 6))
+        self.amount = MoneyEntry(top, value=0, width=18)
+        self.amount.pack(side="right", ipady=3)
+
+        self.party_var = tk.StringVar()
+        self.party_combo = None
+        if not manual:
+            ttk.Label(self.body, text="طرف حساب:", style="Field.TLabel").pack(
+                anchor="e", pady=(10, 0))
+            self.party_combo = ttk.Combobox(
+                self.body, textvariable=self.party_var, justify="right", width=44)
+            self.party_combo.pack(anchor="e", ipady=3)
+            kind = "customer" if self.direction == "in" else "supplier"
+            names = [p["name"] for p in store.parties(kind=kind)]
+            self.party_combo.configure(values=names)
+            if party:
+                self.party_var.set(party)
+            elif names:
+                self.party_var.set(names[0])
+            self.party_combo.bind("<<ComboboxSelected>>", lambda e: self._party_changed())
+            self.party_combo.bind("<FocusOut>", lambda e: self._party_changed())
+
+            ttk.Label(self.body, text="تسویهٔ فاکتور (اختیاری):",
+                      style="Field.TLabel").pack(anchor="e", pady=(10, 0))
+            self.invoice_var = tk.StringVar(value="بدون فاکتور")
+            self.invoice_combo = ttk.Combobox(
+                self.body, textvariable=self.invoice_var, state="readonly",
+                justify="right", width=44)
+            self.invoice_combo.pack(anchor="e", ipady=3)
+            self.invoice_combo.bind("<<ComboboxSelected>>",
+                                    lambda e: self._invoice_changed())
+
+            ttk.Label(self.body, text="روش پرداخت:", style="Field.TLabel").pack(
+                anchor="e", pady=(10, 0))
+            self.method_combo = ttk.Combobox(
+                self.body, values=[v for v in PAYMENT_METHODS.values()],
+                state="readonly", justify="right", width=24)
+            self.method_combo.current(0)
+            self.method_combo.pack(anchor="e", ipady=3)
+
+        ttk.Label(self.body, text="توضیح:", style="Field.TLabel").pack(
+            anchor="e", pady=(10, 0))
+        self.note_entry = tk.Entry(self.body, justify="right", font=fonts()["base"],
+                                   bd=1, relief="solid", highlightthickness=0, bg="white")
+        self.note_entry.pack(fill="x", ipady=3)
+
+        self.hint = ttk.Label(self.body, text="", style="CardMuted.TLabel",
+                              justify="right", wraplength=540)
+        self.hint.pack(anchor="e", pady=(8, 0))
+        self.add_buttons(ok_text="💾 ثبت", on_ok=self._save)
+        self.after(80, self.amount.focus_set)
+        self._party_changed()
+
+    # ------------------------------------------------------------------ کمکی
+    def _party_changed(self):
+        if self.party_combo is None:
+            self._refresh_hint()
+            return
+        norm = normalize_key(self.party_var.get())
+        kind = "customer" if self.direction == "in" else "supplier"
+        names = [p["name"] for p in self.store.parties(kind=kind)]
+        self.party_combo.configure(values=names)
+        invoice_kind = "sell" if self.direction == "in" else "buy"
+        invoices = [inv for inv in self.store.list_invoices(kind=invoice_kind, limit=500)
+                    if normalize_key(inv.get("party") or "") == norm
+                    and int(inv.get("remaining") or 0) > 0]
+        self._invoice_map = {}
+        values = ["بدون فاکتور"]
+        for inv in invoices:
+            remaining = int(inv.get("remaining") or 0)
+            text = (f"{inv.get('invoice_no') or inv.get('id')} — مانده "
+                    f"{self.fmt.money(remaining)}")
+            self._invoice_map[text] = {"id": int(inv["id"]), "remaining": remaining}
+            values.append(text)
+        self.invoice_combo.configure(values=values)
+        if self.invoice_var.get() not in values:
+            self.invoice_var.set("بدون فاکتور")
+        self._refresh_hint()
+
+    def _invoice_changed(self):
+        picked = self._invoice_map.get(self.invoice_var.get())
+        if picked:
+            self.amount.set_value(int(picked["remaining"]))
+        self._refresh_hint()
+
+    def _refresh_hint(self):
+        if not self.winfo_exists():
+            return
+        party = self.party_var.get().strip()
+        if self.manual:
+            self.hint.configure(
+                text=(f"ماندهٔ فعلی صندوق: {self.fmt.money_t(self.store.cash_balance())}\n"
+                      "این مبلغ در دفتر صندوق ثبت می‌شود."))
+            return
+        if not party:
+            self.hint.configure(text="نام طرف حساب را انتخاب یا تایپ کنید.")
+            return
+        balance = self.store.party_balance(party)
+        if balance > 0:
+            status = f"از این طرف حساب {self.fmt.money_t(balance)} طلب داریم."
+        elif balance < 0:
+            status = f"به این طرف حساب {self.fmt.money_t(-balance)} بدهکاریم."
+        else:
+            status = "حساب این طرف حساب تسویه است."
+        picked = self._invoice_map.get(self.invoice_var.get())
+        extra = ""
+        if picked:
+            extra = (f"\nماندهٔ همین فاکتور: {self.fmt.money_t(picked['remaining'])} — "
+                     "مبلغ بیشتر از مانده پذیرفته نمی‌شود.")
+        self.hint.configure(text=status + extra)
+
+    # ------------------------------------------------------------------ ثبت
+    def _save(self):
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید.")
+            return
+        amount = self.amount.get_value(0) or 0
+        if amount <= 0:
+            warn(self, "مبلغ نامعتبر", "مبلغ باید بزرگ‌تر از صفر باشد.")
+            self.amount.focus_set()
+            return
+        party = "" if self.manual else self.party_var.get().strip()
+        if not self.manual and not party:
+            warn(self, "طرف حساب انتخاب نشده", "نام مشتری یا تأمین‌کننده را وارد کنید.")
+            return
+        invoice = self._invoice_map.get(self.invoice_var.get()) if not self.manual else None
+        method = "cash"
+        if not self.manual:
+            method = next((key for key, label in PAYMENT_METHODS.items()
+                           if label == self.method_combo.get()), "cash")
+        source = ("deposit" if self.direction == "in" else "withdraw") if self.manual \
+            else ("receive" if self.direction == "in" else "pay")
+        try:
+            self.result = self.store.add_payment(
+                self.direction, amount, date[0], date[1], date[2],
+                party=party, invoice_id=int(invoice["id"]) if invoice else None,
+                method=method, note=self.note_entry.get().strip(), source=source)
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.destroy()
+
+
+class StatementDialog(Dialog):
+    """صورت‌حساب و گردش حساب یک طرف حساب با چاپ و خروجی فایل."""
+
+    def __init__(self, parent, store, fmt, party_name: str):
+        super().__init__(parent, f"صورت‌حساب — {party_name}", width=1020, height=650)
+        self.store = store
+        self.fmt = fmt
+        self.party_name = party_name
+        self.statement: Dict[str, Any] = {}
+
+        toolbar = ttk.Frame(self.body, style="Card.TFrame")
+        toolbar.pack(fill="x", pady=(0, 8))
+        ttk.Label(toolbar, text="از تاریخ:", style="Field.TLabel").pack(side="right",
+                                                                     padx=(0, 4))
+        self.from_date = DateEntry(toolbar, allow_empty=True, width=12)
+        self.from_date.clear()
+        self.from_date.pack(side="right", padx=(0, 12))
+        ttk.Label(toolbar, text="تا تاریخ:", style="Field.TLabel").pack(side="right",
+                                                                     padx=(0, 4))
+        self.to_date = DateEntry(toolbar, allow_empty=True, width=12)
+        self.to_date.clear()
+        self.to_date.pack(side="right", padx=(0, 12))
+        ttk.Button(toolbar, text="🔍 نمایش", style="Primary.TButton",
+                   command=self.refresh).pack(side="right", padx=(0, 6))
+        ttk.Button(toolbar, text="همهٔ گردش", command=self._clear_range).pack(side="right")
+
+        self.party_label = ttk.Label(self.body, text="", style="Card.TLabel",
+                                     justify="right", wraplength=960)
+        self.party_label.pack(anchor="e", fill="x", pady=(0, 6))
+        self.summary_label = ttk.Label(self.body, text="", style="CardMuted.TLabel",
+                                       justify="right", wraplength=960)
+        self.summary_label.pack(anchor="e", fill="x", pady=(0, 8))
+
+        self.tree = SortableTree(self.body, columns=[
+            {"key": "date", "title": "تاریخ", "width": 105, "anchor": "e"},
+            {"key": "title", "title": "شرح", "width": 380, "anchor": "e"},
+            {"key": "debit", "title": "بدهکار (طلب ما)", "width": 130, "anchor": "center",
+             "sort": "debit_raw", "numeric": True},
+            {"key": "credit", "title": "بستانکار (بدهی ما)", "width": 130,
+             "anchor": "center", "sort": "credit_raw", "numeric": True},
+            {"key": "balance", "title": "مانده", "width": 140, "anchor": "center",
+             "sort": "balance_raw", "numeric": True},
+            {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
+        ], height=13)
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tree.tag_configure("debit", foreground=COLORS["ok"])
+        self.tree.tree.tag_configure("credit", foreground=COLORS["bad"])
+
+        ttk.Button(self.footer, text="🖶 چاپ", style="Primary.TButton",
+                   command=self.print_statement).pack(side="left", padx=(6, 0))
+        ttk.Button(self.footer, text="💾 ذخیرهٔ فایل HTML",
+                   command=self.save_html).pack(side="left", padx=(6, 0))
+        ttk.Button(self.footer, text="⬇️ خروجی CSV",
+                   command=self.save_csv).pack(side="left", padx=(6, 0))
+        ttk.Button(self.footer, text="💵 ثبت دریافت/پرداخت",
+                   command=self.add_payment).pack(side="left", padx=(6, 0))
+        self.add_buttons(ok_text="بستن", cancel_text=None)
+        self.after(100, self.refresh)
+
+    def _iso(self, date_tuple) -> Optional[str]:
+        if not date_tuple:
+            return None
+        return jalali.gregorian_str_of(*date_tuple)
+
+    def _clear_range(self):
+        self.from_date.clear()
+        self.to_date.clear()
+        self.refresh()
+
+    def refresh(self):
+        from_iso = self._iso(self.from_date.get())
+        to_iso = self._iso(self.to_date.get())
+        if from_iso and to_iso and from_iso > to_iso:
+            warn(self, "بازهٔ نامعتبر", "تاریخ شروع نباید بعد از تاریخ پایان باشد.")
+            return
+        self.statement = self.store.party_ledger(self.party_name, from_iso, to_iso)
+        party = self.statement.get("party") or {}
+        info_text = (f"{party.get('name') or self.party_name}   •   "
+                     f"{party.get('kind_label') or 'طرف حساب'}")
+        for key, label in (("phone", "تلفن"), ("address", "نشانی")):
+            if party.get(key):
+                info_text += f"   •   {label}: {party[key]}"
+        self.party_label.configure(text=info_text)
+        closing = int(self.statement.get("closing") or 0)
+        color = COLORS["ok"] if closing > 0 else (COLORS["bad"] if closing < 0 else COLORS["muted"])
+        self.summary_label.configure(
+            text=(f"ماندهٔ قبل از بازه: {self.fmt.money_t(self.statement.get('opening', 0))}   •   "
+                  f"جمع بدهکار: {self.fmt.money_t(self.statement.get('debit_total', 0))}   •   "
+                  f"جمع بستانکار: {self.fmt.money_t(self.statement.get('credit_total', 0))}   •   "
+                  f"ماندهٔ پایانی: {self.fmt.money_t(closing)} — {self.statement.get('label') or ''}"),
+            foreground=color)
+        rows = []
+        for index, row in enumerate(self.statement.get("rows") or []):
+            debit = int(row.get("debit") or 0)
+            credit = int(row.get("credit") or 0)
+            rows.append({
+                "__iid": f"{row.get('gdate')}-{row.get('kind')}-{index}",
+                "date": self.fmt.date(row.get("jdate") or ""),
+                "title": row.get("title") or "",
+                "debit": self.fmt.money(debit) if debit else "",
+                "credit": self.fmt.money(credit) if credit else "",
+                "balance": self.fmt.money(row.get("balance") or 0),
+                "note": row.get("note") or "",
+                "debit_raw": debit, "credit_raw": credit,
+                "balance_raw": int(row.get("balance") or 0),
+                "__tags": ("debit" if debit else "credit",) if (debit or credit) else (),
+            })
+        self.tree.set_rows(rows)
+
+    def _paper(self) -> str:
+        return "A4"
+
+    def print_statement(self):
+        try:
+            printing.print_statement(self.statement, self.store, self.fmt,
+                                     paper=self._paper())
+        except Exception as exc:  # noqa: BLE001
+            error(self, "چاپ ممکن نشد", str(exc))
+
+    def save_html(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="ذخیرهٔ صورت‌حساب", defaultextension=".html",
+            initialfile=f"صورت‌حساب-{self.party_name}.html",
+            filetypes=[("صفحهٔ HTML", "*.html"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        try:
+            printing.save_statement_html(path, self.statement, self.store, self.fmt)
+        except OSError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        info(self, "ذخیره شد", f"فایل صورت‌حساب ذخیره شد:\n{path}")
+
+    def save_csv(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="خروجی CSV صورت‌حساب", defaultextension=".csv",
+            initialfile=f"صورت‌حساب-{self.party_name}.csv",
+            filetypes=[("CSV (اکسل)", "*.csv"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        try:
+            self.store.export_statement_csv(path, self.statement)
+        except OSError as exc:
+            error(self, "خروجی گرفته نشد", str(exc))
+            return
+        info(self, "خروجی آماده شد", f"فایل ذخیره شد:\n{path}")
+
+    def add_payment(self):
+        party = self.statement.get("party") or {}
+        balance = int(self.statement.get("closing") or 0)
+        kind = str(party.get("kind") or "both")
+        if kind == "supplier":
+            direction = "out"
+        elif kind == "customer":
+            direction = "in"
+        else:
+            direction = "in" if balance >= 0 else "out"
+        dialog = PaymentDialog(self, self.store, self.fmt, direction=direction,
+                               party=self.party_name)
+        if dialog.show():
+            self.refresh()
+
+
+class PartiesTab(ttk.Frame):
+    """فهرست مشتریان/تأمین‌کنندگان با مانده و دسترسی به صورت‌حساب."""
+
+    def __init__(self, parent, app):
+        super().__init__(parent, style="TFrame", padding=12)
+        self.app = app
+        self.store = app.store
+        self.fmt = app.fmt
+        self.rows: List[Dict[str, Any]] = []
+
+        bar = Card(self, "حساب مشتریان و تأمین‌کنندگان")
+        bar.pack(fill="x")
+        actions = ttk.Frame(bar.body, style="Card.TFrame")
+        actions.pack(fill="x")
+        ttk.Button(actions, text="➕ طرف حساب جدید", style="Primary.TButton",
+                   command=self.add_party).pack(side="right")
+        ttk.Button(actions, text="✏️ ویرایش", command=self.edit_party
+                   ).pack(side="right", padx=6)
+        ttk.Button(actions, text="📄 صورت‌حساب و گردش", command=self.statement
+                   ).pack(side="right", padx=6)
+        ttk.Button(actions, text="💵 دریافت از مشتری",
+                   command=lambda: self.payment("in")).pack(side="right", padx=6)
+        ttk.Button(actions, text="💸 پرداخت به تأمین‌کننده",
+                   command=lambda: self.payment("out")).pack(side="right", padx=6)
+        ttk.Button(actions, text="💼 صندوق", command=lambda: self.app.select_tab("till")
+                   ).pack(side="left")
+        ttk.Button(actions, text="🖶 چاپ فهرست", command=self.print_list
+                   ).pack(side="left", padx=6)
+        ttk.Button(actions, text="⬇️ خروجی CSV", command=self.export_csv
+                   ).pack(side="left", padx=6)
+
+        stats = ttk.Frame(self, style="TFrame")
+        stats.pack(fill="x", pady=(10, 0))
+        self.stat_receivable = StatCard(stats, "طلب از مشتریان")
+        self.stat_payable = StatCard(stats, "بدهی به تأمین‌کنندگان")
+        self.stat_net = StatCard(stats, "خالص حساب طرف حساب‌ها")
+        self.stat_count = StatCard(stats, "تعداد طرف حساب")
+        for card in (self.stat_receivable, self.stat_payable, self.stat_net,
+                     self.stat_count):
+            card.pack(side="right", fill="x", expand=True, padx=5)
+
+        filters = ttk.Frame(self, style="TFrame")
+        filters.pack(fill="x", pady=(10, 0))
+        ttk.Label(filters, text="نمایش:", style="TLabel").pack(side="right", padx=(0, 4))
+        self.only_var = tk.StringVar(value=ONLY_CHOICES[0][0])
+        self.only_combo = ttk.Combobox(filters, textvariable=self.only_var,
+                                       values=[c[0] for c in ONLY_CHOICES],
+                                       state="readonly", width=27, justify="right")
+        self.only_combo.pack(side="right", padx=(0, 12))
+        self.only_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+        ttk.Label(filters, text="جست‌وجو:", style="TLabel").pack(side="right", padx=(0, 4))
+        self.search_entry = tk.Entry(filters, width=24, justify="right",
+                                     font=fonts()["base"], bd=1, relief="solid",
+                                     highlightthickness=0, bg="white")
+        self.search_entry.pack(side="right", padx=(0, 10), ipady=3)
+        self.search_entry.bind("<Return>", lambda e: self.refresh())
+        ttk.Button(filters, text="🔍 نمایش", style="Primary.TButton",
+                   command=self.refresh).pack(side="right", padx=(0, 6))
+        ttk.Button(filters, text="پاک کردن فیلترها", command=self.clear_filters
+                   ).pack(side="right")
+
+        card = Card(self, "ماندهٔ حساب‌ها (روی هر سطر دوبار کلیک کن تا صورت‌حساب باز شود)")
+        card.pack(fill="both", expand=True, pady=(10, 0))
+        columns = [
+            {"key": "name", "title": "نام طرف حساب", "width": 230, "anchor": "e"},
+            {"key": "kind", "title": "نوع", "width": 140, "anchor": "center"},
+            {"key": "phone", "title": "تلفن", "width": 115, "anchor": "center"},
+            {"key": "count", "title": "تعداد سند", "width": 85, "anchor": "center",
+             "sort": "count_raw", "numeric": True},
+            {"key": "last", "title": "آخرین گردش", "width": 105, "anchor": "center"},
+            {"key": "balance", "title": "مانده (مثبت = طلب ما)", "width": 160,
+             "anchor": "center", "sort": "balance_raw", "numeric": True},
+            {"key": "status", "title": "وضعیت", "width": 130, "anchor": "center"},
+        ]
+        self.tree = SortableTree(card.body, columns, height=12,
+                                 on_double=lambda row: self.statement(row))
+        self.tree.pack(fill="both", expand=True)
+        self.tree.tree.tag_configure("receivable", foreground=COLORS["ok"])
+        self.tree.tree.tag_configure("payable", foreground=COLORS["bad"])
+        self.tree.tree.tag_configure("settled", foreground=COLORS["muted"])
+
+        self.footer_label = ttk.Label(card.body, text="", style="CardMuted.TLabel")
+        self.footer_label.pack(anchor="e", pady=(8, 0))
+        self.refresh()
+
+    # ------------------------------------------------------------------ کمک
+    def _selected(self):
+        return self.tree.selected()
+
+    def _selected_name(self) -> str:
+        row = self._selected()
+        return str(row.get("name") or "") if row else ""
+
+    def clear_filters(self):
+        self.only_var.set(ONLY_CHOICES[0][0])
+        self.search_entry.delete(0, "end")
+        self.refresh()
+
+    # ------------------------------------------------------------------ کارها
+    def add_party(self):
+        dialog = PartyFormDialog(self, self.store, self.fmt)
+        if dialog.show():
+            self.refresh()
+            self.app.refresh_all()
+            info(self, "ثبت شد", f"طرف حساب «{dialog.result.get('name')}» ثبت شد.")
+
+    def edit_party(self):
+        row = self._selected()
+        if not row:
+            warn(self, "انتخاب نشده", "اول یک طرف حساب را از فهرست انتخاب کنید.")
+            return
+        party = self.store.party(int(row["party_id"])) if row.get("party_id") else None
+        if not party:
+            party = {"id": None, "name": row["name"], "kind": row.get("kind", "both"),
+                     "phone": row.get("phone", ""), "address": row.get("address", ""),
+                     "note": row.get("note", ""), "opening_balance": row.get("opening_balance", 0)}
+        dialog = PartyFormDialog(self, self.store, self.fmt, party if party.get("id") else None)
+        if not party.get("id"):
+            # طرف حساب ساخته‌شده از سند قدیمی؛ با ذخیره، رکورد کامل می‌شود.
+            dialog.name_entry.delete(0, "end")
+            dialog.name_entry.insert(0, party["name"])
+            dialog.kind_combo.set(_kind_label(party["kind"]))
+            dialog.phone_entry.insert(0, party.get("phone") or "")
+            dialog.address_entry.insert(0, party.get("address") or "")
+            dialog.opening.set_value(int(party.get("opening_balance") or 0))
+        if dialog.show():
+            self.refresh()
+            self.app.refresh_all()
+
+    def statement(self, row=None):
+        row = row or self._selected()
+        if not row:
+            warn(self, "انتخاب نشده", "اول یک طرف حساب را از فهرست انتخاب کنید.")
+            return
+        dialog = StatementDialog(self, self.store, self.fmt, str(row["name"]))
+        dialog.show()
+        self.refresh()
+
+    def payment(self, direction: str):
+        row = self._selected()
+        party = str(row.get("name") or "") if row else ""
+        if not party:
+            warn(self, "انتخاب نشده",
+                 "اول طرف حساب را انتخاب کنید تا دریافت/پرداخت به حساب او ثبت شود.")
+            return
+        dialog = PaymentDialog(self, self.store, self.fmt, direction=direction,
+                               party=party)
+        if dialog.show():
+            self.refresh()
+            self.app.refresh_all()
+            info(self, "ثبت شد",
+                 f"{dialog.result['direction_label']} {self.fmt.money_t(dialog.result['amount'])} "
+                 f"برای «{dialog.result['party']}» ثبت شد.\n"
+                 f"شمارهٔ سند: {dialog.result['invoice_no']}")
+
+    def export_csv(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="خروجی حساب طرف حساب‌ها", defaultextension=".csv",
+            initialfile="حساب-مشتریان-و-تأمین‌کنندگان.csv",
+            filetypes=[("CSV (اکسل)", "*.csv"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        try:
+            self.store.export_parties_csv(path, self.rows)
+        except OSError as exc:
+            error(self, "خروجی گرفته نشد", str(exc))
+            return
+        info(self, "خروجی آماده شد", f"فایل ذخیره شد:\n{path}")
+
+    def print_list(self):
+        try:
+            printing.print_party_list(self.rows, self.fmt, paper="A4")
+        except Exception as exc:  # noqa: BLE001
+            error(self, "چاپ ممکن نشد", str(exc))
+
+    # ------------------------------------------------------------------ نمایش
+    def refresh(self):
+        label = self.only_var.get()
+        only = next((value for text, value in ONLY_CHOICES if text == label), None)
+        kind = only if only in ("customer", "supplier") else None
+        only_filter = only if only in ("receivable", "payable", "settled") else None
+        rows = self.store.party_balances(kind=kind, text=self.search_entry.get().strip(),
+                                         only=only_filter)
+        self.rows = rows
+        tree_rows = []
+        receivable = 0
+        payable = 0
+        for row in rows:
+            balance = int(row["balance"])
+            if balance > 0:
+                receivable += balance
+                status = "از او طلب داریم"
+                tag = "receivable"
+            elif balance < 0:
+                payable += -balance
+                status = "به او بدهکاریم"
+                tag = "payable"
+            else:
+                status = "تسویه"
+                tag = "settled"
+            tree_rows.append({
+                "__iid": row["norm"],
+                "name": row["name"],
+                "kind": row["kind_label"],
+                "phone": row.get("phone") or "—",
+                "count": self.fmt.qty(int(row["invoice_count"]) + int(row["payment_count"])),
+                "last": self.fmt.date(row.get("last_jdate") or "") or "—",
+                "balance": self.fmt.signed_money(balance),
+                "status": status,
+                "count_raw": int(row["invoice_count"]) + int(row["payment_count"]),
+                "balance_raw": balance,
+                "__tags": (tag,),
+            })
+        self.tree.set_rows(tree_rows)
+        total_net = receivable - payable
+        self.stat_receivable.set(self.fmt.money_t(receivable),
+                                  f"{self.fmt.qty(sum(1 for r in rows if int(r['balance']) > 0))} حساب بدهکار",
+                                  COLORS["ok"] if receivable else None)
+        self.stat_payable.set(self.fmt.money_t(payable),
+                               f"{self.fmt.qty(sum(1 for r in rows if int(r['balance']) < 0))} حساب بستانکار",
+                               COLORS["bad"] if payable else None)
+        self.stat_net.set(self.fmt.money_t(total_net),
+                           "طلب − بدهی",
+                           COLORS["ok"] if total_net >= 0 else COLORS["bad"])
+        self.stat_count.set(self.fmt.qty(len(rows)), "طرف حساب در این نمایش")
+        self.footer_label.configure(
+            text=(f"{self.fmt.qty(len(rows))} طرف حساب   •   "
+                  f"طلب از مشتریان: {self.fmt.money_t(receivable)}   •   "
+                  f"بدهی به تأمین‌کنندگان: {self.fmt.money_t(payable)}"))

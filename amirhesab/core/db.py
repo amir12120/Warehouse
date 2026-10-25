@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -168,8 +168,59 @@ CREATE TABLE IF NOT EXISTS cash_entries (
     jdate       TEXT    NOT NULL,
     jyear       INTEGER NOT NULL,
     jmonth      INTEGER NOT NULL,
+    cash_effect INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 )"""
+
+# ------------------------------------------------------------------ طرف حساب
+# هر مشتری یا تأمین‌کننده یک رکورد دارد. «ماندهٔ اولیه» مثبت یعنی از او طلب
+# داریم و منفی یعنی به او بدهکاریم. اصل گردش از فاکتورها و پرداخت‌ها ساخته
+# می‌شود تا با ویرایش یا حذف آن‌ها خودبه‌خود درست بماند.
+PARTIES_TABLES = """
+CREATE TABLE IF NOT EXISTS parties (
+    id              INTEGER PRIMARY KEY AUTOINCREMENT,
+    name            TEXT    NOT NULL,
+    norm            TEXT    NOT NULL UNIQUE,
+    kind            TEXT    NOT NULL DEFAULT 'both'
+                    CHECK (kind IN ('customer','supplier','both')),
+    phone           TEXT    NOT NULL DEFAULT '',
+    address         TEXT    NOT NULL DEFAULT '',
+    note            TEXT    NOT NULL DEFAULT '',
+    opening_balance INTEGER NOT NULL DEFAULT 0,
+    archived        INTEGER NOT NULL DEFAULT 0,
+    created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_parties_kind ON parties(kind);
+CREATE INDEX IF NOT EXISTS idx_parties_archived ON parties(archived)
+"""
+
+# ------------------------------------------------------------------ پرداخت‌ها
+# هر دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق یک ردیف
+# اینجاست. cash_effect=0 یعنی این پول قبلاً (پیش از فعال شدن صندوق) جابه‌جا
+# شده و نباید دوباره در ماندهٔ صندوق حساب شود.
+PAYMENTS_TABLES = """
+CREATE TABLE IF NOT EXISTS payments (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction   TEXT    NOT NULL CHECK (direction IN ('in','out')),
+    amount      INTEGER NOT NULL DEFAULT 0,
+    gdate       TEXT    NOT NULL,
+    jdate       TEXT    NOT NULL,
+    jyear       INTEGER NOT NULL,
+    jmonth      INTEGER NOT NULL,
+    party       TEXT    NOT NULL DEFAULT '',
+    party_norm  TEXT    NOT NULL DEFAULT '',
+    invoice_id  INTEGER,
+    source      TEXT    NOT NULL DEFAULT 'manual',
+    method      TEXT    NOT NULL DEFAULT 'cash',
+    cash_effect INTEGER NOT NULL DEFAULT 1,
+    invoice_no  TEXT    NOT NULL DEFAULT '',
+    note        TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_payments_date ON payments(gdate);
+CREATE INDEX IF NOT EXISTS idx_payments_party ON payments(party_norm);
+CREATE INDEX IF NOT EXISTS idx_payments_invoice ON payments(invoice_id)
+"""
 
 CASH_ENTRIES_INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_cash_ym ON cash_entries(jyear, jmonth)",
@@ -211,11 +262,13 @@ CREATE TABLE IF NOT EXISTS invoices (
     jyear       INTEGER NOT NULL,
     jmonth      INTEGER NOT NULL,
     party       TEXT    NOT NULL DEFAULT '',
+    party_norm  TEXT    NOT NULL DEFAULT '',
     invoice_no  TEXT    NOT NULL DEFAULT '',
     note        TEXT    NOT NULL DEFAULT '',
     total       INTEGER NOT NULL DEFAULT 0,
     total_cost  INTEGER NOT NULL DEFAULT 0,
     profit      INTEGER NOT NULL DEFAULT 0,
+    paid        INTEGER NOT NULL DEFAULT 0,
     warehouse_id INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
 );
@@ -282,6 +335,10 @@ SCHEMA_V4 = (SCHEMA
 # ساختار نصب تازه: همهٔ جدول‌های نسخهٔ ۴ + انتقال بین انبارها
 SCHEMA_V5 = SCHEMA_V4 + STOCK_TRANSFERS_TABLE + ";\n"
 
+# ساختار نصب تازه: نسخهٔ ۵ + طرف حساب‌ها و پرداخت‌ها (صندوق و دفتر مشتری)
+SCHEMA_V6 = (SCHEMA_V5 + ";\n" + PARTIES_TABLES + ";\n" + PAYMENTS_TABLES
+             + ";\n")
+
 
 # ------------------------------------------------------------------ خطاها
 
@@ -344,6 +401,67 @@ def _migrate_4_to_5(conn: sqlite3.Connection) -> None:
     """
     for ddl in _split_sql(STOCK_TRANSFERS_TABLE):
         conn.execute(ddl)
+
+
+def _migrate_5_to_6(conn: sqlite3.Connection) -> None:
+    """۵ → ۶ : طرف حساب‌ها، پرداخت‌ها، صندوق و مبلغ پرداختی فاکتور.
+
+    فقط افزودنی است. برای اینکه ماندهٔ صندوق از روز نصب نسخهٔ جدید شروع شود،
+    هزینه/خدمات و فاکتورهای قبلی «بی‌اثر بر صندوق» علامت می‌خورند؛ در عوض
+    ماندهٔ هر طرف حساب از همان ابتدا کامل و قابل ردیابی است.
+    """
+    added_paid = add_column_if_missing(conn, "invoices", "paid",
+                                       "INTEGER NOT NULL DEFAULT 0")
+    added_norm = add_column_if_missing(conn, "invoices", "party_norm",
+                                       "TEXT NOT NULL DEFAULT ''")
+    added_cash = add_column_if_missing(conn, "cash_entries", "cash_effect",
+                                       "INTEGER NOT NULL DEFAULT 1")
+    for ddl in _split_sql(PARTIES_TABLES) + _split_sql(PAYMENTS_TABLES):
+        conn.execute(ddl)
+
+    if added_cash:
+        # گردش‌های قدیمی صندوق در «ماندهٔ اولیه» کاربر لحاظ می‌شوند؛ وگرنه
+        # با نصب نسخهٔ جدید، صندوق یک‌باره منفی یا غیرواقعی می‌شد.
+        conn.execute("UPDATE cash_entries SET cash_effect=0")
+
+    # ساخت طرف حساب از نام‌های موجود در فاکتورها (بدون حذف هیچ نامی)
+    kind_rows = conn.execute(
+        "SELECT party, GROUP_CONCAT(DISTINCT kind) AS kinds FROM invoices "
+        "WHERE TRIM(party)<>'' GROUP BY party").fetchall()
+    for row in kind_rows:
+        name = str(row[0] or "").strip()
+        norm = normalize_key(name)
+        if not norm:
+            continue
+        kinds = str(row[1] or "")
+        has_sell = "sell" in kinds
+        has_buy = "buy" in kinds
+        kind = "both" if has_sell and has_buy else ("customer" if has_sell else "supplier")
+        conn.execute("INSERT INTO parties(name, norm, kind) VALUES(?, ?, ?) "
+                     "ON CONFLICT(norm) DO NOTHING", (name, norm, kind))
+        if added_norm:
+            conn.execute("UPDATE invoices SET party_norm=? WHERE party=?", (norm, name))
+    if added_norm:
+        conn.execute("UPDATE invoices SET party_norm='' WHERE party_norm IS NULL")
+
+    # فاکتورهای قبلی به‌طور پیش‌فرض «تسویه‌شده» در نظر گرفته می‌شوند تا دفتر
+    # مشتری از روز اول درست باشد؛ اما اثرشان روی صندوق صفر است.
+    invoices = conn.execute(
+        "SELECT id, kind, total, gdate, jdate, jyear, jmonth, party, invoice_no "
+        "FROM invoices ORDER BY id").fetchall()
+    for inv in invoices:
+        inv_id, inv_kind, total = int(inv[0]), str(inv[1]), int(inv[2] or 0)
+        direction = "in" if inv_kind == "sell" else "out"
+        party = str(inv[7] or "").strip()
+        conn.execute(
+            "INSERT INTO payments(direction, amount, gdate, jdate, jyear, jmonth, "
+            "party, party_norm, invoice_id, source, method, cash_effect, invoice_no, note) "
+            "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'settled', 'cash', 0, ?, ?)",
+            (direction, total, inv[3], inv[4], int(inv[5]), int(inv[6]), party,
+             normalize_key(party), inv_id, str(inv[8] or ""),
+             "تسویهٔ قبلی — پیش از فعال شدن صندوق"))
+        if added_paid:
+            conn.execute("UPDATE invoices SET paid=? WHERE id=?", (total, inv_id))
 
 
 def _seed_default_warehouse(conn: sqlite3.Connection) -> None:
@@ -423,6 +541,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     2: ("افزودن قیمت فروش پیشفروش", _migrate_2_to_3),
     3: ("چند انباره + واحد شمارش + مغایرت‌گیری", _migrate_3_to_4),
     4: ("انتقال کالا بین انبارها", _migrate_4_to_5),
+    5: ("طرف حساب‌ها، صندوق و دفتر بدهکار/بستانکار", _migrate_5_to_6),
 }
 
 
@@ -507,7 +626,7 @@ def inspect_db(path: str | Path) -> Dict[str, Any]:
             out["schema_version"] = 0
         out["app_version"] = out["meta"].get("app_version", "") or ""
         for table in ("products", "invoices", "invoice_lines", "movements", "adjust",
-                      "cash_entries"):
+                      "cash_entries", "parties", "payments"):
             if table in out["tables"]:
                 out["counts"][table] = int(
                     con.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0])
@@ -562,7 +681,7 @@ class Database:
         tables = self._table_names()
         if not tables:
             # نصب تازه: ساخت کامل ساختار نسخهٔ فعلی
-            self.conn.executescript(SCHEMA_V5)
+            self.conn.executescript(SCHEMA_V6)
             _seed_default_warehouse(self.conn)
             _meta_set(self.conn, "schema_version", SCHEMA_VERSION)
             _meta_set(self.conn, "app_version", VERSION)
@@ -797,8 +916,9 @@ def data_info_text(path: str | Path | None = None) -> str:
 
 
 __all__ = [
-    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_VERSION", "CASH_ENTRIES_TABLE",
-    "CASH_ENTRIES_INDEXES", "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE",
+    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_V6", "SCHEMA_VERSION",
+    "CASH_ENTRIES_TABLE", "CASH_ENTRIES_INDEXES", "PARTIES_TABLES", "PAYMENTS_TABLES",
+    "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE",
     "WAREHOUSE_STOCK_INDEXES", "UOM_TABLES", "RECONCILE_TABLES", "STOCK_TRANSFERS_TABLE",
     "DEFAULT_WAREHOUSE_NAME", "normalize_key", "_split_sql",
     "MIGRATIONS", "MigrationError", "DataTooNewError", "Database", "add_column_if_missing",

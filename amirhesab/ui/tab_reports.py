@@ -32,8 +32,9 @@ class ReportsTab(ttk.Frame):
                    command=self.export_month_csv).pack(side="left")
         ttk.Button(toolbar, text="⬇️ خروجی CSV خدمات و هزینه‌های ماه",
                    command=self.export_month_cash_csv).pack(side="left", padx=6)
-        ttk.Button(toolbar, text="👥 خلاصهٔ طرف حساب‌ها",
-                   command=self.show_parties).pack(side="left", padx=6)
+        ttk.Button(toolbar, text="👥 حساب مشتریان و تأمین‌کنندگان",
+                   command=lambda: self.app.select_tab("parties")).pack(
+            side="left", padx=6)
 
         stats = ttk.Frame(self, style="TFrame")
         stats.pack(fill="x")
@@ -116,7 +117,7 @@ class ReportsTab(ttk.Frame):
 
     # ------------------------------------------------------------------ رخدادها
     def show_parties(self):
-        PartyDialog(self, self.store, self.fmt).show()
+        self.app.select_tab("parties")
 
     def _month_selected(self, row):
         y, m = row.get("__ym")

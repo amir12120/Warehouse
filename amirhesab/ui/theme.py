@@ -187,6 +187,39 @@ def apply(root: tk.Tk) -> ttk.Style:
                     font=f["title"])
     style.configure("HeaderMuted.TLabel", background=COLORS["sidebar"], foreground="#9fb3c8",
                     font=f["small"])
+    style.configure("CashBadge.TLabel", background=COLORS["sidebar"],
+                    foreground="#8fe3bd", font=f["bold"], padding=(8, 3))
+
+    # نوار منوی اصلی (بالای صفحه، راست‌به‌چپ)
+    style.configure("Nav.TFrame", background=COLORS["card"])
+    style.configure("NavSep.TFrame", background=COLORS["line"])
+    style.configure("Nav.TButton", background=COLORS["card"], foreground=COLORS["text"],
+                    font=f["tab"], padding=(14, 8), borderwidth=0, relief="flat")
+    style.map("Nav.TButton",
+              background=[("pressed", COLORS["primary_soft"]),
+                          ("active", COLORS["primary_soft"])],
+              foreground=[("active", COLORS["primary"])])
+    style.configure("NavActive.TButton", background=COLORS["primary"],
+                    foreground="white", font=f["bold"], padding=(14, 8),
+                    borderwidth=0, relief="flat")
+    style.map("NavActive.TButton",
+              background=[("pressed", COLORS["primary_dark"]),
+                          ("active", COLORS["primary_dark"])],
+              foreground=[("active", "white")])
+    style.configure("Nav.TMenubutton", background=COLORS["card"],
+                    foreground=COLORS["text"], font=f["tab"], padding=(14, 8),
+                    borderwidth=0, relief="flat", arrowsize=13)
+    style.map("Nav.TMenubutton",
+              background=[("pressed", COLORS["primary_soft"]),
+                          ("active", COLORS["primary_soft"])],
+              foreground=[("active", COLORS["primary"])])
+    style.configure("NavActive.TMenubutton", background=COLORS["primary"],
+                    foreground="white", font=f["bold"], padding=(14, 8),
+                    borderwidth=0, relief="flat", arrowsize=13)
+    style.map("NavActive.TMenubutton",
+              background=[("pressed", COLORS["primary_dark"]),
+                          ("active", COLORS["primary_dark"])],
+              foreground=[("active", "white")])
     return style
 
 

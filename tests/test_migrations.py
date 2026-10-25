@@ -432,7 +432,7 @@ class TestMigrationFromV4(MigrationTestBase):
             store.close()
 
         backup = next((b for b in db_module.list_backups()
-                       if "before-v4to-v5" in b.name), None)
+                       if "before-v4to-v6" in b.name), None)
         self.assertIsNotNone(backup)
         self.assertEqual(db_module.inspect_db(backup)["schema_version"], 4)
 
@@ -446,6 +446,79 @@ class TestMigrationFromV4(MigrationTestBase):
             self.assertEqual(second.db.schema_version, db_module.SCHEMA_VERSION)
         finally:
             second.close()
+
+
+class TestMigrationFromV5(MigrationTestBase):
+    """۵ → ۶ : طرف حساب‌ها، پرداخت‌ها و صندوق بدون از دست رفتن داده."""
+
+    def make_v5_database(self) -> Path:
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            store.add_purchase(
+                [{"name": "کالای قدیمی", "qty": 10, "unit_price": 1000}],
+                1405, 4, 5, party="تأمین‌کنندهٔ قدیمی")
+            pid = int(store.find_product("کالای قدیمی")["id"])
+            store.add_sale([{"product_id": pid, "qty": 2, "unit_price": 1500}],
+                           1405, 4, 20, party="مشتری قدیمی")
+            store.add_cash_entry("service", "خدمت قدیمی", 5000, 1405, 4, 21)
+        finally:
+            store.close()
+        con = sqlite3.connect(str(self.db_path))
+        con.execute("DROP TABLE parties")
+        con.execute("DROP TABLE payments")
+        for table, column in (("invoices", "paid"), ("invoices", "party_norm"),
+                              ("cash_entries", "cash_effect")):
+            con.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        con.execute("UPDATE meta SET value='5' WHERE key='schema_version'")
+        con.execute("UPDATE meta SET value='1.3.1' WHERE key='app_version'")
+        con.commit()
+        con.close()
+        return self.db_path
+
+    def test_v5_upgrade_creates_ledgers_and_keeps_cash_neutral(self):
+        self.make_v5_database()
+        before = db_module.inspect_db(self.db_path)
+        self.assertEqual(before["schema_version"], 5)
+        self.assertNotIn("parties", before["tables"])
+        self.assertNotIn("payments", before["tables"])
+        self.assertEqual(before["counts"]["products"], 1)
+        self.assertEqual(before["counts"]["invoices"], 2)
+
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            self.assertEqual(store.db.schema_version, db_module.SCHEMA_VERSION)
+            self.assertIn("parties", store.db._table_names())
+            self.assertIn("payments", store.db._table_names())
+            # هیچ داده‌ای پاک نشده است
+            self.assertEqual(len(store.products()), 1)
+            self.assertEqual(len(store.list_invoices()), 2)
+            self.assertEqual(len(store.list_cash_entries()), 1)
+            # طرف حساب‌ها از نام‌های قبلی ساخته شده‌اند
+            supplier = store.party_by_name("تأمین‌کنندهٔ قدیمی")
+            customer = store.party_by_name("مشتری قدیمی")
+            self.assertIsNotNone(supplier)
+            self.assertIsNotNone(customer)
+            self.assertEqual(supplier["kind"], "supplier")
+            self.assertEqual(customer["kind"], "customer")
+            # فاکتورهای قبلی تسویه‌شده‌اند و مانده صفر دارند
+            self.assertEqual(store.party_balance("تأمین‌کنندهٔ قدیمی"), 0)
+            self.assertEqual(store.party_balance("مشتری قدیمی"), 0)
+            self.assertEqual(store.cash_balance(), 0)
+            # اثر گردش‌های قدیمی روی صندوق صفر شده است
+            self.assertEqual(
+                int(store.db.value("SELECT COALESCE(SUM(cash_effect),0) FROM payments",
+                                   (), 0)), 0)
+            self.assertEqual(
+                int(store.db.value("SELECT COALESCE(SUM(cash_effect),0) "
+                                   "FROM cash_entries", (), 0)), 0)
+            self.assertEqual(store.consistency_check(), [])
+        finally:
+            store.close()
+
+        backup = next((b for b in db_module.list_backups()
+                       if "before-v5to-v6" in b.name), None)
+        self.assertIsNotNone(backup)
+        self.assertEqual(db_module.inspect_db(backup)["schema_version"], 5)
 
 
 class TestMigrationSafety(MigrationTestBase):
