@@ -1,491 +1,299 @@
-# برنامه حسابداری و انبارداری امیر
+# Amir Warehouse & Accounting (AmirHesab)
 
-نرم‌افزار ساده و آفلاین برای مغازهٔ موبایل‌فروشی: **ثبت فاکتور خرید، انبار خودکار، ثبت فروش، ثبت خدمات و هزینه‌ها، سود ماه‌به‌ماه**.
-زبان برنامه فارسی، تاریخ‌ها شمسی و پول‌ها تومان است. روی **ویندوز ۱۰ و ۱۱** نصب می‌شود و به نصب Python یا اینترنت نیاز ندارد.
+A simple, offline bookkeeping and inventory program for a phone-accessory shop:
+**purchase invoices, automatic stock, sales, services, expenses, monthly profit and a cash box**.
+The interface is Persian, dates are Jalali (Persian calendar) and money is in Toman.
+It runs on **Windows 10 / 11** and needs no Python and no internet connection.
 
-![داشبورد](docs/shot-1-dashboard.png)
+> **Persian documentation:** [README.fa.md](README.fa.md)
 
----
-
-## فهرست
-
-- [امکانات](#امکانات)
-- [نصب روی ویندوز ۱۰](#نصب-روی-ویندوز-۱۰)
-- [شروع کار (اولین بار)](#شروع-کار-اولین-بار)
-- [راهنمای صفحه‌ها](#راهنمای-صفحهها)
-- [خدمات و هزینه‌ها (سود خالص ماه)](#خدمات-و-هزینهها-سود-خالص-ماه)
-- [مثال واقعی: کلگی ۲۵ وات](#مثال-واقعی-کلگی-۲۵-وات)
-- [ویرایش و حذف فاکتورها](#ویرایش-و-حذف-فاکتورها)
-- [رمز ورود (امنیت برنامه)](#رمز-ورود-امنیت-برنامه)
-- [محل اطلاعات و پشتیبان‌گیری](#محل-اطلاعات-و-پشتیبانگیری)
-- [به‌روزرسانی برنامه بدون از دست رفتن اطلاعات](#بهروزرسانی-برنامه-بدون-از-دست-رفتن-اطلاعات)
-- [ساخت دوباره از سورس](#ساخت-دوباره-از-سورس)
-- [تست‌ها](#تستها)
-- [ساختار پروژه](#ساختار-پروژه)
-- [نکته‌های فنی مهم](#نکتههای-فنی-مهم)
-- [کارهای بعدی (توسعه)](#کارهای-بعدی-توسعه)
-- [رفع اشکال](#رفع-اشکال)
+![Dashboard](docs/shot-1-dashboard.png)
 
 ---
 
-## امکانات
+## Contents
 
-| خواسته | وضعیت |
+- [What it does](#what-it-does)
+- [Install on Windows](#install-on-windows)
+- [First run](#first-run)
+- [Page guide](#page-guide)
+- [Customers and suppliers](#customers-and-suppliers)
+- [Cash box](#cash-box)
+- [Right-to-left text and mixed Persian/English](#right-to-left-text-and-mixed-persianenglish)
+- [Where your data lives](#where-your-data-lives)
+- [Login PIN](#login-pin)
+- [Updating](#updating)
+- [Build from source](#build-from-source)
+- [Tests](#tests)
+- [Project structure](#project-structure)
+- [Troubleshooting](#troubleshooting)
+
+---
+
+## What it does
+
+| Need | Status |
 |---|---|
-| ثبت فاکتور خرید و اضافه شدن خودکار جنس و قیمت به انبار | ✅ |
-| هنگام نوشتن نام جنس، نمایش فهرست کالاهای مشابه (`کلگی` → همهٔ کلگی‌ها، `25 وات` → همهٔ ۲۵ وات‌ها) | ✅ |
-| اگر جنس قبلاً نبود، تعریف خودکار کالای جدید در انبار | ✅ |
-| فروش کالا و کم شدن از موجودی انبار | ✅ |
-| اضافه شدن سود هر فروش به سود همان ماه شمسی | ✅ |
-| دیدن سود ماه جاری و ماه‌های قبل | ✅ |
-| هنگام فروش: دیدن نوع کالا، قیمت خرید و موجودی انبار | ✅ |
-| فهرست انبار با قیمت خرید و مرتب‌سازی بر اساس قیمت یا تعداد | ✅ |
-| ثبت خدمات (درآمد بدون کالا) و اضافه شدن به درآمد همان ماه | ✅ |
-| ثبت هزینه‌ها (اجاره، آب و برق، تلفن، حقوق، …) و کم شدن از درآمد همان ماه | ✅ |
-| دیدن سود خالص هر ماه (سود کالا + خدمات − هزینه‌ها) | ✅ |
-| کاردکس (تاریخچهٔ گردش هر کالا)، اصلاح موجودی، پشتیبان‌گیری، خروجی اکسل (CSV) | ✅ |
-| شمارهٔ خودکار و یکتا برای فاکتور خرید، فاکتور فروش، هزینه و خدمات | ✅ |
-| ویرایش و حذف فاکتور خرید/فروش با اصلاح خودکار موجودی انبار و سود ماه | ✅ |
-| ویرایش اشتباهات سطرها **پیش از ثبت** فاکتور (ویرایش و حذف هر سطر) | ✅ |
-| دیدن موجودی انبار هنگام ورود فاکتور خرید و موجودی پس از فروش در فاکتور فروش | ✅ |
-| هشدار «قیمت خرید این جنس عوض شده» هنگام فروش، با نمایش قیمت جدید | ✅ |
-| حذف کالا از انبار (اگر سابقه نداشته باشد) و آرشیو کالاهای دارای سابقه | ✅ |
-| ویرایش و حذف ثبت‌های خدمات و هزینه‌ها | ✅ |
-| رمز ورود عددی (حداقل ۴ رقم) برای امنیت برنامه | ✅ |
-| **چند انباره**: موجودی و میانگین قیمت هر انبار جداگانه، با انتخاب انبار در فاکتور خرید و فروش | ✅ |
-| **انتقال بین انبارها** با حفظ بهای تمام‌شده (ارزش کل انبار عوض نمی‌شود) | ✅ |
-| **ارزش‌گذاری انبار** به روش میانگین متحرک یا FIFO (اولین ورود، اولین خروج) برای هر کالا | ✅ |
-| **انبارگردانی (مغایرت‌گیری)** با شمارش واقعی و ثبت خودکار اختلاف در کاردکس | ✅ |
-| **حد سفارش** هر کالا و گزارش «کالاهای زیر حد سفارش» به تفکیک انبار | ✅ |
-| **واحد شمارش فرعی** (مثلاً کارتن ۱۲ عددی): تعریف ضریب و دیدن معادل موجودی | ✅ |
-| **گزارش موجودی راکد** (کالاهایی که مدت‌ها گردشی نداشته‌اند و سرمایه را خوابانده‌اند) | ✅ |
-| **خلاصهٔ طرف حساب‌ها**: جمع خرید از هر تأمین‌کننده و فروش به هر خریدار | ✅ |
-| **صندوق فروشگاه**: موجودی همیشه در نوار بالا، دفتر گردش دریافت/پرداخت، واریز و برداشت | ✅ |
-| **فروش نسیه و پرداخت جزئی**: مبلغ دریافتی هر فاکتور جدا ثبت می‌شود و ماندهٔ بدهی مشتری می‌ماند | ✅ |
-| **حساب مشتریان و تأمین‌کنندگان**: مانده، ریز گردش با تاریخ، صورت‌حساب قابل چاپ یا فایل | ✅ |
-| **گزارش طلب از مشتریان و بدهی به تأمین‌کنندگان** با جست‌وجو و خروجی قابل ارسال | ✅ |
-| **دانلود و آپلود دیتابیس** از تنظیمات، با بررسی سلامت و پشتیبان خودکار پیش از جایگزینی | ✅ |
-| **به‌روزرسانی از داخل خود برنامه** با یک دکمه (بررسی، دانلود، پشتیبان و نصب خودکار) | ✅ |
-| به‌روزرسانی نسخه‌های بعدی برنامه بدون از دست رفتن اطلاعات واردشده | ✅ |
-
-نکته‌های تکمیلی که پیاده شد:
-- **میانگین قیمت خرید** (روش متحرک) برای محاسبهٔ دقیق سود؛ هر فروش، قیمت خرید *همان لحظه* را قفل می‌کند تا سود گذشته با خریدهای بعدی تغییر نکند.
-- **سود خالص ماه** = سود فروش کالا + درآمد خدمات − هزینه‌ها («سود کالا» جدا نمایش داده می‌شود تا مقایسهٔ ماه‌ها به‌هم نریزد).
-- **حذف فاکتور** با برگرداندن موجودی و اصلاح سود ماه.
-- **ویرایش فاکتور** (خرید و فروش) از «تاریخچهٔ فاکتورها»: سطرها را عوض می‌کنی و موجودی، میانگین قیمت خرید و سود ماه با هم اصلاح می‌شوند.
-- **شمارهٔ خودکار اسناد**: خرید، فروش، هزینه و خدمات هر کدام شماره‌گذاری جداگانه دارند (`خرید-1405-0001`، `فروش-1405-0001`، …) و شمارهٔ هیچ سندی دوباره استفاده نمی‌شود؛ پس سند تکراری یا شمارهٔ هم‌سان پیش نمی‌آید.
-- **رمز ورود**: در تنظیمات می‌توانی رمزی عددی (حداقل ۴ رقم) بگذاری؛ رمز به‌صورت هش (PBKDF2) ذخیره می‌شود، نه متن ساده. اگر فراموش کردی، فایل «بازنشانی-رمز.cmd» یا دستور `AmirHesab.exe --reset-pin` رمز را پاک می‌کند (اطلاعات دست‌نخورده می‌ماند).
-- **پشتیبان خودکار روزانه** + پشتیبان دستی + بازگردانی.
-- **کاردکس کالا**: هر گردش با ماندهٔ لحظه‌ای.
-- **هشدار کم‌موجودی** و **هشدار موجودی منفی** هنگام فروش.
-- **تاریخ شمسی** در همهٔ صفحه‌ها با تقویم بازشو (درستی تبدیل‌ها با تقویم مرجع تست شده است).
-- **دفتر خدمات و هزینه‌ها** با دسته‌های پیشنهادی (اجاره، آب و برق، تعمیرات، …) و **سود خالص ماه**.
-- **به‌روزرسانی بی‌خطر**: اطلاعات بیرون از پوشهٔ برنامه است، قبل از هر تغییر ساختار پشتیبان
-  گرفته می‌شود و مهاجرت‌ها در یک تراکنش انجام می‌شوند (یا کامل، یا هیچ).
+| Purchase invoice that adds the product, quantity and cost to stock automatically | ✅ |
+| Product suggestions while typing (`کالگی` → all bulbs, `25 وات` → all 25 W parts, `25W` == `25 وات`) | ✅ |
+| Unknown product is created automatically from the purchase invoice | ✅ |
+| Selling a product and reducing stock | ✅ |
+| Choosing the **customer account** for a sales invoice by typing part of the name | ✅ |
+| Partial payment on an invoice, remainder booked as customer debt | ✅ |
+| Monthly profit for every Jalali month, plus net profit (goods + services − expenses) | ✅ |
+| Purchase-price warning when the cost of an item changed since you bought it | ✅ |
+| Services (income without goods) and expenses, with categories | ✅ |
+| Multiple warehouses, transfer between them, stock counting, reorder levels, FIFO or moving average | ✅ |
+| Customers/suppliers with running balance, statement of account, CSV/print | ✅ |
+| Cash box: receive from a customer (partial / full / extra credit), pay a supplier, deposit, withdraw | ✅ |
+| Edit or delete any cash-box row on the spot | ✅ |
+| Edit or delete invoices; stock and monthly profit are corrected automatically | ✅ |
+| Automatic invoice numbering (`فروش-1405-0007`, `خرید-1405-0012`, …) | ✅ |
+| Jalali date picker everywhere, Persian digits option | ✅ |
+| Daily backups, manual backup/restore, CSV export, printing | ✅ |
+| Optional numeric login PIN | ✅ |
+| In-app updater (downloads and installs the new version from GitHub) | ✅ |
 
 ---
 
-## نصب روی ویندوز ۱۰
+## Install on Windows
 
-### راه ۱: دانلود از گیت‌هاب (پیشنهادی)
+### Option 1 — download from GitHub (recommended)
 
-پروژه در مخزن **Warehouse** روی گیت‌هاب است و هر نسخه، فایل نصب آمادهٔ خودش را دارد:
+Latest release: <https://github.com/amir12120/Warehouse/releases/latest>
 
-**صفحهٔ دانلود آخرین نسخه:** <https://github.com/amir12120/Warehouse/releases/latest>
-**آدرس مخزن:** <https://github.com/amir12120/Warehouse>
+1. Download **AmirHesab-Setup-…-win-x64.zip** from the Releases page.
+2. Extract the **whole** zip to a folder (do not run anything from inside the zip).
+3. Double-click **install.cmd**.
 
-1. فایل **AmirHesab-Setup-…-win-x64.zip** را از بخش Releases دانلود کنید.
-2. کل پوشه را از حالت فشرده خارج کنید (لازم نیست Python یا چیزی نصب کنید).
-3. روی `install.cmd` دوبار کلیک کنید.
+The installer prints its progress in English, so the text is readable in the
+Windows command prompt. It installs the app to
+`%LOCALAPPDATA%\Programs\AmirHesab` and creates the shortcut
+**«حسابداری و انبارداری امیر»** on the desktop and in the Start menu.
+No administrator rights are needed and the app is registered in
+*Settings → Apps* so it can be removed normally.
 
-اگر نسخهٔ قبلی نصب است، همین نصب‌کننده آن را **به‌روزرسانی** می‌کند (اطلاعات فروشگاه پاک نمی‌شود).
+If an older version is already installed, the same installer **updates** it:
+it backs up your data first, then replaces only the program files. Your database
+is never deleted.
 
-### راه ۲: نصب‌کنندهٔ آماده (اگر بسته را از قبل داری)
+### Option 2 — portable (no installation)
 
-1. فایل `AmirHesab-Setup-1.4.0-win-x64.zip` را کامل از حالت فشرده خارج کنید (نه داخل zip).
-2. روی `install.cmd` دوبار کلیک کنید.
-3. منتظر پیام «✅ نصب کامل شد» بمانید.
+Open the `app` folder and run `AmirHesab.exe`. Data is still stored in
+`%LOCALAPPDATA%\AmirHesab`, so you can move the folder anywhere.
 
-نتیجه: برنامه در `%LOCALAPPDATA%\Programs\AmirHesab` نصب می‌شود و میانبر
-**«حسابداری و انبارداری امیر»** روی دسکتاپ و در منوی شروع ساخته می‌شود.
-نیازی به «Run as administrator» نیست و برنامه در «برنامه‌ها و ویژگی‌های» ویندوز هم ثبت می‌شود
-(یعنی حذفش از تنظیمات ویندوز ساده است).
-
-### راه ۳: پرتابل (بدون نصب)
-
-داخل پوشهٔ `app` فایل `AmirHesab.exe` را اجرا کنید. همین! اطلاعات در همان مسیر همیشگی
-(`%LOCALAPPDATA%\AmirHesab`) ذخیره می‌شود.
-
-### به‌روزرسانی به نسخهٔ جدید
-
-**راه ساده (از نسخهٔ ۱.۳.۰ به بعد):** در تب **تنظیمات و پشتیبان** → بخش «درباره و به‌روزرسانی
-برنامه» → دکمهٔ **⬆️ بررسی و به‌روزرسانی**. برنامه خودش نسخهٔ جدید را از گیت‌هاب می‌گیرد،
-از اطلاعاتت پشتیبان می‌سازد، نسخهٔ جدید را نصب می‌کند و دوباره باز می‌شود. لازم نیست چیزی
-دانلود یا از حالت zip خارج کنی.
-
-**راه دستی:** بستهٔ نسخهٔ جدید را از Releases بگیر و `install.cmd` را دوبار کلیک کن؛ لازم نیست
-نسخهٔ قبلی را حذف کنی. نصب‌کننده برنامه را می‌بندد، از اطلاعاتت پشتیبان می‌گیرد و فایل‌های
-برنامه را عوض می‌کند و اولین اجرای نسخهٔ جدید، در صورت نیاز ساختار اطلاعات را خودکار به‌روز
-می‌کند. جزئیات کامل: [docs/UPDATE.md](docs/UPDATE.md).
-
-> اطلاعات فروشگاه همیشه در `%LOCALAPPDATA%\AmirHesab` (بیرون از پوشهٔ برنامه) می‌ماند؛
-> نصب و به‌روزرسانی هیچ‌وقت آن را پاک نمی‌کند. اگر مخزن برنامه خصوصی باشد، برای بررسی
-> خودکار نسخهٔ جدید فایل `github_token.txt` در همان پوشهٔ داده لازم است.
-
-### انتشار نسخهٔ جدید روی گیت‌هاب
-
-۱. شمارهٔ نسخه را در `amirhesab/__init__.py` بالا ببر (مثلاً `1.2.0`).
-۲. commit و push کن.
-۳. تگ بزن و push کن:
-
-```bash
-git tag v1.2.0
-git push origin v1.2.0
-```
-
-از آن لحظه، ورک‌فلوی [.github/workflows/release.yml](.github/workflows/release.yml) خودش روی
-گیت‌هاب تست‌ها را اجرا می‌کند، exe و بستهٔ نصب را می‌سازد و zip را به Releases اضافه می‌کند؛
-فقط باید همان zip را دانلود و نصب کنی. (اجرای دستی هم از تب Actions با دکمهٔ Run workflow ممکن است.)
-
-### حذف برنامه
-
-`uninstall.cmd` را دوبار کلیک کنید (یا از تنظیمات ویندوز → برنامه‌ها حذف کنید).
-در هنگام حذف می‌پرسد که اطلاعات فروشگاه هم پاک شود یا نه؛ **پیش‌فرض، نگه‌داشتن اطلاعات** است.
+An English step-by-step copy of this guide ships inside the package as
+`INSTALL.txt` (and a Persian one as `README-نصب.txt`).
 
 ---
 
-## شروع کار (اولین بار)
+## First run
 
-1. اولین اجرا: دیتابیس خالی است؛ داشبورد همه‌جا صفر نشان می‌دهد.
-2. اگر الان جنس‌هایی در انبار داری: **انبارها → کالا و موجودی → ➕ کالای جدید** و در همان پنجره
-   «موجودی اولیه» و «قیمت خرید واحد» را بزن. (یا از **فاکتور → فاکتور خرید** یک فاکتور اولیه ثبت کن.)
-3. از این به بعد: هر خرید را در **فاکتور → فاکتور خرید** و هر فروش را در **فاکتور → فاکتور فروش** ثبت کن.
-4. اگر الان پولی در صندوق مغازه هست، **صندوق → موجودی اولیه** را بزن تا ماندهٔ صندوق از عدد واقعی شروع شود.
-
----
-
-## راهنمای صفحه‌ها
-
-| تصویر | صفحه |
-|---|---|
-| ![](docs/shot-4-inventory.png) | **انبارها → کالا و موجودی** — جست‌وجو، مرتب‌سازی با کلیک روی سرستون‌ها (قیمت/تعداد/ارزش)، ویرایش، اصلاح موجودی، کاردکس، خروجی CSV |
-| ![](docs/shot-2-purchase.png) | **فاکتور → فاکتور خرید** — نوشتن نام جنس، انتخاب از فهرست مشابه یا ساخت کالای جدید، افزودن سطر، ثبت فاکتور |
-| ![](docs/shot-3-sale.png) | **فاکتور → فاکتور فروش** — دیدن موجودی و قیمت خرید، ثبت تعداد و قیمت فروش، مبلغ دریافتی و مانده، محاسبهٔ زندهٔ سود |
-| ![](docs/shot-6-cash.png) | **صندوق → خدمات و هزینه‌ها** — ثبت اجاره/آب و برق/تلفن و خدمات بدون کالا، با جمع همان ماه |
-| ![](docs/shot-5-reports.png) | **گزارش‌ها** — جدول ماه‌به‌ماه با ستون‌های سود کالا، خدمات، هزینه و سود خالص، به‌علاوهٔ ریز هر سطر |
-
-**صندوق:** موجودی صندوق همیشه در نوار بالای برنامه دیده می‌شود. در صفحهٔ **صندوق فروشگاه**
-همهٔ دریافت‌ها (فروش نقدی، دریافت از مشتری، واریز) و پرداخت‌ها (خرید نقدی، پرداخت به تأمین‌کننده،
-برداشت) با تاریخ و طرف حساب فهرست می‌شوند و ماندهٔ لحظه‌ای هر گردش کنارش می‌آید.
-
-**طرف حساب‌ها:** هر مشتری یا تأمین‌کننده یک کارت دارد با جمع خرید/فروش، پرداخت‌ها و **ماندهٔ حساب**.
-دکمهٔ «صورت‌حساب» ریز گردش (فاکتور، دریافت، پرداخت) را با تاریخ و مانده نشان می‌دهد و
-قابل **چاپ** یا **ذخیره به‌صورت فایل HTML** است تا برای مشتری بفرستی. فیلترهای
-«فقط بدهکاران به ما» و «فقط بستانکاران ما» فهرست طلب/بدهی را با جزئیات آماده می‌کنند.
-
-در فاکتور فروش و خرید، کادر **مبلغ دریافتی/پرداختی** ماندهٔ فاکتور را حساب می‌کند؛
-اگر مشتری بخشی از پول را داد، همان مبلغ را بنویس و بقیه به‌صورت بدهی روی حسابش می‌ماند.
-بعداً از صفحهٔ طرف حساب‌ها با «دریافت از مشتری» می‌توانی همان فاکتور را انتخاب و تسویه کنی.
-
-**خرید (فاکتور):** تاریخ (پیش‌فرض امروز)، تأمین‌کننده، توضیح؛ **شمارهٔ فاکتور خودکار** بالای فرم نمایش داده می‌شود؛ بعد سطرهای فاکتور.
-در سطر افزودن کالا: نام را بنویس → فهرست مشابه‌ها باز می‌شود → با `Enter` یا کلیک انتخاب کن →
-قیمت خرید خودکار از «آخرین قیمت خرید» پر می‌شود (قابل تغییر) → `Enter` → سطر اضافه می‌شود.
-کلیدها: `↓` رفتن به فهرست، `Enter` انتخاب، `Esc` بستن فهرست.
-
-جدول سطرها برای هر کالا **موجودی فعلی انبار** و **موجودی پس از ثبت همین فاکتور** را نشان می‌دهد؛
-با دوبار کلیک روی هر سطر (یا دکمهٔ «✏️ ویرایش سطر») کالا/تعداد/قیمت همان سطر را درست کن.
-دکمهٔ «✅ ثبت فاکتور خرید» پایین همان جدول است و همیشه دیده می‌شود.
-
-**فروش:** کالا را انتخاب کن؛ کادر اطلاعات همان لحظه **موجودی، میانگین قیمت خرید، آخرین خرید و آخرین فروش** را
-نشان می‌دهد. تعداد و قیمت فروش را بزن؛ «سود این سطر» زیر همان کادر محاسبه می‌شود.
-اگر موجودی کم باشد، هشدار می‌دهد و با تأیید تو، موجودی منفی ثبت می‌شود (برای فروش‌هایی که خریدش بعداً ثبت می‌شود).
-اگر آن جنس با فاکتور خرید جدید و **قیمت متفاوتی** وارد انبار شده باشد، همان‌جا هشدار می‌دهد:
-«⚠️ قیمت خرید این جنس عوض شده: آخرین خرید … — خرید قبلی … — میانگین انبار …».
-ستون «قیمت خرید جدید» در جدول سطرها هم قیمت تازه را (با ⚠) نشان می‌دهد و «موجودی پس از فروش» را می‌بینی.
-
-**انبار:** با کلیک روی سرستون‌ها مرتب‌سازی می‌شود (نام، موجودی، میانگین قیمت خرید، آخرین خرید، آخرین فروش، ارزش).
-دوبار کلیک روی هر کالا = **کاردکس**؛ از همان پنجره می‌توانی مستقیم «فروش این کالا» را بزنی.
-
-**تاریخچهٔ فاکتورها:** فیلتر بر اساس نوع/بازهٔ تاریخ/متن (نام کالا، طرف حساب، شمارهٔ فاکتور)،
-مشاهدهٔ جزئیات، «✏️ ویرایش فاکتور» و «🗑 حذف فاکتور». با هر دو کار، موجودی انبار و سود ماه خودکار اصلاح می‌شود.
-
-**تنظیمات و پشتیبان:** نام فروشگاه، اعداد فارسی (۱۲۳)، آستانهٔ کم‌موجودی، **رمز ورود**، مسیر داده،
-**⬇️ دانلود دیتابیس** و **⬆️ آپلود دیتابیس** (با بررسی سلامت و پشتیبان خودکار)، بازگردانی از پشتیبان،
-«🛡 پشتیبان قبل از به‌روزرسانی برنامه»، «🔍 بررسی سلامت فایل اطلاعات»،
-خروجی CSV انبار و فروش‌ها، «بازسازی محاسبات انبار»، شمارهٔ خودکار اسناد و نمایش نسخهٔ برنامه/نسخهٔ ساختار اطلاعات.
-
-**به‌روزرسانی:** دکمهٔ «⬆️ بررسی و به‌روزرسانی» در تنظیمات و داشبورد، نسخهٔ جدید را از گیت‌هاب
-می‌گیرد، از اطلاعات پشتیبان می‌سازد، بسته را بررسی می‌کند و برنامه را خودکار دوباره نصب و باز می‌کند.
+1. **Settings** tab → enter your shop name → **Save**.
+2. **Settings** tab → set the opening cash amount (optional).
+3. Record your first stock with a **purchase invoice** (Purchase tab), or add
+   products manually in the Inventory tab.
+4. Sell from the **Sales** tab and keep the cash box up to date in the
+   **Cash box** tab.
 
 ---
 
-## ویرایش و حذف فاکتورها
+## Page guide
 
-هر فاکتور خرید یا فروش را می‌توانی بعداً پیدا و اصلاح کنی:
+**Dashboard** — today's and this month's profit, sales, expenses, stock value,
+cash balance, receivables/payables, the last 6 months and the latest invoices.
 
-1. تب **🗂 تاریخچهٔ فاکتورها** → فاکتور را انتخاب کن (با دوبار کلیک هم جزئیاتش باز می‌شود).
-2. **✏️ ویرایش فاکتور** → فاکتور در صفحهٔ خرید/فروش باز می‌شود؛ سطرها را عوض کن یا حذف/اضافه کن.
-3. **💾 ذخیرهٔ تغییرات فاکتور** → موجودی انبار، میانگین قیمت خرید، سود همان ماه و ارزش انبار
-   همه با هم اصلاح می‌شوند (شمارهٔ فاکتور عوض نمی‌شود).
+**Sales** — pick the date, type part of a product name to get every matching
+product with stock and average cost, then quantity and unit price.
+*Type part of the customer name* (e.g. `حسینی`) and a list of matching
+customers opens with their balance; choosing one adds the invoice to that exact
+customer account. The payment field supports cash, credit, or part payment —
+the remainder becomes the customer's debt and can be settled later from the
+cash box. Lines can be edited or removed before saving; every line shows profit,
+stock after the sale and a warning when the purchase price changed.
 
-برای **حذف**، همان‌جا «🗑 حذف فاکتور» را بزن؛ اثر فاکتور روی انبار و سود کامل برگردانده می‌شود.
-اصلاح‌ها به‌صورت یک‌جا (تراکنش) انجام می‌شوند: اگر وسط کار اشکالی پیش بیاید، هیچ‌چیز نیمه‌کاره تغییر نمی‌کند.
+**Purchase (invoice)** — vending a supplier invoice; unknown products are
+created automatically, stock and average cost are updated, and invoice numbers
+are unique.
 
-> کالایی که در هیچ فاکتوری نیامده باشد در تب انبار با «🗑 حذف کالا» کامل حذف می‌شود؛
-> کالای دارای سابقه (طبق اصل «سابقهٔ فروش پاک نمی‌شود») حذف نمی‌شود و به‌جایش «🗄 آرشیو» می‌شود.
+**Invoice history** — all purchase and sales invoices; open, edit or delete one
+(stock and monthly profit are corrected automatically).
+
+**Services & expenses** — services (income without goods) and expenses
+(rent, utilities, repairs, …) with categories; edit or delete any row.
+
+**Inventory** — products with stock, average cost, last purchase price, stock
+value; fixed/archived products, cardex (movement history), reorder level.
+
+**Warehouses** — several warehouses with separate stock and average cost,
+transfer between warehouses (cost value is preserved), stock counting,
+idle-stock and below-reorder-level reports.
+
+**Monthly report** — goods profit + services − expenses for every month, plus
+the detailed rows of that month.
+
+**Cash box** — cash balance, receipts, payments and the whole cash ledger. See
+[Cash box](#cash-box).
+
+**Settings & backup** — shop name, Persian digits, login PIN, invoice
+numbering, backup/restore, database download/upload, app update, about.
 
 ---
 
-## رمز ورود (امنیت برنامه)
+## Customers and suppliers
 
-- تب **⚙️ تنظیمات و پشتیبان** → کارت **رمز ورود** → «🔑 گذاشتن رمز».
-- رمز **فقط رقم** است و **حداقل ۴ رقم** (تا ۱۲ رقم). هر بار باز شدن برنامه پرسیده می‌شود.
-- رمز در فایل اطلاعات به‌صورت **هش PBKDF2-SHA256 با نمک تصادفی** ذخیره می‌شود؛ متن رمز هیچ‌جا نوشته نمی‌شود.
-- پنج بار رمز اشتباه → ۳۰ ثانیه قفل موقت.
-- **فراموشی رمز:** فایل **بازنشانی-رمز.cmd** را در پوشهٔ نصب/بستهٔ برنامه اجرا کن یا دستور
-  `AmirHesab.exe --reset-pin` را بزن. رمز پاک می‌شود و اطلاعات فروشگاه دست‌نخورده می‌ماند.
-- برای تغییر یا برداشتن رمز، رمز فعلی پرسیده می‌شود.
+Any name typed on an invoice or payment becomes a customer/supplier account.
+Balances are always computed from invoices and payments, so editing or deleting
+an invoice immediately corrects the account.
+
+- **Customers and suppliers** page: list with running balance, type
+  (customer / supplier / both), phone, last movement and status.
+- **Statement of account** (double-click a row): rows with debit/credit and a
+  running balance, date range filter, print, HTML and CSV export, and a
+  "record payment" button.
+- Renaming an account updates all of its old documents; deleting is refused when
+  the account has history (archive it instead).
 
 ---
 
-## خدمات و هزینه‌ها (سود خالص ماه)
+## Cash box
 
-در مغازه چیزهایی هست که کالایی رد و بدل نمی‌شود؛ تب **💼 خدمات و هزینه‌ها** برای همان‌هاست:
+The cash box page is the single place for money movements:
 
-- **خدمت** = درآمد بدون فروش کالا (تعمیر نمایشگر، نصب نرم‌افزار، تعویض گلس، مشاوره، …)
-  → به **درآمد همان ماه** اضافه می‌شود.
-- **هزینه** = پول خارج‌شده (اجاره، آب و برق و گاز، تلفن و اینترنت، حقوق، حمل و نقل، …)
-  → از **سود همان ماه** کم می‌شود.
+- **Pick a customer** by typing part of the name, then:
+  - **Receive from this customer** — any amount,
+  - **Settle the whole account** — fills in the full balance,
+  - **Add credit to the account** — an amount above the balance becomes a
+    credit (you owe the customer).
+- **Pay a supplier**, **deposit** to or **withdraw** from the cash box manually.
+- The ledger shows receipts, payments, invoice payments, services, expenses and
+  manual deposits/withdrawals with the running cash balance.
+- **Edit or delete any row** (select it and use the buttons, or double-click).
+  Cash balance and the customer account are recalculated automatically.
+  Rows that belong to an invoice are protected — edit the invoice instead, so
+  stock/profit and the payment stay consistent.
+- Set the **opening cash balance**, print the ledger, export CSV.
 
-**فرمول سود خالص هر ماه:**
+---
+
+## Right-to-left text and mixed Persian/English
+
+Product names and sentences often mix Persian with English or numbers
+(`iPhone 13 گوشی دست دوم`, `کابل USB نوع C`). Tk/Windows already shapes and
+reorders Persian, but it chooses the paragraph direction from the **first**
+character, so a line starting with a Latin word used to read inside-out.
+
+The app now wraps every *displayed* line that contains Persian with the Unicode
+RLE/PDF direction controls (`amirhesab/ui/rtl.py`), which forces a
+right-to-left paragraph while leaving Latin words, numbers and file paths in
+their own left-to-right order. The wrapping is applied centrally to labels,
+buttons, tables, card titles, messages and window content, line by line, and it
+is never applied to text the user types or to stored data — so search, sorting
+and the database stay untouched. This replaces the earlier `python-bidi`
+pre-processing, which reversed already-shaped text, and removes the runtime
+dependency on it.
+
+---
+
+## Where your data lives
 
 ```
-سود خالص = سود فروش کالا + درآمد خدمات − هزینه‌ها
+%LOCALAPPDATA%\AmirHesab\amirhesab.db        the database
+%LOCALAPPDATA%\AmirHesab\backups\            automatic/manual backups
 ```
 
-در این تب می‌توانی هر ثبت را **ویرایش، جابه‌جا (تغییر تاریخ/ماه) و حذف** کنی؛ همهٔ گزارش‌ها و
-کارت‌های داشبورد بلافاصله به‌روز می‌شوند. خروجی CSV همین بازه هم با یک کلیک گرفته می‌شود.
-
-نکته: ثبت خدمات و هزینه‌ها **هیچ اثری روی موجودی انبار نمی‌گذارد** و گزارش سود کالا هم
-مستقل از آن‌ها محاسبه می‌شود (تا مقایسهٔ ماه‌ها گم نشود).
+The data folder is **outside** the program folder, so install, update and
+uninstall never touch it. To move to another computer, copy that folder (or use
+Settings → Backup now and restore the file on the other machine).
 
 ---
 
-## مثال واقعی: کلگی ۲۵ وات
+## Login PIN
 
-فرض کن در فاکتور جدید نوشته شده «کلگی ۲۵ وات شرکت ماکان»:
-
-1. در تب خرید تایپ کن `کلگی` → همهٔ کلگی‌ها با موجودی و آخرین قیمت خریدشان می‌آید.
-2. تایپ کن `25 وات` → فقط ۲۵ وات‌ها (شرکت‌های مختلف) می‌آید؛ همان‌ها که خودت نوشتی `25W` هم پیدا می‌شوند.
-3. اگر «کلگی 25 وات شرکت ماکان» نبود: `Enter` بزن → کالای جدید ساخته می‌شود
-   (اسم نمایشی همان چیزی است که نوشتی) → تعداد و قیمت را بزن → ثبت.
-4. اگر کالای *مشابهی* وجود داشته باشد ولی دقیقاً همین نباشد، برنامه می‌پرسد
-   «کالای جدید ساخته شود یا از بین مشابه‌ها انتخاب کنی؟» تا اشتباهی جنس تکراری ساخته نشود.
+Settings → *Login PIN* → **Set PIN** (digits only, at least 4). The PIN is asked
+every time the app starts. If you forget it, run `reset_pin.ps1` (installed next
+to the app, also as `بازنشانی-رمز.cmd`): it removes only the PIN and keeps all
+shop data.
 
 ---
 
-## محل اطلاعات و پشتیبان‌گیری
+## Updating
 
-```
-%LOCALAPPDATA%\AmirHesab\amirhesab.db          ← همهٔ اطلاعات (SQLite)
-%LOCALAPPDATA%\AmirHesab\backups\              ← همهٔ پشتیبان‌ها
-   amirhesab-YYYYMMDD.db                       پشتیبان خودکار روزانه (۱۰ نسخهٔ آخر)
-   amirhesab-before-v1to-v2-تاریخ.db           پشتیبان قبل از به‌روزرسانی ساختار اطلاعات
-   amirhesab-before-update-v1.1.0-تاریخ.db      پشتیبان دستی قبل از نصب نسخهٔ جدید
-%LOCALAPPDATA%\Programs\AmirHesab\             ← فایل‌های خود برنامه (قابل تعویض/حذف)
-```
+- **From inside the app** (1.3.0 and newer): Settings → **Check and update**.
+  The app fetches the latest release from GitHub, backs up your data, installs
+  silently and restarts.
+- **Manually**: download the new zip from Releases and run `install.cmd` — no
+  need to uninstall the old version. Details: [docs/UPDATE.md](docs/UPDATE.md).
 
-- **اطلاعات بیرون از پوشهٔ برنامه است**؛ پس نصب، به‌روزرسانی یا حذف برنامه هیچ‌وقت اطلاعات را پاک نمی‌کند.
-- برای انتقال اطلاعات به رایانهٔ دیگر: فایل `amirhesab.db` (یا فایل پشتیبان) را کپی کن و در
-  همان مسیر رایانهٔ جدید بگذار، یا از داخل برنامه «بازگردانی از پشتیبان» را بزن.
-- خروجی CSV با Excel باز می‌شود (با کدگذاری UTF-8 و مناسب متن فارسی).
+> Note for maintainers: publishing a release is described in
+> [README.fa.md](README.fa.md#انتشار-نسخهٔ-جدید-روی-گیتهاب).
 
 ---
 
-## به‌روزرسانی برنامه بدون از دست رفتن اطلاعات
+## Build from source
 
-این موضوع از همان روز اول در طراحی دیده شده است:
+Requirements: Python 3.11+ (Tkinter included), Windows.
 
-1. **جدایی برنامه و اطلاعات** — فایل‌های برنامه در `%LOCALAPPDATA%\Programs\AmirHesab` و اطلاعات
-   در `%LOCALAPPDATA%\AmirHesab` هستند؛ نصب‌کننده فقط دومی را دست می‌زند.
-2. **نصب‌کنندهٔ به‌روزرسان** — وقتی نسخهٔ جدید را روی نسخهٔ قبلی نصب کنی، برنامهٔ باز بسته می‌شود،
-   از اطلاعاتت یک عکس‌برداری (همراه با `-wal`/`-shm`) در پوشهٔ `backups` گرفته می‌شود و بعد
-   فایل‌های برنامه عوض می‌شوند. شمارهٔ نسخه در «برنامه‌ها و ویژگی‌ها» هم به‌روز می‌شود.
-3. **شمارهٔ نسخهٔ ساختار اطلاعات** — هر بار برنامه باز می‌شود، نسخهٔ فایل اطلاعات با نسخهٔ برنامه
-   مقایسه می‌شود؛ اگر برنامه جدیدتر باشد، ساختار **خودکار** به‌روز می‌شود.
-4. **پشتیبان قبل از هر تغییر ساختار** — قبل از مهاجرت، یک پشتیبان با نام
-   `amirhesab-before-v{قدیم}to-v{جدید}-تاریخ.db` ساخته می‌شود (و هرس نمی‌شود).
-5. **مهاجرت اتمی** — همهٔ تغییرهای ساختار در یک تراکنش اجرا می‌شوند؛ اگر جایی خطا رخ دهد،
-   `ROLLBACK` می‌شود و **هیچ نیمه‌کاری در اطلاعات باقی نمی‌ماند** (تست خودکار دارد).
-6. **رد کردن فایل جدیدتر** — اگر اطلاعات را با نسخهٔ جدیدتری ذخیره کرده باشی و بعد بخواهی
-   برنامهٔ قدیمی را باز کنی، برنامه باز نمی‌شود و پیام می‌دهد تا نسخهٔ جدید را نصب کنی
-   (به‌جای اینکه اطلاعات را خراب کند).
-
-ببین در تب **تنظیمات و پشتیبان**: نسخهٔ برنامه، نسخهٔ ساختار اطلاعات، آخرین به‌روزرسانی ساختار،
-پوشهٔ پشتیبان‌ها و دکمه‌های پشتیبان‌گیری/بازگردانی/بررسی سلامت اطلاعات.
-راهنمای کامل (برای خودت یا توسعهٔ بعدی): [docs/UPDATE.md](docs/UPDATE.md).
-
----
-
-## ساخت دوباره از سورس
-
-نیازمندی‌ها: Python 3.11+ روی ویندوز. برنامه در زمان اجرا **هیچ کتابخانهٔ بیرونی** لازم ندارد
-(فقط Tkinter و SQLite که همراه Python هستند). برای ساخت exe:
-
-```bash
+```bat
 python -m venv .venv
 .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
-powershell -ExecutionPolicy Bypass -File build\make_release.ps1
-```
-
-شمارهٔ نسخه فقط یک جا نوشته شده است: `amirhesab/__init__.py` → `VERSION`. اسکریپت
-`make_release.ps1` همین را می‌خواند و در نام پوشه/zip و در نصب‌کننده هم می‌گذارد.
-
-مراحل اسکریپت: خواندن نسخه از `amirhesab/__init__.py` → ساخت آیکون → تست‌های منطق و
-مهاجرت → آزمون رابط کاربری از سورس → ساخت exe با PyInstaller → **آزمون نسخهٔ
-بسته‌بندی‌شده (شمارهٔ نسخه + همهٔ بررسی‌ها)** → چیدن پوشهٔ نصب → ساخت فایل
-`dist\AmirHesab-Setup-<version>-win-x64.zip`. هر مرحله‌ای که رد شود، ساخت متوقف می‌شود.
-
-بعد از نصب بسته روی یک ویندوز (مخصوصاً وقتی نسخهٔ قبلی نصب بوده)، این فرمان همه‌چیز را
-خودکار بررسی می‌کند (میانبرها، نسخهٔ ثبت‌شده در ویندوز، دکمهٔ حذف، مسیر اطلاعات و
-اجرای آزمون خودکار نسخهٔ نصب‌شده):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File build\verify_install.ps1
-```
-
-اجرای برنامه از سورس (برای توسعه):
-
-```bash
 .venv\Scripts\python.exe main.py
-.venv\Scripts\python.exe main.py --selftest          # آزمون همهٔ صفحه‌ها
-.venv\Scripts\python.exe main.py --data-dir .\testdata   # اطلاعات در مسیر دلخواه
-.venv\Scripts\python.exe main.py --data-info         # گزارش وضعیت فایل اطلاعات (بی‌خطر)
-.venv\Scripts\python.exe main.py --upgrade-data      # به‌روزرسانی ساختار + پشتیبان
 ```
 
----
+Build the Windows executable and the setup package (runs the tests first):
 
-## تست‌ها
-
-**۱۱۹ تست منطق** (`python -m unittest discover -s tests`):
-
-- `test_jalali.py` — تبدیل تاریخ شمسی/میلادی برای **۴۴٬۰۰۰ روز** با تقویم مرجع `jdatetime` مقایسه می‌شود،
-  به‌علاوهٔ سال‌های کبیسه، روزهای هفته و ورودی‌های کاربر.
-- `test_ptext.py` — نرمال‌سازی متن فارسی (`ی/ي`، `ک/ك`، نیم‌فاصله، ارقام فارسی)، خواندن مبالغ و
-  **ایمن‌بودن خروجی اعداد برای هر فونت** (هر عددی که نمایش داده می‌شود، در همان قالب درست خوانده می‌شود).
-- `test_fonts.py` — **انتخاب فونت**: فونتی که گلیف بعضی نویسه‌ها را ندارد (مثل B Nazanin که حروف
-  لاتین و نشانه‌هایی مثل ٬ • − را ندارد) رد می‌شود و فونت فالبک ایمن انتخاب می‌گردد؛ فونت همراه
-  برنامه هم بررسی می‌شود که کامل باشد و مجوزش کنارش باشد.
-- `test_search.py` — همان مثال‌های کاربر (کلگی / 25 وات / نام کامل / کالای جدید).
-- `test_services.py` — میانگین قیمت خرید، سود هر فروش، سود ماهانه، حذف فاکتور با بازگشت انبار،
-  اصلاح موجودی، پشتیبان/بازگردانی، خروجی CSV، خدمات و هزینه‌ها (سود خالص ماه) و راه‌اندازی با دیتابیس خالی.
-- `test_invoices.py` — شمارهٔ خودکار و یکتای اسناد (و استفادهٔ نشدن دوباره از شمارهٔ سند حذف‌شده)،
-  ویرایش فاکتور خرید/فروش با اصلاح انبار و سود، برگشت کامل هنگام خطا (تراکنش)،
-  معلومات قیمت خرید، حذف کالا با/بدون سابقه، **رمز ورود** و سناریوی کامل مغازه
-  (۴ کالا با فاکتور خرید → فروش بخشی → بررسی عددی موجودی، میانگین و سود → ویرایش و حذف فاکتور).
-- `test_migrations.py` — **به‌روزرسانی بی‌خطر**: یک دیتابیس واقعی نسخهٔ ۱ (با کالا و فاکتور) ساخته می‌شود،
-  با برنامهٔ جدید باز می‌شود و بعد بررسی می‌شود که همهٔ داده‌ها سالم مانده، پشتیبان ساخته شده،
-  مهاجرت دوباره اجرا نمی‌شود، فایل جدیدتر از برنامه رد می‌شود و **اگر مهاجرت خطا بدهد همه‌چیز
-  به حالت قبل برمی‌گردد**.
-
-**آزمون رابط کاربری** (`python main.py --selftest`) — برنامه واقعاً باز می‌شود، همهٔ صفحه‌ها ساخته و
-بروزرسانی می‌شوند و این مسیرها با خود ویجت‌ها آزمایش می‌شوند: جست‌وجوی «کلگی»، جست‌وجوی «25 وات»،
-انتخاب کالای موجود، ساخت کالای جدید از راه صفحهٔ خرید، فروش و تغییر موجودی، افزودن سود به ماه جاری،
-حذف فاکتور و برگشت موجودی، فیلتر انبار، ثبت/ویرایش/حذف هزینه و خدمت، سود خالص ماه، ستون‌های گزارش ماهانه،
-**ویرایش سطر پیش از ثبت**، **شمارهٔ خودکار فاکتورها**، **ویرایش فاکتور خرید و فروش**،
-**هشدار قیمت خرید جدید در فروش**، **حذف کالا**، **قفل رمز**، **کامل بودن فونت رابط** و
-**جای دکمه‌ها داخل صفحه**.
-نتیجهٔ آخرین اجرا: **۴۵ از ۴۵ بررسی موفق** (روی نسخهٔ بسته‌بندی‌شده هم اجرا می‌شود).
-
-**آزمون منطق بدون پنجره** (`python main.py --selftest-core`) — همان بررسی‌های منطقی برای سرورهای
-بدون محیط گرافیکی (GitHub Actions) و نسخهٔ نصب‌شده؛ **۲۴ از ۲۴ بررسی موفق**. این آزمون هم
-بررسی می‌کند که فونت همراه برنامه وجود دارد و همهٔ اعداد و نشانه‌ها را رسم می‌کند، پس هر انتشار
-روی `windows-latest` و روی خودِ exe ساخته‌شده هم همین را تأیید می‌کند.
-
-**بررسی چیدمان** (`python tools/check_layout.py`) — پنجره را باز می‌کند و اندازه می‌گیرد که
-پایین‌ترین دکمهٔ هر صفحه داخل پنجره باشد (همان اشکالی که باعث گم شدن دکمهٔ ثبت می‌شد).
-
----
-
-## ساختار پروژه
-
-```
-AmirHesab/
-├─ main.py                     نقطهٔ ورود (+ حالت selftest)
-├─ amirhesab/
-│  ├─ core/
-│  │  ├─ jalali.py             تاریخ شمسی ↔ میلادی
-│  │  ├─ ptext.py              نرمال‌سازی متن فارسی، ارقام، مبالغ
-│  │  ├─ search.py             موتور پیشنهاد کالا
-│  │  ├─ db.py                 SQLite، ساختار جداول، مهاجرت (به‌روزرسانی)، پشتیبان فایل
-│  │  └─ services.py           منطق خرید/فروش/سود/انبار/خدمات و هزینه‌ها/بازسازی
-│  └─ ui/
-│     ├─ theme.py              رنگ، فونت فارسی، استایل ttk
-│     ├─ widgets.py            انتخابگر کالا، تقویم شمسی، جدول مرتب‌شونده، دیالوگ‌ها
-│     ├─ app.py                پنجرهٔ اصلی و پنجرهٔ جزئیات فاکتور
-│     └─ tab_*.py              داشبورد، خرید، فروش، خدمات و هزینه‌ها، انبار، گزارش، تاریخچه، تنظیمات
-├─ tests/                      ۷۵ تست خودکار (منطق + مهاجرت)
-├─ tools/                      ساخت آیکون و عکس‌برداری (فقط برای توسعه)
-├─ installer/                  install.cmd/install.ps1/uninstall + راهنمای نصب
-├─ build/                      AmirHesab.spec و make_release.ps1
-└─ docs/                       عکس صفحه‌ها، آیکون و راهنمای به‌روزرسانی (UPDATE.md)
+```bat
+powershell -NoProfile -ExecutionPolicy Bypass -File build\make_release.ps1
 ```
 
----
+The version number lives in exactly one place: `VERSION` in
+`amirhesab/__init__.py`. The build script stamps it into the installer, the
+executable and the zip name.
 
-## نکته‌های فنی مهم
+## Tests
 
-- **پول‌ها و تعدادها عدد صحیح** (تومان و عدد) هستند تا خطای گِردکردن پیش نیاید. مبالغ با کاما و ارقام فارسی هم قابل ورودند.
-- **سود** = (قیمت فروش − میانگین قیمت خرید در لحظهٔ فروش) × تعداد. میانگین به روش «وزنی متحرک» است:
-  خرید جدید گران‌تر، میانگین را بالا می‌برد؛ فروش، میانگین را تغییر نمی‌دهد.
-- **نسخهٔ ساختار اطلاعات** (`schema_version`) در جدول `meta` ذخیره می‌شود و `db.MIGRATIONS` گام‌های
-  به‌روزرسانی را نگه می‌دارد. هنگام باز شدن برنامه: پشتیبان → مهاجرت در یک تراکنش → ثبت نسخهٔ جدید.
-  قواعد توسعهٔ نسخه‌های بعدی (فقط افزودنی، تست با دیتابیس نسخهٔ قبل) در [docs/UPDATE.md](docs/UPDATE.md).
-- **منبع حقیقت انبار** جدول `movements` است؛ موجودی و میانگین قیمت از روی آن بازسازی می‌شوند
-  (`services.consistency_check`)، پس اشتباه در ثبت همیشه قابل جبران است. برنامه در هر اجرا
-  خودش سلامت محاسبات را بررسی و در صورت نیاز بازسازی می‌کند.
-- **حذف فاکتور** رکوردها را پاک می‌کند و بعد موجودی/میانگین کالاهای درگیر **از نو بازپخش** می‌شود؛
-  سود فروش‌های دیگر (که با قیمت خرید لحظهٔ خودشان قفل شده) دست‌نخورده می‌ماند.
-- **تاریخ شمسی** در جدول‌ها هم به شکل میلادی ISO (`gdate`) ذخیره می‌شود تا مرتب‌سازی و فیلتر بازه‌ای دقیق باشد،
-  هم سال/ماه شمسی (`jyear`, `jmonth`) برای گزارش ماهانه.
-- **فونت همراه برنامه:** Vazirmatn (وزن معمولی و بولد) داخل بسته است و هنگام اجرا بدون نصب و
-  بدون دسترسی مدیر فعال می‌شود؛ پس روی هر ویندوزی — حتی با نصب تازه که هیچ فونت فارسی ندارد —
-  رابط یکدست است. (فایل‌ها در `assets/fonts` و مجوز OFL کنارشان است.)
-- **فونت فارسی** از میان فونت‌های نصب‌شده به ترتیب اولویت انتخاب می‌شود (Vazirmatn، Vazir،
-  IRANSans، Sahel، Shabnam، IRANYekan و بعد Segoe UI و Tahoma). انتخاب با «نام» تنها نیست:
-  جدول گلیف‌های فایل فونت خوانده می‌شود و فونتی که گلیف اعداد یا نشانه‌ها را ندارد — مثل
-  B Nazanin با فقط ۲۸۸ گلیف که حروف لاتین و ٬ • − را ندارد — رد می‌شود، چون ویندوز آن نویسه‌ها
-  را از فونت دیگری می‌کشید و رابط دو‌فونتی و اعداد ناخوانا می‌شد.
-- **اعداد** با هر دو شکل ارقام (فارسی/لاتین، تنظیم «اعداد فارسی» در تب تنظیمات) نمایش داده
-  می‌شوند، ولی جداکنندهٔ هزارگان همیشه کامای ساده است و نه «٬» عربی، تا هر فونتی آن را داشته باشد.
-- **میانبرهای نصب‌کننده** با روش «ساخت با نام انگلیسی و تغییر نام با API یونیکد» ساخته می‌شوند تا
-  روی ویندوزهایی که زبان سیستمشان فارسی نیست هم نام فارسی درست ساخته شود.
+```bat
+.venv\Scripts\python.exe -m pytest -q
+```
 
----
+The suite covers invoices, stock, migrations, search, parties, the cash box,
+RTL/bidi handling, the sales customer picker, printing and the UI navigation.
+`main.py --selftest` runs the same checks against a real window (used by the
+build script), and `main.py --selftest-core` does it without a display.
 
-## کارهای بعدی (توسعه)
+Regenerate the documentation screenshots with sample data:
 
-- چاپ فاکتور فروش (PDF/چاپگر حرارتی) و ارسال پیامک/واتساپ فاکتور
-- گزارش سود روزانه/هفتگی و نمودار روند سود
-- فروش با بارکدخوان و جست‌وجوی سریع با اسکن
-- چک/نسیه، حساب مشتریان و یادآوری بدهی، برگشت از فروش
-- چند انبار/چند شعبه، چند کاربر با سطح دسترسی
-- نسخهٔ موبایل یا همگام‌سازی ابری برای دیدن فروش‌ها از راه دور
+```bat
+.venv\Scripts\python.exe tools\screenshot_demo.py
+```
 
----
+## Project structure
 
-## رفع اشکال
+```
+amirhesab/__init__.py        app name and VERSION
+amirhesab/core/              database, services (business rules), jalali dates,
+                             text normalisation/search, printing, updater
+amirhesab/ui/                Tk interface: app shell, pages, widgets, theme, rtl
+main.py                      entry point (GUI, selftests, --reset-pin, --version)
+installer/                   install/uninstall/reset-PIN scripts and guides
+build/                       PyInstaller spec and the release build script
+tests/                       test suite (pytest / unittest)
+docs/                        screenshots, release notes, update guide
+tools/                       development helpers (icon, screenshots)
+```
 
-| مشکل | راه‌حل |
+## Troubleshooting
+
+| Problem | Fix |
 |---|---|
-| برنامه باز نمی‌شود | فایل `%LOCALAPPDATA%\AmirHesab\error.log` را ببین (اگر ساخته شده باشد) و همین را برایم بفرست |
-| متن‌ها جدا یا برعکس دیده می‌شوند | نسخهٔ ۱.۲.۱ فونت Vazirmatn را همراه خودش دارد و همان را فعال می‌کند؛ اگر باز هم دیده شد، `assets/fonts` را در پوشهٔ نصب بررسی کن |
-| مبالغ با علامت □ یا با فونت متفاوت دیده می‌شوند | در نسخهٔ ۱.۲.۱ حل شده: فونت ناقص (مثل B Nazanin) رد می‌شود و جداکنندهٔ عربی «٬» دیگر چاپ نمی‌شود. در تب تنظیمات، خط «فونت برنامه» می‌گوید کدام فونت انتخاب شده و اگر تأیید نشده باشد هشدار می‌دهد |
-| اندازهٔ متن کوچک/بزرگ است | ویندوز → تنظیمات → نمایش → مقیاس، و برنامه را دوباره باز کن |
-| آنتی‌ویروس به exe گیر می‌دهد | طبیعی است برای فایل‌های PyInstaller که امضای دیجیتال ندارند؛ پوشهٔ نصب را در فهرست امن بگذار |
-| خواستار انتقال اطلاعات به رایانهٔ دیگر | پوشهٔ `%LOCALAPPDATA%\AmirHesab` یا فایل پشتیبان را کپی کن |
+| The installer says the `app` folder is missing | Extract the whole zip first; run `install.cmd` from the extracted folder. |
+| Nothing happens after double-clicking `install.cmd` | Right-click → *Run with PowerShell*, or run `powershell -ExecutionPolicy Bypass -File install.ps1`. |
+| Windows SmartScreen warning | *More info* → *Run anyway* (the exe is not code-signed). |
+| Wrong characters in the command prompt | The installer prints English exactly for this reason; the app itself is Persian inside its own window. |
+| Persian text looks reversed somewhere | Report the page and the exact text; direction is handled centrally in `amirhesab/ui/rtl.py`. |
+| Data does not open after copying a PC | Copy the whole `%LOCALAPPDATA%\AmirHesab` folder, not only the exe. |
+| Forgot the PIN | Run `بازنشانی-رمز.cmd` / `reset_pin.ps1`. |
 
 ---
 
-ساخته‌شده برای مغازهٔ موبایل‌فروشی امیر — نسخهٔ ۱.۲.۱
+Version 1.6.0 — see [docs/RELEASE-1.6.0.md](docs/RELEASE-1.6.0.md) for what changed.

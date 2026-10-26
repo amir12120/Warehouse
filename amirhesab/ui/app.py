@@ -1,4 +1,9 @@
-"""پنجرهٔ اصلی «برنامه حسابداری و انبارداری امیر»."""
+"""پنجرهٔ اصلی «برنامه حسابداری و انبارداری امیر».
+
+چیدمان از بالا به پایین: سرصفحه (نام فروشگاه و تاریخ) ← نوار منوی راست‌به‌چپ ←
+صفحهٔ فعال ← نوار وضعیت. هر صفحه داخل یک قاب اسکرول‌دار می‌نشیند تا روی
+نمایشگرهای کوچک هم همهٔ دکمه‌ها در دسترس باشند.
+"""
 
 from __future__ import annotations
 
@@ -7,79 +12,60 @@ from tkinter import ttk
 from typing import Any, Dict, Optional
 
 from .. import APP_NAME, VERSION
-from ..core import jalali
 from ..core.services import Store
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
-from .widgets import Dialog, confirm, error, info, make_scroll_tree, warn
+from .widgets import Dialog, ScrollPage, confirm, error, info, make_scroll_tree, warn
 
 from .tab_cash import CashTab
 from .tab_dashboard import DashboardTab
 from .tab_history import HistoryTab
 from .tab_inventory import InventoryTab
+from .tab_parties import PartiesTab
 from .tab_purchase import PurchaseTab
 from .tab_reports import ReportsTab
 from .tab_sale import SaleTab
 from .tab_settings import SettingsTab
+from .tab_till import TillTab
 from .tab_warehouses import WarehouseTab
 
-TAB_SPECS = [
-    ("dashboard", "🏠  داشبورد", DashboardTab),
-    ("sale", "🧾  فروش", SaleTab),
-    ("purchase", "📥  خرید (فاکتور)", PurchaseTab),
-    ("cash", "💼  خدمات و هزینه‌ها", CashTab),
-    ("inventory", "📦  انبار", InventoryTab),
-    ("warehouses", "🏬  انبارها", WarehouseTab),
-    ("reports", "📈  سود و فروش ماهانه", ReportsTab),
-    ("history", "🗂  تاریخچهٔ فاکتورها", HistoryTab),
-    ("settings", "⚙️  تنظیمات و پشتیبان", SettingsTab),
-]
-
-
-
-# ------------------------------------------------------------------ ناوبری RTL (راست‌به‌چپ)
-# ترتيب منوها از راست به چپ برای زبان فارسی:
-# - group 0: داشبورد
-# - group 1: فاکتور (فروش/خرید/تاریخچه)
-# - group 2: صندوق/پول
-# - group 3: طرف-account‌ها
-# - group 4: انبار (محصول/انبار)
-# - group 5: گزارش‌ها
-# - group 6: تنظیمات و پشتیبان
-
+# ------------------------------------------------------------------ ناوبری راست‌به‌چپ
+# منوها از راست به چپ چیده می‌شوند و هر گروه می‌تواند چند صفحه داشته باشد:
+#   داشبورد | فاکتور (فروش، خرید، تاریخچه) | صندوق (صندوق، خدمات و هزینه‌ها) |
+#   طرف حساب | انبار (کالاها، انبارها) | گزارش‌ها | تنظیمات
 NAV_GROUPS = [
-    # group 0: داشبورد
     ("dashboard", "🏠", "داشبورد", [
         ("dashboard", "🏠  داشبورد", DashboardTab),
     ]),
-    # group 1: فاکتور (جمع شده فروش/خرید/تاریخچه)
     ("invoices", "🧾", "فاکتور", [
         ("sale", "🧾  فروش", SaleTab),
         ("purchase", "📥  خرید (فاکتور)", PurchaseTab),
-        ("history", "🗂  تاریخچه فاکتورها", HistoryTab),
+        ("history", "🗂  تاریخچهٔ فاکتورها", HistoryTab),
     ]),
-    # group 2: صندوق/پول
     ("money", "💰", "صندوق", [
+        ("till", "💰  صندوق و دریافت از مشتری", TillTab),
         ("cash", "💼  خدمات و هزینه‌ها", CashTab),
     ]),
-    # group 3: طرف-account‌ها (parties)
     ("parties", "👥", "طرف حساب", [
-        ("inventory", "📦  محصول", InventoryTab),
-        ("warehouses", "🏬  انبارها", WarehouseTab),
+        ("parties", "👥  مشتریان و تأمین‌کنندگان", PartiesTab),
     ]),
-    # group 4: انبار (test expects NAV_GROUPS[4][3] = [inventory, warehouses])
     ("stock", "📦", "انبار", [
-        ("inventory", "📦  محصول", InventoryTab),
+        ("inventory", "📦  کالاها", InventoryTab),
         ("warehouses", "🏬  انبارها", WarehouseTab),
     ]),
-    # group 5: گزارش‌ها
     ("reports", "📊", "گزارش‌ها", [
         ("reports", "📈  سود و فروش ماهانه", ReportsTab),
     ]),
-    # group 6: تنظیمات و پشتیبان
-    ("settings", "⚙️", "تنظیمات و پشتیبان", [
+    ("settings", "⚙️", "تنظیمات", [
         ("settings", "⚙️  تنظیمات و پشتیبان", SettingsTab),
     ]),
 ]
+
+# فهرست تختِ صفحه‌ها (برای سازگاری با کدهای قبلی و آزمون‌ها)
+TAB_SPECS = [(key, title, cls) for _gkey, _icon, _label, children in NAV_GROUPS
+             for key, title, cls in children]
+
+GROUP_OF_TAB = {key: gkey for gkey, _icon, _label, children in NAV_GROUPS
+                for key, _title, _cls in children}
 
 
 class AmirApp:
@@ -91,36 +77,19 @@ class AmirApp:
         self.store = Store(db_path)
         self.fmt = Fmt(self.store)
 
+        self._nav_var = tk.StringVar(value="")
+        self.tabs: Dict[str, Any] = {}
+        self.nav_widgets: Dict[str, Any] = {}
+        self.hosts: Dict[str, Any] = {}
+
         self._build_header()
-        self._build_tabs()
+        self._build_nav()
+        self._build_pages()
         self._build_status()
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
-
-        # ------------------------------------------------------------------ تنظیم جهت RTL
-        # RTL (right-to-left) برای نمایش فارسی فعال می‌شود
-        #Widgets از safe_justify و bidi_display.theme.py استفاده می‌کنند
-        self._rtl_mode = True
-        
-        # Apply RTL direction recursively to all widgets
-        def _apply_rtl(widget):
-            try:
-                if hasattr(widget, 'cget'):
-                    wtype = type(widget).__name__
-                    auto_types = ["Entry", "Label", "Button", "Frame", "TEntry", "TButton", "TLabel"]
-                    if wtype in auto_types:
-                        current = widget.cget("justify") if widget.cget else ''
-                        if not current or current == 'right':
-                            widget.config(justify="right")
-            except Exception:
-                pass
-            for child in widget.winfo_children():
-                _apply_rtl(child)
-        
-        # Apply on root and propagate
-        _apply_rtl(self.root)
         self.root.bind("<Control-q>", lambda e: self.on_close())
-        self.notebook.bind("<<NotebookTabChanged>>", self._on_tab_changed)
+        self.select_tab("dashboard")
         if start_hidden:
             self.root.withdraw()
 
@@ -154,21 +123,48 @@ class AmirApp:
         self.date_label.pack(side="right", padx=(14, 0))
         ttk.Label(header, text=f"{APP_NAME} — نسخهٔ {VERSION}",
                   style="HeaderMuted.TLabel").pack(side="left")
+        # موجودی صندوق همیشه در نوار بالا دیده می‌شود.
+        self.cash_var = tk.StringVar(value="")
+        ttk.Label(header, textvariable=self.cash_var, style="CashBadge.TLabel").pack(
+            side="left", padx=(0, 12))
+        self._update_cash_badge()
 
-    def _build_tabs(self):
-        self.notebook = ttk.Notebook(self.root)
-        self.notebook.pack(fill="both", expand=True, padx=10, pady=(10, 0))
-        self.tabs: Dict[str, Any] = {}
-        self.nav_widgets: Dict[str, Any] = {}
-        for key, title, cls in TAB_SPECS:
-            frame = cls(self.notebook, self)
-            self.notebook.add(frame, text=title)
-            self.tabs[key] = frame
+    def _build_nav(self):
+        """نوار منو: هر گروه راست‌چین؛ گروه‌های چندصفحه‌ای منوی بازشو دارند."""
+        nav = ttk.Frame(self.root, style="Nav.TFrame")
+        nav.pack(fill="x", padx=10, pady=(8, 0))
+        self.nav_bar = nav
+        for group_key, icon, label, children in NAV_GROUPS:
+            if len(children) == 1:
+                key = children[0][0]
+                widget = ttk.Button(nav, text=f"{icon}  {label}", style="Nav.TButton",
+                                    command=lambda k=key: self.select_tab(k))
+                widget.pack(side="right")
+            else:
+                widget = ttk.Menubutton(nav, text=f"{icon}  {label}  ▾",
+                                        style="Nav.TMenubutton")
+                menu = tk.Menu(widget, tearoff=0, font=fonts()["base"])
+                for key, title, _cls in children:
+                    menu.add_command(label=title,
+                                     command=lambda k=key: self.select_tab(k))
+                widget.configure(menu=menu)
+                widget.pack(side="right")
+            self.nav_widgets[group_key] = widget
+
+    def _build_pages(self):
+        self.body = ttk.Frame(self.root, style="TFrame")
+        self.body.pack(fill="both", expand=True, padx=10, pady=(8, 0))
+        for key, _title, cls in TAB_SPECS:
+            host = ScrollPage(self.body)
+            page = cls(host.inner, self)
+            page.pack(fill="both", expand=True)
+            self.tabs[key] = page
+            self.hosts[key] = host
 
     def _build_status(self):
-        self.status_var = tk.StringVar(value="آماده")
-        ttk.Label(self.root, textvariable=self.status_var, style="Status.TLabel",
-                  anchor="e").pack(fill="x", side="bottom")
+        self.status_label = ttk.Label(self.root, text="آماده", style="Status.TLabel",
+                                      anchor="e")
+        self.status_label.pack(fill="x", side="bottom")
         self.set_status("به برنامهٔ حسابداری و انبارداری امیر خوش آمدید.")
 
     # ------------------------------------------------------------------ کارها
@@ -176,36 +172,53 @@ class AmirApp:
         self.shop_label.configure(text=self.store.shop_name() or APP_NAME)
 
     def set_status(self, text: str):
-        self.status_var.set(text)
+        try:
+            self.status_label.configure(text=text)
+        except tk.TclError:
+            pass
+
+    def _update_cash_badge(self):
+        """نمایش موجودی صندوق در سرصفحه (خارج از دسترس نیست، فقط نمایش)."""
+        try:
+            self.cash_var.set(f"صندوق: {self.fmt.money_t(self.store.cash_balance())}")
+        except Exception:
+            pass
+
+    def _highlight_nav(self, key: str):
+        active = GROUP_OF_TAB.get(key)
+        for group_key, widget in self.nav_widgets.items():
+            kind = "TMenubutton" if isinstance(widget, ttk.Menubutton) else "TButton"
+            style = f"NavActive.{kind}" if group_key == active else f"Nav.{kind}"
+            try:
+                widget.configure(style=style)
+            except tk.TclError:
+                pass
 
     def current_tab(self):
-        try:
-            index = self.notebook.index(self.notebook.select())
-        except tk.TclError:
-            return None
-        key, _, _ = TAB_SPECS[index]
-        return self.tabs.get(key)
+        return self.tabs.get(self._nav_var.get())
 
-    def _on_tab_changed(self, _event=None):
-        tab = self.current_tab()
+    def select_tab(self, key: str):
+        """فقط صفحهٔ انتخاب‌شده را نشان بده (بقیه پنهان می‌شوند)."""
+        if key not in self.hosts:
+            return
+        for other, host in self.hosts.items():
+            if other == key:
+                host.pack(fill="both", expand=True)
+            else:
+                host.pack_forget()
+        self._nav_var.set(key)
+        self._highlight_nav(key)
+        tab = self.tabs.get(key)
         if tab is not None:
             try:
                 tab.refresh()
             except Exception as exc:      # نباید برنامه را از کار بیندازد
                 self.set_status(f"خطا در بروزرسانی صفحه: {exc}")
 
-    def select_tab(self, key: str):
-        for index, (tab_key, _, _) in enumerate(TAB_SPECS):
-            if tab_key == key:
-                self.notebook.select(index)
-                tab = self.tabs.get(key)
-                if tab is not None:
-                    tab.refresh()
-                return
-
     def refresh_all(self):
         """بعد از هر ثبت/حذف: همهٔ صفحه‌ها با داده‌های تازه بازسازی می‌شوند."""
         self.date_label.configure(text=self.fmt.today_label())
+        self._update_cash_badge()
         for key in self.tabs:
             try:
                 self.tabs[key].refresh()

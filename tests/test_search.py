@@ -9,7 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from amirhesab.core.ptext import normalize  # noqa: E402
-from amirhesab.core.search import find_by_norm, has_exact, search_products  # noqa: E402
+from amirhesab.core.search import (find_by_norm, has_exact, search_parties,  # noqa: E402
+                                   search_products)
 
 
 def P(pid, name, brand="", category="", stock=0, avg_cost=0, last=0):
@@ -73,6 +74,55 @@ class TestSearch(unittest.TestCase):
         self.assertTrue(res[0]["product"]["name"].startswith("کلگی 25"))
         # کالای «کلگی 18 وات» نباید بیاید چون ۲۵ ندارد
         self.assertNotIn("کلگی 18 وات شرکت ایکس", [r["product"]["name"] for r in res])
+
+
+PARTIES = [
+    {"name": "محمد حسینی", "norm": normalize("محمد حسینی"), "phone": "09121112233",
+     "kind_label": "مشتری", "balance": 120000},
+    {"name": "حسین رضایی", "norm": normalize("حسین رضایی"), "phone": "09124445566",
+     "kind_label": "مشتری", "balance": 0},
+    {"name": "Samsung نمایندگی", "norm": normalize("Samsung نمایندگی"),
+     "phone": "", "kind_label": "مشتری", "balance": -50000},
+    {"name": "مریم حسینی‌نژاد", "norm": normalize("مریم حسینی‌نژاد"),
+     "phone": "", "kind_label": "مشتری", "balance": 30000},
+]
+
+
+class TestPartySearch(unittest.TestCase):
+    """انتخاب مشتری با نوشتن بخشی از نام در فاکتور فروش و صندوق."""
+
+    def test_partial_name_lists_similar_customers(self):
+        names = [r["party"]["name"] for r in search_parties(PARTIES, "حسینی")]
+        self.assertIn("محمد حسینی", names)
+        self.assertIn("مریم حسینی‌نژاد", names)
+        self.assertNotIn("حسین رضایی", names)
+
+    def test_prefix_match_comes_first(self):
+        res = search_parties(PARTIES, "محمد")
+        self.assertTrue(res)
+        self.assertEqual(res[0]["party"]["name"], "محمد حسینی")
+        self.assertTrue(res[0]["exact"] is False or res[0]["score"] > 0)
+
+    def test_exact_name_is_marked(self):
+        res = search_parties(PARTIES, "محمد حسینی")
+        self.assertTrue(res[0]["exact"])
+
+    def test_arabic_yeh_and_persian_yeh_are_equal(self):
+        # کاربر ممکن است با صفحه‌کلید عربی «حسيني» بنویسد
+        names = [r["party"]["name"] for r in search_parties(PARTIES, "حسيني")]
+        self.assertIn("محمد حسینی", names)
+
+    def test_phone_number_finds_customer(self):
+        names = [r["party"]["name"] for r in search_parties(PARTIES, "0912111")]
+        self.assertEqual(names, ["محمد حسینی"])
+
+    def test_latin_first_customer_is_found(self):
+        names = [r["party"]["name"] for r in search_parties(PARTIES, "samsung")]
+        self.assertEqual(names, ["Samsung نمایندگی"])
+
+    def test_empty_query_lists_nothing(self):
+        self.assertEqual(search_parties(PARTIES, ""), [])
+        self.assertEqual(search_parties(PARTIES, "   "), [])
 
 
 if __name__ == "__main__":

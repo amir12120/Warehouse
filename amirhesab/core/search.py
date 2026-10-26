@@ -85,6 +85,53 @@ def search_products(products: Iterable[Any], query: str, limit: int = MAX_RESULT
     return found[:limit]
 
 
+def score_party(item: Any, norm_query: str, toks: Sequence[str]) -> int:
+    """امتیاز یک طرف حساب برای پرس‌وجوی نام (۰ = بی‌ربط)."""
+    name = _field(item, "name", "")
+    norm_name = normalize(name)
+    hay_phone = search_hay(_field(item, "phone", ""))
+    if not toks:
+        return 0
+    if not all(t in norm_name or t in hay_phone for t in toks):
+        return 0
+    score = 0
+    if norm_name == norm_query:
+        score += 1000
+    if norm_query and norm_name.startswith(norm_query):
+        score += 200
+    if norm_query and norm_query in norm_name:
+        score += 100
+    if len(toks) > 1 and norm_query in norm_name:
+        score += 60
+    score += 40 * sum(1 for t in toks if norm_name.startswith(t))
+    score += 10 * sum(1 for t in toks if t in norm_name)
+    # جست‌وجو با شمارهٔ تلفن هم باید مشتری را پیدا کند
+    score += 30 * sum(1 for t in toks if t in hay_phone)
+    return score
+
+
+def search_parties(rows: Iterable[Any], query: str,
+                   limit: int = MAX_RESULTS) -> List[Dict[str, Any]]:
+    """طرف حساب‌هایی که نامشان با بخشی از نوشتهٔ کاربر می‌خواند.
+
+    خروجی مثل ``search_products`` است: [{'party': row, 'score': int, 'exact': bool}]
+    تا انتخاب‌گر مشتری بتواند نام‌های مشابه را زیر هم نشان دهد.
+    """
+    norm_query = normalize(query)
+    toks = tokens(query)
+    if not toks:
+        return []
+    found: List[Dict[str, Any]] = []
+    for row in rows:
+        score = score_party(row, norm_query, toks)
+        if score <= 0:
+            continue
+        found.append({"party": row, "score": score,
+                      "exact": normalize(_field(row, "name", "")) == norm_query})
+    found.sort(key=lambda r: (-r["score"], normalize(_field(r["party"], "name", ""))))
+    return found[:limit]
+
+
 def has_exact(products: Iterable[Any], name: str) -> bool:
     """آیا کالایی با همین نام (پس از نرمال‌سازی) از قبل داریم؟"""
     key = normalize(name)

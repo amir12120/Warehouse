@@ -45,7 +45,14 @@ def seed(store):
         ("شارژر 20 وات تایپ سی", "انکر", "شارژر", 15, 180000),
         ("هندزفری بلوتوث ایرباد", "سامسونگ", "هندزفری", 4, 950000),
         ("گلس محافظ صفحه", "متفرقه", "گلس", 40, 25000),
+        ("iPhone 13 گوشی دست دوم", "اپل", "گوشی", 3, 18500000),
+        ("کابل USB نوع C اورجینال", "انکر", "کابل", 20, 90000),
     ]
+    # دو مشتری با نام‌های شبیه هم تا انتخاب‌گر مشتری در عکس دیده شود
+    store.save_party("محمد حسینی", kind="customer", phone="09121112233",
+                     opening_balance=350000)
+    store.save_party("مریم حسینی‌نژاد", kind="customer", phone="09127778899")
+    store.save_party("Ali Rezaei", kind="customer", phone="09121234567")
     store.add_purchase([{"name": name, "brand": brand, "category": cat, "qty": qty,
                          "unit_price": price}
                         for name, brand, cat, qty, price in products],
@@ -111,7 +118,9 @@ def main() -> int:
              ("reports", "shot-5-reports.png"),
              ("cash", "shot-6-cash.png"),
              ("settings", "shot-7-settings.png"),
-             ("history", "shot-8-history.png")]
+             ("history", "shot-8-history.png"),
+             ("till", "shot-9-till.png"),
+             ("parties", "shot-10-parties.png")]
 
     # پیش‌پُر کردن صفحهٔ خرید برای عکس جذاب‌تر (با ستون‌های موجودی)
     purchase = app.tabs["purchase"]
@@ -129,13 +138,25 @@ def main() -> int:
 
     # صفحهٔ فروش: کالایی که قیمتش عوض شده انتخاب شود تا هشدار دیده شود
     sale = app.tabs["sale"]
+    sale.party_picker.entry.insert(0, "حسینی")
+    sale.party_picker._run_search()
+    if sale.party_picker.matches:
+        sale.party_picker._accept(str(sale.party_picker.matches[0]["party"]["norm"]))
     sale.preset_product(app.store.product(int(app.store.find_product(
-        "کلگی 25 وات شرکت وای")["id"])))
-    sale.qty.set_value(2)
-    sale.price.set_value(72000)
+        "iPhone 13 گوشی دست دوم")["id"])))
+    sale.qty.set_value(1)
+    sale.price.set_value(21000000)
     sale.add_line()
     sale.picker.entry.insert(0, "باتری آیفون 11")
     sale.picker._run_search()
+
+    # صندوق: یک مشتری انتخاب‌شده تا ماندهٔ حسابش در عکس دیده شود
+    till = app.tabs["till"]
+    till.party_picker.entry.insert(0, "حسینی")
+    till.party_picker._run_search()
+    if till.party_picker.matches:
+        till.party_picker._accept(str(till.party_picker.matches[0]["party"]["norm"]))
+        till._customer_changed(till.party_picker.selected)
 
     results = []
     for key, filename in shots:
@@ -147,6 +168,9 @@ def main() -> int:
             picker_popup = getattr(tab, "picker", None)
             if picker_popup:
                 picker_popup._hide()
+            party_popup = getattr(tab, "party_picker", None)
+            if party_popup:
+                party_popup._hide()
         app.root.lift()
         app.root.attributes("-topmost", True)
         app.root.update()

@@ -14,7 +14,6 @@ from typing import Any, Callable, Dict, List, Optional
 from ..core import jalali
 from ..core.ptext import format_num, parse_int
 from .theme import COLORS, fonts
-from .theme import COLORS, Fmt, apply as apply_theme, fonts, safe_justify, bidi_display
 
 
 POPUP_MAX_ROWS = 10
@@ -677,6 +676,275 @@ class ProductPicker(ttk.Frame):
 
     def _mark_ok(self, ok: bool):
         self.entry.configure(highlightbackground=COLORS["line"] if ok else COLORS["bad"])
+
+    def _on_destroy(self, _event=None):
+        if self._popup and self._popup.winfo_exists():
+            try:
+                self._popup.destroy()
+            except tk.TclError:
+                pass
+
+
+# ------------------------------------------------------------------ انتخاب طرف حساب
+
+class PartyPicker(ttk.Frame):
+    """ورودی نام مشتری/تأمین‌کننده با فهرست پیشنهاد زنده.
+
+    با نوشتن بخشی از نام (مثلاً «رضا»)، همهٔ مشتریانی که نامشان با آن می‌خواند —
+    همراه با ماندهٔ حسابشان — باز می‌شوند؛ با انتخاب هر سطر، نام دقیق همان مشتری
+    در فاکتور می‌نشیند تا فاکتور به حساب همان حساب اضافه شود، نه یک نام تازه.
+    """
+
+    def __init__(self, parent, store, fmt, kind: Optional[str] = None, width: int = 30,
+                 on_pick: Optional[Callable[[Dict[str, Any]], None]] = None,
+                 on_change: Optional[Callable[[Optional[Dict[str, Any]]], None]] = None,
+                 allow_free: bool = True):
+        super().__init__(parent, style="Card.TFrame")
+        self.store = store
+        self.fmt = fmt
+        self.kind = kind
+        self.on_pick = on_pick
+        self.on_change = on_change
+        self.allow_free = allow_free
+        self.selected: Optional[Dict[str, Any]] = None
+        self.matches: List[Dict[str, Any]] = []
+        self._rows: Optional[List[Dict[str, Any]]] = None
+        self._popup = None
+        self._tree = None
+        self._timer = None
+
+        self.entry = tk.Entry(self, width=width, justify="right", font=fonts()["base"],
+                              bd=1, relief="solid", highlightthickness=1,
+                              highlightbackground=COLORS["line"],
+                              highlightcolor=COLORS["primary"], bg="white")
+        self.entry.pack(fill="x", ipady=3)
+        self.entry.bind("<KeyRelease>", self._on_key_release)
+        self.entry.bind("<Down>", self._focus_popup)
+        self.entry.bind("<Return>", self._on_return)
+        self.entry.bind("<KP_Enter>", self._on_return)
+        self.entry.bind("<Escape>", lambda e: self._hide())
+        self.entry.bind("<FocusIn>", lambda e: self._schedule())
+        self.entry.bind("<FocusOut>", lambda e: self.after(150, self._hide_if_unfocused))
+        self.bind("<Destroy>", self._on_destroy)
+
+    # ---------------------------------------------------------- API عمومی
+    def text(self) -> str:
+        return self.entry.get().strip()
+
+    def set_name(self, name: str, notify: bool = False):
+        self._hide()
+        name = str(name or "")
+        self.entry.delete(0, "end")
+        if name:
+            self.entry.insert(0, name)
+        self.selected = self._exact_row(name) if name else None
+        if notify and self.on_pick and self.selected:
+            self.on_pick(self.selected)
+
+    def clear(self, keep_focus: bool = False):
+        self._hide()
+        self.selected = None
+        self.matches = []
+        self.entry.delete(0, "end")
+        if keep_focus:
+            self.entry.focus_set()
+
+    def focus_input(self):
+        self.entry.focus_set()
+
+    def balance(self) -> int:
+        """ماندهٔ طرف حساب انتخاب‌شده (مثبت = از او طلب داریم)."""
+        row = self.selected or self._exact_row(self.text())
+        return int(row.get("balance") or 0) if row else 0
+
+    # ---------------------------------------------------------- جست‌وجو
+    def _all_rows(self) -> List[Dict[str, Any]]:
+        if self._rows is None:
+            self._rows = self.store.party_balances(kind=self.kind)
+        return self._rows
+
+    def reload(self):
+        self._rows = None
+
+    def _exact_row(self, name: str) -> Optional[Dict[str, Any]]:
+        from ..core.ptext import normalize
+
+        needle = normalize(name)
+        if not needle:
+            return None
+        for row in self._all_rows():
+            if normalize(row.get("name") or "") == needle:
+                return row
+        return None
+
+    def _on_key_release(self, event):
+        if event.keysym in ("Up", "Down", "Return", "KP_Enter", "Escape", "Tab",
+                            "ISO_Left_Tab", "Shift_L", "Shift_R", "Control_L",
+                            "Control_R", "Alt_L", "Alt_R"):
+            return
+        self._schedule()
+
+    def _schedule(self):
+        if self._timer:
+            try:
+                self.after_cancel(self._timer)
+            except Exception:
+                pass
+        self._timer = self.after(120, self._run_search)
+
+    def _run_search(self):
+        from ..core.search import search_parties
+
+        self._timer = None
+        text = self.text()
+        exact = self._exact_row(text) if text else None
+        self.selected = exact
+        if not text:
+            self.matches = []
+            self._hide()
+            if self.on_change:
+                self.on_change(None)
+            return
+        self.matches = search_parties(self._all_rows(), text, limit=30)
+        if self.on_change:
+            self.on_change(exact)
+        self._show_popup(text, exact)
+
+    # ---------------------------------------------------------- پنجرهٔ پیشنهاد
+    def _ensure_popup(self):
+        if self._popup and self._popup.winfo_exists():
+            return
+        self._popup = tk.Toplevel(self)
+        self._popup.overrideredirect(True)
+        self._popup.configure(bg=COLORS["primary"])
+        self._popup.transient(self.winfo_toplevel())
+        holder = tk.Frame(self._popup, bg=COLORS["card"])
+        holder.pack(fill="both", expand=True, padx=1, pady=1)
+        columns = ("name", "kind", "phone", "balance")
+        self._tree = ttk.Treeview(holder, columns=columns, show="headings", height=8,
+                                  selectmode="browse")
+        self._tree.heading("name", text="نام طرف حساب", anchor="e")
+        self._tree.heading("kind", text="نوع", anchor="center")
+        self._tree.heading("phone", text="تلفن", anchor="center")
+        self._tree.heading("balance", text="مانده (مثبت = طلب ما)", anchor="center")
+        self._tree.column("name", width=240, anchor="e", stretch=False)
+        self._tree.column("kind", width=110, anchor="center", stretch=False)
+        self._tree.column("phone", width=110, anchor="center", stretch=False)
+        self._tree.column("balance", width=160, anchor="center", stretch=False)
+        self._tree.tag_configure("exact", background=COLORS["primary_soft"])
+        self._tree.pack(fill="both", expand=True)
+        tk.Label(holder, bg=COLORS["card"], fg=COLORS["muted"], anchor="e",
+                 font=fonts()["small"],
+                 text="Enter = انتخاب ٭ ↓ = رفتن به فهرست ٭ Esc = بستن").pack(
+            fill="x", padx=6, pady=(0, 4))
+        self._tree.bind("<Return>", self._pick_current)
+        self._tree.bind("<KP_Enter>", self._pick_current)
+        self._tree.bind("<ButtonRelease-1>", self._pick_current)
+        self._tree.bind("<Escape>", lambda e: self._hide())
+        self._tree.bind("<FocusOut>", lambda e: self.after(150, self._hide_if_unfocused))
+        self._tree.bind("<Up>", self._leave_popup)
+
+    def _show_popup(self, text: str, exact: Optional[Dict[str, Any]]):
+        if not self.matches:
+            self._hide()
+            return
+        self._ensure_popup()
+        tree = self._tree
+        tree.delete(*tree.get_children())
+        for match in self.matches[:12]:
+            row = match["party"]
+            balance = int(row.get("balance") or 0)
+            tree.insert("", "end", iid=str(row["norm"]),
+                        values=(row.get("name") or "", row.get("kind_label") or "",
+                                row.get("phone") or "—",
+                                self.fmt.signed_money(balance)),
+                        tags=("exact",) if match["exact"] else ())
+        self._position()
+        self._popup.deiconify()
+        self._popup.lift()
+        first = tree.get_children()[0]
+        tree.selection_set(first)
+        tree.focus(first)
+
+    def _position(self):
+        try:
+            width = max(self.entry.winfo_width(), 620)
+            x = self.entry.winfo_rootx() + self.entry.winfo_width() - width
+            y = self.entry.winfo_rooty() + self.entry.winfo_height() + 2
+            rows = min(max(len(self._tree.get_children()), 2), 12)
+            height = 34 + rows * 29
+            self._popup.geometry(f"{int(width)}x{int(height)}+{int(max(x, 0))}+{int(y)}")
+        except tk.TclError:
+            pass
+
+    def _hide(self):
+        if self._popup and self._popup.winfo_exists():
+            self._popup.withdraw()
+
+    def _hide_if_unfocused(self):
+        if not self._popup or not self._popup.winfo_exists() or not self.winfo_exists():
+            return
+        try:
+            focused = self.focus_get()
+        except (KeyError, tk.TclError):
+            focused = None
+        if focused is None:
+            return
+        path = str(focused)
+        if path.startswith(str(self._tree)) or path.startswith(str(self.entry)) or \
+                path.startswith(str(self._popup)):
+            return
+        self._hide()
+
+    def _focus_popup(self, _event=None):
+        if self._popup and self._popup.winfo_exists() and self._popup.winfo_viewable():
+            self._tree.focus_set()
+            return "break"
+        self._run_search()
+        return None
+
+    def _leave_popup(self, _event=None):
+        self.entry.focus_set()
+        return "break"
+
+    def _pick_current(self, _event=None):
+        if not self._tree:
+            return
+        sel = self._tree.selection()
+        if not sel:
+            return
+        self._accept(sel[0])
+
+    def _accept(self, iid: str):
+        for row in self._all_rows():
+            if str(row.get("norm")) == str(iid):
+                self.selected = row
+                self.entry.delete(0, "end")
+                self.entry.insert(0, row.get("name") or "")
+                self._hide()
+                if self.on_change:
+                    self.on_change(row)
+                if self.on_pick:
+                    self.on_pick(row)
+                return
+        self._hide()
+
+    def _on_return(self, _event=None):
+        if self._popup and self._popup.winfo_exists() and self._popup.winfo_viewable():
+            sel = self._tree.selection()
+            if sel:
+                self._accept(sel[0])
+                return "break"
+        text = self.text()
+        if text:
+            exact = self._exact_row(text)
+            if exact:
+                self.selected = exact
+                if self.on_pick:
+                    self.on_pick(exact)
+            elif self.matches:
+                self._accept(str(self.matches[0]["party"]["norm"]))
+        return "break"
 
     def _on_destroy(self, _event=None):
         if self._popup and self._popup.winfo_exists():

@@ -6,8 +6,16 @@ __pycache__/
 
 # خروجی ساخت (exe، بستهٔ نصب، گزارش آزمون)
 build/work/
+build/AmirHesab_gui/
 dist/
 build/release-log.txt
+AmirHesab_gui.spec
+
+# بستهٔ نصب و پاسخ‌های موقت API گیت‌هاب (نباید در مخزن بمانند)
+/*.zip
+/release.json
+/release_info.txt
+/release-body*.md
 
 # اطلاعات برنامه و پشتیبان‌ها (هرگز نباید در گیت‌هاب برود)
 *.db

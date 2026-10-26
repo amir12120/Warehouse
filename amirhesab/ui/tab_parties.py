@@ -15,8 +15,8 @@ from ..core import jalali, printing
 from ..core.db import normalize_key
 from ..core.services import (PAYMENT_METHODS, PARTY_KINDS, StoreError)
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, Dialog, MoneyEntry, SortableTree, StatCard,
-                      confirm, error, info, warn)
+from .widgets import (Card, DateEntry, Dialog, MoneyEntry, PartyPicker, SortableTree,
+                      StatCard, confirm, error, info, warn)
 
 KIND_CHOICES = ((PARTY_KINDS["customer"], "customer"),
                 (PARTY_KINDS["supplier"], "supplier"),
@@ -122,21 +122,28 @@ class PartyFormDialog(Dialog):
 
 
 class PaymentDialog(Dialog):
-    """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق."""
+    """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق.
+
+    طرف حساب با تایپ بخشی از نامش انتخاب می‌شود (فهرست مشتریان هم‌نام باز
+    می‌شود) و مبلغ می‌تواند بخشی از حساب، تمام حساب یا بیشتر از آن باشد؛
+    مبلغ اضافه به حساب طرف حساب «بستانکار» می‌شود.
+    """
 
     def __init__(self, parent, store, fmt, direction: str = "in",
-                 party: str = "", manual: bool = False):
+                 party: str = "", manual: bool = False, amount: int = 0,
+                 note: str = ""):
         self.direction = "in" if direction == "in" else "out"
         self.manual = manual
         if manual:
             title = "واریز به صندوق" if self.direction == "in" else "برداشت از صندوق"
         else:
             title = "دریافت از مشتری" if self.direction == "in" else "پرداخت به تأمین‌کننده"
-        super().__init__(parent, title, width=620)
+        super().__init__(parent, title, width=640)
         self.store = store
         self.fmt = fmt
         self.result = None
         self._invoice_map: Dict[str, Dict[str, Any]] = {}
+        self._party_balance = 0
 
         top = ttk.Frame(self.body, style="Card.TFrame")
         top.pack(fill="x")
@@ -145,33 +152,33 @@ class PaymentDialog(Dialog):
         self.date.pack(side="right", padx=(0, 16))
         ttk.Label(top, text="مبلغ (تومان):", style="Field.TLabel").pack(side="right",
                                                                       padx=(0, 6))
-        self.amount = MoneyEntry(top, value=0, width=18)
+        self.amount = MoneyEntry(top, value=amount, width=18)
         self.amount.pack(side="right", ipady=3)
-
-        self.party_var = tk.StringVar()
-        self.party_combo = None
         if not manual:
-            ttk.Label(self.body, text="طرف حساب:", style="Field.TLabel").pack(
-                anchor="e", pady=(10, 0))
-            self.party_combo = ttk.Combobox(
-                self.body, textvariable=self.party_var, justify="right", width=44)
-            self.party_combo.pack(anchor="e", ipady=3)
-            kind = "customer" if self.direction == "in" else "supplier"
-            names = [p["name"] for p in store.parties(kind=kind)]
-            self.party_combo.configure(values=names)
+            ttk.Button(top, text="تسویهٔ کامل حساب", command=self._fill_full
+                       ).pack(side="right", padx=(8, 0))
+
+        self.party_picker = None
+        self.invoice_combo = None
+        if not manual:
+            ttk.Label(self.body, text="طرف حساب (بخشی از نام را بنویس):",
+                      style="Field.TLabel").pack(anchor="e", pady=(10, 0))
+            self.party_picker = PartyPicker(
+                self.body, store, fmt,
+                kind="customer" if self.direction == "in" else "supplier",
+                width=46, on_change=self._party_changed)
+            self.party_picker.pack(anchor="e", fill="x", ipady=2)
             if party:
-                self.party_var.set(party)
-            elif names:
-                self.party_var.set(names[0])
-            self.party_combo.bind("<<ComboboxSelected>>", lambda e: self._party_changed())
-            self.party_combo.bind("<FocusOut>", lambda e: self._party_changed())
+                self.party_picker.set_name(party)
+            else:
+                self.party_picker.focus_input()
 
             ttk.Label(self.body, text="تسویهٔ فاکتور (اختیاری):",
                       style="Field.TLabel").pack(anchor="e", pady=(10, 0))
             self.invoice_var = tk.StringVar(value="بدون فاکتور")
             self.invoice_combo = ttk.Combobox(
                 self.body, textvariable=self.invoice_var, state="readonly",
-                justify="right", width=44)
+                justify="right", width=46)
             self.invoice_combo.pack(anchor="e", ipady=3)
             self.invoice_combo.bind("<<ComboboxSelected>>",
                                     lambda e: self._invoice_changed())
@@ -180,7 +187,7 @@ class PaymentDialog(Dialog):
                 anchor="e", pady=(10, 0))
             self.method_combo = ttk.Combobox(
                 self.body, values=[v for v in PAYMENT_METHODS.values()],
-                state="readonly", justify="right", width=24)
+                state="readonly", justify="right", width=26)
             self.method_combo.current(0)
             self.method_combo.pack(anchor="e", ipady=3)
 
@@ -189,23 +196,42 @@ class PaymentDialog(Dialog):
         self.note_entry = tk.Entry(self.body, justify="right", font=fonts()["base"],
                                    bd=1, relief="solid", highlightthickness=0, bg="white")
         self.note_entry.pack(fill="x", ipady=3)
+        if note:
+            self.note_entry.insert(0, note)
 
         self.hint = ttk.Label(self.body, text="", style="CardMuted.TLabel",
-                              justify="right", wraplength=540)
-        self.hint.pack(anchor="e", pady=(8, 0))
+                              justify="right", wraplength=560)
+        self.hint.pack(anchor="e", fill="x", pady=(8, 0))
         self.add_buttons(ok_text="💾 ثبت", on_ok=self._save)
         self.after(80, self.amount.focus_set)
         self._party_changed()
 
     # ------------------------------------------------------------------ کمکی
-    def _party_changed(self):
-        if self.party_combo is None:
+    def _party_name(self) -> str:
+        if self.manual or self.party_picker is None:
+            return ""
+        return self.party_picker.text()
+
+    def _settle_amount(self) -> int:
+        """مبلغی که حساب را کامل تسویه می‌کند (یا ماندهٔ همین فاکتور)."""
+        picked = self._invoice_map.get(self.invoice_var.get()) \
+            if self.invoice_combo is not None else None
+        if picked:
+            return int(picked["remaining"])
+        balance = self.store.party_balance(self._party_name())
+        return max(balance, 0) if self.direction == "in" else max(-balance, 0)
+
+    def _fill_full(self):
+        value = self._settle_amount()
+        if value > 0:
+            self.amount.set_value(value)
+        self._refresh_hint()
+
+    def _party_changed(self, _party=None):
+        if self.party_picker is None or self.invoice_combo is None:
             self._refresh_hint()
             return
-        norm = normalize_key(self.party_var.get())
-        kind = "customer" if self.direction == "in" else "supplier"
-        names = [p["name"] for p in self.store.parties(kind=kind)]
-        self.party_combo.configure(values=names)
+        norm = normalize_key(self.party_picker.text())
         invoice_kind = "sell" if self.direction == "in" else "buy"
         invoices = [inv for inv in self.store.list_invoices(kind=invoice_kind, limit=500)
                     if normalize_key(inv.get("party") or "") == norm
@@ -232,27 +258,38 @@ class PaymentDialog(Dialog):
     def _refresh_hint(self):
         if not self.winfo_exists():
             return
-        party = self.party_var.get().strip()
         if self.manual:
             self.hint.configure(
                 text=(f"ماندهٔ فعلی صندوق: {self.fmt.money_t(self.store.cash_balance())}\n"
                       "این مبلغ در دفتر صندوق ثبت می‌شود."))
             return
+        party = self._party_name()
         if not party:
             self.hint.configure(text="نام طرف حساب را انتخاب یا تایپ کنید.")
             return
         balance = self.store.party_balance(party)
         if balance > 0:
-            status = f"از این طرف حساب {self.fmt.money_t(balance)} طلب داریم."
+            status = f"از «{party}» {self.fmt.money_t(balance)} طلب داریم."
         elif balance < 0:
-            status = f"به این طرف حساب {self.fmt.money_t(-balance)} بدهکاریم."
+            status = f"به «{party}» {self.fmt.money_t(-balance)} بدهکاریم."
         else:
-            status = "حساب این طرف حساب تسویه است."
+            status = f"حساب «{party}» تسویه است."
         picked = self._invoice_map.get(self.invoice_var.get())
+        amount = self.amount.get_value(0) or 0
         extra = ""
         if picked:
             extra = (f"\nماندهٔ همین فاکتور: {self.fmt.money_t(picked['remaining'])} — "
                      "مبلغ بیشتر از مانده پذیرفته نمی‌شود.")
+        elif amount > 0:
+            settle = self._settle_amount()
+            if amount > settle:
+                extra = (f"\nمبلغ {self.fmt.money_t(amount - settle)} بیشتر از ماندهٔ "
+                         f"حساب است و به حسابش بستانکار (اعتبار) می‌شود.")
+            elif amount < settle:
+                extra = (f"\nبخشی از حساب تسویه می‌شود؛ ماندهٔ بعد از این سند "
+                         f"{self.fmt.money_t(settle - amount)}.")
+            else:
+                extra = "\nبا این مبلغ حساب کامل تسویه می‌شود."
         self.hint.configure(text=status + extra)
 
     # ------------------------------------------------------------------ ثبت
@@ -266,7 +303,7 @@ class PaymentDialog(Dialog):
             warn(self, "مبلغ نامعتبر", "مبلغ باید بزرگ‌تر از صفر باشد.")
             self.amount.focus_set()
             return
-        party = "" if self.manual else self.party_var.get().strip()
+        party = self._party_name()
         if not self.manual and not party:
             warn(self, "طرف حساب انتخاب نشده", "نام مشتری یا تأمین‌کننده را وارد کنید.")
             return

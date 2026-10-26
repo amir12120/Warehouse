@@ -245,5 +245,55 @@ class TestCashBox(PartyTestBase):
         self.assertEqual(self.store.cash_balance(), 0)
 
 
+class TestTillEditing(PartyTestBase):
+    """ویرایش گردش‌های صندوق و تسویه/بستانکاری حساب مشتری."""
+
+    def test_edit_manual_payment_updates_cash_and_party(self):
+        payment = self.store.add_payment("in", 5000, self.jy, self.jm, 1,
+                                         party="مشتری تست", source="receive",
+                                         note="دریافت")
+        self.store.update_payment(int(payment["id"]), 8000, self.jy, self.jm, 2,
+                                  party="مشتری دیگر", method="card", note="اصلاح")
+        row = self.store.payment(int(payment["id"]))
+        self.assertEqual(int(row["amount"]), 8000)
+        self.assertEqual(row["party"], "مشتری دیگر")
+        self.assertEqual(row["method"], "card")
+        self.assertEqual(row["note"], "اصلاح")
+        self.assertEqual(row["jdate"], jalali.format_j(self.jy, self.jm, 2))
+        self.assertEqual(self.store.cash_balance(), 8000)
+        self.assertEqual(self.store.party_balance("مشتری تست"), 0)
+        self.assertEqual(self.store.party_balance("مشتری دیگر"), -8000)
+
+    def test_update_payment_rejects_invalid_amount(self):
+        payment = self.store.add_payment("in", 1000, self.jy, self.jm, 1,
+                                         source="deposit")
+        with self.assertRaises(StoreError):
+            self.store.update_payment(int(payment["id"]), 0, self.jy, self.jm, 1)
+
+    def test_invoice_linked_payment_cannot_be_edited(self):
+        self.sell(qty=2, price=1500, paid=1000)
+        linked = [p for p in self.store.list_payments() if p.get("invoice_id")]
+        self.assertTrue(linked)
+        with self.assertRaises(StoreError):
+            self.store.update_payment(int(linked[0]["id"]), 2000, self.jy, self.jm, 20)
+
+    def test_overpayment_becomes_customer_credit(self):
+        self.buy(qty=3, price=1000, paid=1000)
+        self.sell(qty=2, price=1500, paid=1000)          # ۲۰۰۰ بدهی
+        self.assertEqual(self.store.party_balance("مشتری تست"), 2000)
+        self.store.add_payment("in", 5000, self.jy, self.jm, 21, party="مشتری تست")
+        # بیشتر از مانده پرداخت شده؛ ۳۰۰۰ تومان بستانکار (اعتبار) می‌شود
+        self.assertEqual(self.store.party_balance("مشتری تست"), -3000)
+        self.assertEqual(self.store.cash_balance(), 5000)
+
+    def test_delete_cash_entry_used_by_till_page(self):
+        entry = self.store.add_cash_entry("service", "تعمیر تست", 4000,
+                                          self.jy, self.jm, 12)
+        self.assertEqual(self.store.cash_balance(), 4000)
+        self.store.delete_cash_entry(int(entry["id"]))
+        self.assertEqual(self.store.cash_balance(), 0)
+        self.assertEqual(self.store.cash_movements(), [])
+
+
 if __name__ == "__main__":
     unittest.main()

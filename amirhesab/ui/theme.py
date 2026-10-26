@@ -8,6 +8,7 @@ from tkinter import ttk
 
 from ..core import fontcheck, jalali
 from ..core.ptext import fa_digits, format_num, parse_int
+from . import rtl
 
 COLORS = {
     "bg": "#eef2f7",
@@ -28,77 +29,61 @@ COLORS = {
     "sidebar": "#1b2a38",
 }
 
+# ------------------------------------------------------------------ قالب اعداد
 
-# ------------------------------------------------------------------ کمک cụم Bidi (Unicode Bidirectional Algorithm)
-# برای نمایش صحیح متن ترکیبی فارسی و انگلیسی از الگوریتم Bidi استفاده می‌کنیم.
+class Fmt:
+    """قالب‌بندی متن‌ها بر اساس تنظیم «اعداد فارسی». """
 
-from bidi.algorithm import get_display as _bidi_get_display
+    def __init__(self, store):
+        self.store = store
 
-def detect_dominant_script(text: str) -> str:
-    """چک‌کنندهٔ выя겠어ٔ yağane: Persians vs Latin characters count."""
-    persian = sum(1 for c in text if '؀' <= c <= 'ۿ' or 'ݐ' <= c <= 'ݿ' or 'ࢠ' <= c <= 'ࣿ')
-    latin = sum(1 for c in text if c.isalpha() and c.isascii())
-    if persian > latin and persian > 0:
-        return 'persian'
-    elif latin > 0:
-        return 'latin'
-    return 'unknown'
+    @property
+    def fa(self) -> bool:
+        try:
+            return self.store.use_fa_digits()
+        except Exception:
+            return True
 
-def bidi_display(text: str, justify: str = 'right') -> str:
-    """
-    تولید_display متنی با اعمال الگوریتم Bidi و راست‌چینی مناسب.
-    
-    - متن صرف فارسی → راست‌چین (justify='right')
-    - متن صرف انگلیسی → چپ‌چین (justify='left')  
-    - متن ترکیبی → Bidi اعمال شده + راست‌چین parcial
-    """
-    if not text:
-        return text
-    
-    # تعیین dominante script
-    dominant = detect_dominant_script(text)
-    
-    if dominant == 'persian':
-        # فقط فارسی → از 바로 Bidi +justify right
-        return _bidi_get_display(text, 'rtl')
-    elif dominant == 'latin':
-        # فقط انگلیسی → unchanged (LTR already)
-        return text
-    else:
-        # mixte → Bidi applied, majd частично right-justified
-        treated = _bidi_get_display(text, 'auto')
-        # برای.widgets tkinter،justify right می‌کشد همه‌چیز را از راست(arrange start)
-        return treated
+    def num(self, value) -> str:
+        return format_num(value, fa=self.fa)
 
-# --------------------------------------------------------------- publicadahelper
+    def qty(self, value) -> str:
+        return format_num(value, fa=self.fa)
 
-def safe_justify(text: str, default: str = 'right') -> str:
-    """
-    چیدمان امن برایウィджет‌های tkinter.
-    اگر متن فارسی باشد، justify='right'; اگر انگلیسی، justify='left'.
-    """
-    if not text:
-        return default
-    dominant = detect_dominant_script(text)
-    return 'right' if dominant == 'persian' else 'left'
+    def money(self, value) -> str:
+        return format_num(value, fa=self.fa)
 
+    def money_t(self, value) -> str:
+        return f"{format_num(value, fa=self.fa)} تومان"
 
-# فهرست فونت‌های نامزد و دلیل رد‌شدن فونت‌های نمایشیِ قدیمی در
-# ``amirhesab.core.fontcheck`` توضیح داده شده است.
-FONT_CANDIDATES = fontcheck.CANDIDATES
+    def date(self, jdate: str) -> str:
+        return fa_digits(jdate) if self.fa else str(jdate)
 
-FONT_FAMILY = fontcheck.FALLBACK_FAMILY
+    def text(self, value) -> str:
+        return fa_digits(value) if self.fa else str(value)
+
+    def today_label(self) -> str:
+        jy, jm, jd = jalali.today()
+        return jalali.pretty(jy, jm, jd, fa=self.fa)
+
+    def signed_money(self, value) -> str:
+        sign = "+" if int(value) > 0 else ("-" if int(value) < 0 else "")
+        return f"{sign}{format_num(abs(int(value)), fa=self.fa)}"
+
+# --------------------------------------------------------------- فونت و ثبت
+
+FONT_CANDIDATES = []
+FONT_FAMILY = ""
 FONT_NOTE = ""
 BASE_SIZE = 11
 
-
 def pick_font(root: tk.Misc) -> str:
-    """اولین فونت نصب‌شده‌ای که همهٔ نویسه‌های رابط را رسم می‌کند.
-
-    فقط چک‌کردن نام کافی نیست: فونتی که گلیف ارقام یا نشانه‌ها را ندارد، آن‌ها را
-    به فونت دیگری می‌سپارد و رابط دو‌فونتی و ناخوانا می‌شود. ``fontcheck`` پوشش
-    cmap را می‌خواند و در نهایت اگر هیچ فونتی تأیید نشد، Tahoma (همیشه نصب است)
-    انتخاب می‌شود.
+    """ اولین فونت نصب‌شده‌ای که همهٔ نویسه‌های رابط را رسم می‌کند.
+    
+    فقط چک‌کردن نام کافی نیست: فونتی که گلیف ارقام یا نشانه‌ها را ندارد،
+    آن‌ها را به فونت دیگری می‌سپارد و رابط دو‌فونتی و ناخوانا می‌شود.
+    ``fontcheck`` پوشش cmap را می‌خواند و در نهایت اگر هیچ فونتی تأیید نشد،
+    Tahoma (همیشه نصب است) انتخاب می‌شود.
     """
     global FONT_FAMILY, FONT_NOTE
     try:
@@ -108,21 +93,18 @@ def pick_font(root: tk.Misc) -> str:
     FONT_FAMILY, FONT_NOTE = fontcheck.choose_family(families, FONT_CANDIDATES)
     return FONT_FAMILY
 
-
 def font_status() -> str:
-    """خط وضعیت فونت برای نمایش در صفحهٔ تنظیمات."""
+    """ خط وضعیت فونت برای نمایش درصفحهٔ تنظیمات. """
     if not FONT_NOTE:
         return f"فونت برنامه: {FONT_FAMILY}"
     return f"فونت برنامه: {FONT_FAMILY} — {FONT_NOTE}"
 
-
 def font_warning() -> str:
-    """اگر فونت انتخابی تأیید نشده باشد پیام راهنما، وگرنه رشتهٔ خالی."""
+    """ اگر فونت انتخابی تأیید نشده باشد پیام راهنما، وگرنه رشتهٔ خالی. """
     if FONT_NOTE == fontcheck.COMPLETE or not FONT_NOTE:
         return ""
     return (f"فونت «{FONT_FAMILY}» تأیید نشد ({FONT_NOTE}). نصب فونت Vazirmatn "
             "(رایگان) همهٔ اعداد و نشانه‌ها را درست نشان می‌دهد.")
-
 
 def fonts() -> dict:
     base = (FONT_FAMILY, BASE_SIZE)
@@ -138,8 +120,9 @@ def fonts() -> dict:
         "money": (FONT_FAMILY, BASE_SIZE + 2, "bold"),
     }
 
-
 def apply(root: tk.Tk) -> ttk.Style:
+    # جهت پاراگراف راست‌به‌چپ برای همهٔ متن‌های نمایشی (یک بار برای همیشه).
+    rtl.install()
     # فونت همراه برنامه (Vazirmatn) اول فعال می‌شود تا روی هر ویندوزی — حتی بدون
     # هیچ فونت فارسی نصب‌شده — رابط یکدست و خوانا باشد.
     fontcheck.register_bundled()
@@ -169,20 +152,16 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.configure("Title.TLabel", background=COLORS["bg"], font=f["title"],
                     foreground=COLORS["text"])
     style.configure("CardTitle.TLabel", background=COLORS["card"], font=f["bold"])
-    style.configure("Muted.TLabel", background=COLORS["bg"], foreground=COLORS["muted"],
-                    font=f["small"])
-    style.configure("CardMuted.TLabel", background=COLORS["card"], foreground=COLORS["muted"],
-                    font=f["small"])
+    style.configure("Muted.TLabel", background=COLORS["bg"], foreground=COLORS["muted"], font=f["small"])
+    style.configure("CardMuted.TLabel", background=COLORS["card"], foreground=COLORS["muted"], font=f["small"])
     style.configure("Field.TLabel", background=COLORS["card"], font=f["small"],
                     foreground=COLORS["muted"])
     style.configure("Money.TLabel", background=COLORS["card"], font=f["money"],
                     foreground=COLORS["ok"])
     style.configure("MoneyBig.TLabel", background=COLORS["card"], font=f["big"],
                     foreground=COLORS["ok"])
-    style.configure("Bad.TLabel", background=COLORS["card"], foreground=COLORS["bad"],
-                    font=f["small"])
-    style.configure("Warn.TLabel", background=COLORS["card"], foreground=COLORS["warn"],
-                    font=f["small"])
+    style.configure("Bad.TLabel", background=COLORS["card"], foreground=COLORS["bad"], font=f["small"])
+    style.configure("Warn.TLabel", background=COLORS["card"], foreground=COLORS["warn"], font=f["small"])
     style.configure("Stat.TLabel", background=COLORS["card"], font=f["huge"],
                     foreground=COLORS["text"])
     style.configure("StatTitle.TLabel", background=COLORS["card"], font=f["base"],
@@ -208,6 +187,7 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.configure("TEntry", fieldbackground="white", padding=6, borderwidth=1,
                     relief="solid", insertwidth=2)
     style.map("TEntry", bordercolor=[("focus", COLORS["primary"])])
+
     style.configure("Bad.TEntry", bordercolor=COLORS["bad"])
 
     style.configure("TCombobox", fieldbackground="white", padding=4, arrowsize=14)
@@ -217,8 +197,7 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.map("TCheckbutton", background=[("active", COLORS["card"])])
 
     style.configure("Treeview", background="white", fieldbackground="white",
-                    foreground=COLORS["text"], rowheight=28, font=f["base"],
-                    borderwidth=0)
+                    foreground=COLORS["text"], rowheight=28, font=f["base"], borderwidth=0)
     style.map("Treeview", background=[("selected", COLORS["sel"])],
               foreground=[("selected", COLORS["text"])])
     style.configure("Treeview.Heading", background="#e8eef5", foreground=COLORS["text"],
@@ -226,8 +205,8 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.map("Treeview.Heading", background=[("active", "#dbe4ee")])
 
     style.configure("TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(6, 6, 6, 0))
-    style.configure("TNotebook.Tab", padding=(16, 9), font=f["tab"], background="#dde5ee",
-                    foreground=COLORS["muted"])
+    style.configure("TNotebook.Tab", padding=(16, 9), font=f["tab"],
+                    background="#dde5ee", foreground=COLORS["muted"])
     style.map("TNotebook.Tab",
               background=[("selected", COLORS["card"]), ("active", "#e8eef5")],
               foreground=[("selected", COLORS["primary"])])
@@ -278,56 +257,9 @@ def apply(root: tk.Tk) -> ttk.Style:
     return style
 
 
-# --------------------------------------------------------------- قالب اعداد
-
-class Fmt:
-    """قالب‌بندی متن‌ها بر اساس تنظیم «اعداد فارسی»."""
-
-    def __init__(self, store):
-        self.store = store
-
-    @property
-    def fa(self) -> bool:
-        try:
-            return self.store.use_fa_digits()
-        except Exception:
-            return True
-
-    def num(self, value) -> str:
-        return format_num(value, fa=self.fa)
-
-    def qty(self, value) -> str:
-        return format_num(value, fa=self.fa)
-
-    def money(self, value) -> str:
-        return format_num(value, fa=self.fa)
-
-    def money_t(self, value) -> str:
-        return f"{format_num(value, fa=self.fa)} تومان"
-
-    def date(self, jdate: str) -> str:
-        return fa_digits(jdate) if self.fa else str(jdate)
-
-    def text(self, value) -> str:
-        return fa_digits(value) if self.fa else str(value)
-
-    def today_label(self) -> str:
-        jy, jm, jd = jalali.today()
-        return jalali.pretty(jy, jm, jd, fa=self.fa)
-
-    def signed_money(self, value) -> str:
-        sign = "+" if int(value) > 0 else ("-" if int(value) < 0 else "")
-        return f"{sign}{format_num(abs(int(value)), fa=self.fa)}"
-
-
-def parse_money(text, default=0) -> int:
-    value = parse_int(text, default)
-    return default if value is None else int(value)
-
-
 def field_box(parent, label: str, widget, row: int = 0, col: int = 0,
               padx: int = 6, pady: int = 4, style: str = "Card.TFrame", hint: str = ""):
-    """برچسب کوچک بالای فیلد با چیدمان راست‌به‌چپ."""
+    """ برچسب کوچک بالای فیلد با چیدمان راست‌به‌چپ. """
     box = ttk.Frame(parent, style=style)
     box.grid(row=row, column=col, sticky="ew", padx=padx, pady=pady)
     ttk.Label(box, text=label, style="Field.TLabel" if style == "Card.TFrame" else "Muted.TLabel"
@@ -339,9 +271,9 @@ def field_box(parent, label: str, widget, row: int = 0, col: int = 0,
 
 
 def rtl_entry(parent, width: int = 12, **kw) -> tk.Entry:
-    """ورودی ساده با متن راست‌چین (برای اعداد و نام‌های فارسی)."""
+    """ ورودی ساده با متن راست‌چین (برای اعداد و نام‌های فارسی). """
     kw.setdefault("justify", "right")
     kw.setdefault("bd", 1)
     kw.setdefault("relief", "solid")
     kw.setdefault("highlightthickness", 0)
-    return tk.Entry(parent, width=width, font=fonts()["base"], **kw)
+    return tk.Entry(parent, width=width, font=fonts()["base"], **kw)

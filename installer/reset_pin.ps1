@@ -1,4 +1,4 @@
-# بازنشانی رمز ورود برنامه حسابداری و انبارداری امیر
+﻿# بازنشانی رمز ورود برنامه حسابداری و انبارداری امیر
 # اجرا:  روی فایل «بازنشانی-رمز.cmd» دوبار کلیک کنید
 #
 # این اسکریپت فقط «رمز ورود» را پاک می‌کند؛ کالاها، فاکتورها، خدمات، هزینه‌ها و
@@ -14,18 +14,18 @@ if (Test-Path $installed) { $exe = $installed }
 elseif (Test-Path $portable) { $exe = $portable }
 
 Write-Host ''
-Write-Host '  بازنشانی رمز ورود برنامه حسابداری و انبارداری امیر' -ForegroundColor Cyan
+Write-Host '  Reset the login PIN - Amir Warehouse & Accounting' -ForegroundColor Cyan
 Write-Host '  ------------------------------------------------' -ForegroundColor DarkGray
 
 if (-not $exe) {
-    Write-Host '  برنامه روی این رایانه پیدا نشد.' -ForegroundColor Red
-    Write-Host '  اول برنامه را نصب کنید، بعد این فایل را اجرا کنید.' -ForegroundColor Yellow
+    Write-Host '  The app was not found on this computer.' -ForegroundColor Red
+    Write-Host '  Install the app first, then run this file again.' -ForegroundColor Yellow
     exit 1
 }
 
-$answer = Read-Host '  رمز ورود پاک شود؟ (بله / خیر)'
+$answer = Read-Host '  Remove the login PIN? (yes / no)'
 if ($answer -notmatch '^(b|B|y|Y|ب|بله|آری|a|A)') {
-    Write-Host '  کاری انجام نشد.' -ForegroundColor DarkGray
+    Write-Host '  Nothing was changed.' -ForegroundColor DarkGray
     exit 0
 }
 
@@ -37,8 +37,8 @@ $process = Start-Process -FilePath $exe -ArgumentList '--reset-pin' -Wait -PassT
 if (Test-Path $out) {
     Get-Content -Raw -Encoding UTF8 $out | Write-Host
 } else {
-    Write-Host "  نتیجهٔ اجرا: کد $($process.ExitCode)" -ForegroundColor Yellow
+    Write-Host "  Exit code: $($process.ExitCode)" -ForegroundColor Yellow
 }
-Write-Host '  حالا برنامه را باز کنید؛ بدون رمز وارد می‌شود.' -ForegroundColor Green
-Write-Host '  (اطلاعات فروشگاه دست‌نخورده باقی مانده است.)' -ForegroundColor Green
+Write-Host '  Now open the app; it starts without a PIN.' -ForegroundColor Green
+Write-Host '  (Your shop data is unchanged.)' -ForegroundColor Green
 Write-Host ''

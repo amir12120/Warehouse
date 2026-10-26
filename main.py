@@ -951,10 +951,11 @@ def main(argv=None) -> int:
         finally:
             database.close()
         if had_pin:
-            _emit("رمز ورود پاک شد. از این به بعد برنامه بدون رمز باز می‌شود.\n"
-                  "اطلاعات فروشگاه (کالاها، فاکتورها، خدمات و هزینه‌ها) پاک نشد.")
+            _emit("The login PIN was removed. The app now starts without a PIN.\n"
+                  "Your shop data (products, invoices, services and expenses) "
+                  "was not touched.")
         else:
-            _emit("برای این برنامه رمزی گذاشته نشده بود.")
+            _emit("No login PIN was set for this app.")
         return 0
 
     if options["selftest_core"]:

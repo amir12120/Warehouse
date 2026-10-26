@@ -5,13 +5,14 @@ $ErrorActionPreference = 'Continue'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $AppName = 'برنامه حسابداری و انبارداری امیر'
+$AppNameConsole = 'Amir Hesab (Warehouse & Accounting)'
 $Slug = 'AmirHesab'
 $Target = Join-Path $env:LOCALAPPDATA "Programs\$Slug"
 $DataDir = Join-Path $env:LOCALAPPDATA $Slug
 $ShortcutNames = @('حسابداری و انبارداری امیر', 'AmirHesab')
 
 Write-Host ""
-Write-Host "=== حذف $AppName ===" -ForegroundColor Yellow
+Write-Host "=== Uninstalling $AppNameConsole ===" -ForegroundColor Yellow
 Write-Host ""
 
 Get-Process -Name 'AmirHesab' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -19,7 +20,7 @@ Get-Process -Name 'AmirHesab' -ErrorAction SilentlyContinue | ForEach-Object {
 }
 Start-Sleep -Milliseconds 400
 
-Write-Host "   حذف میانبرها..." -ForegroundColor Cyan
+Write-Host "   Removing shortcuts..." -ForegroundColor Cyan
 $folders = @(
     (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
     ([Environment]::GetFolderPath('Desktop'))
@@ -33,24 +34,24 @@ foreach ($folder in $folders) {
     }
 }
 
-Write-Host "   حذف ثبت برنامه در ویندوز..." -ForegroundColor Cyan
+Write-Host "   Removing the Windows registration..." -ForegroundColor Cyan
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Slug"
 if (Test-Path $uninstallKey) { Remove-Item $uninstallKey -Recurse -Force }
 
 Write-Host ""
-Write-Host "   اطلاعات فروشگاه (کالاها، فاکتورها، سودها و پشتیبان‌ها) اینجا است:" -ForegroundColor Yellow
+Write-Host "   Your shop data (products, invoices, profits, backups) is here:" -ForegroundColor Yellow
 Write-Host "   $DataDir" -ForegroundColor Yellow
-$answer = Read-Host 'این اطلاعات هم پاک شود؟ (خیر = نگه‌داری برای نصب بعدی) [بله/خیر]'
-if ($answer -match '^(b|B|y|Y|ب|بله|آری)') {
+$answer = Read-Host 'Delete this data too? (no = keep it for a later install) [yes/no]'
+if ($answer -match '^(y|Y|yes|YES|ب|بله|آری)') {
     if (Test-Path $DataDir) {
         Remove-Item $DataDir -Recurse -Force -ErrorAction SilentlyContinue
-        Write-Host "   اطلاعات پاک شد." -ForegroundColor Red
+        Write-Host "   Data deleted." -ForegroundColor Red
     }
 } else {
-    Write-Host "   اطلاعات نگه داشته شد. (پیشنهاد: از پوشه یک نسخهٔ پشتیبان بگیرید)" -ForegroundColor Green
+    Write-Host "   Data kept. (Tip: keep a backup copy of that folder.)" -ForegroundColor Green
 }
 
-Write-Host "   حذف فایل‌های برنامه..." -ForegroundColor Cyan
+Write-Host "   Removing program files..." -ForegroundColor Cyan
 if (Test-Path $Target) {
     # پوشه چند لحظه بعد پاک می‌شود تا خود فایل حذف هم پاک شود
     Start-Process -FilePath 'cmd.exe' `
@@ -59,5 +60,5 @@ if (Test-Path $Target) {
 }
 
 Write-Host ""
-Write-Host "   ✅ برنامه حذف شد." -ForegroundColor Green
+Write-Host "   [OK] The app was removed." -ForegroundColor Green
 Start-Sleep -Seconds 1

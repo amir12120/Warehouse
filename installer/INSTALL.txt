@@ -1,0 +1,55 @@
+Amir Warehouse & Accounting - Installation Guide
+=================================================
+
+System requirements
+  - Windows 10 or Windows 11 (64-bit)
+  - No Python, no internet connection and no administrator rights needed
+
+Install (easiest way)
+  1. Extract the whole zip file to a folder (do not run install.cmd from inside the zip).
+  2. Double-click install.cmd.
+  3. Wait for the message "Installation finished successfully".
+  4. The shortcut "Amir Hesab" is created on the Desktop and in the Start menu.
+
+Update an existing installation
+  - From inside the app: Settings tab -> "Check and update".
+    The app downloads the new version, installs it silently and restarts.
+  - Or run install.cmd from a newer package: the installer backs up your data
+    first, then replaces only the program files. Your database is untouched.
+
+Portable use (no installation)
+  Open the "app" folder and run AmirHesab.exe.
+
+Data location
+  %LOCALAPPDATA%\AmirHesab
+  Products, invoices, services, expenses and the backups folder live there.
+  To move to another computer, copy that folder (or a backup file).
+
+Login PIN
+  Settings tab -> "Login PIN" card -> "Set PIN". Only digits, at least 4.
+  If you forget the PIN, double-click "reset-pin.cmd" (installed next to the app).
+  The PIN is removed; your shop data is not changed.
+
+Uninstall
+  Double-click uninstall.cmd, or use
+  Windows Settings -> Apps -> Amir Warehouse & Accounting -> Uninstall.
+  You are asked whether to delete your shop data; the default is to keep it.
+
+Backups
+  Settings tab: "Backup now", CSV exports for inventory, sales, services/expenses.
+  The app also creates a daily backup automatically when it starts.
+
+Common tasks
+  - Purchase invoice: "Purchase" tab. Products and quantities are added to stock
+    as soon as the invoice is saved; invoice numbers are generated automatically.
+  - Sales invoice: "Sales" tab. Type part of a product name ("bulb" / "کالگی") to
+    get every matching product; type part of a customer name to pick the exact
+    customer account the invoice is added to.
+  - Cash box: "Cash box" tab. Pick a customer, then receive part of the balance,
+    settle the whole account, or add credit to the account.
+  - Edit or delete any cash-box row from the same page (double-click a row).
+  - Edit/delete invoices: "Invoice history" tab -> select -> Edit / Delete.
+    Stock and monthly profit are corrected automatically.
+  - Services and expenses: "Services & expenses" tab; edit or delete any row.
+  - Multiple warehouses: "Warehouses" tab (new warehouse, default warehouse,
+    transfer between warehouses, stock counting, reorder levels).

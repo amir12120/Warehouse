@@ -118,6 +118,7 @@ Copy-Item -Path (Join-Path $root 'dist\AmirHesab\*') -Destination (Join-Path $re
 Copy-Utf8Bom (Join-Path $root 'installer\uninstall.ps1') (Join-Path $release 'uninstall.ps1')
 Copy-Utf8Bom (Join-Path $root 'installer\reset_pin.ps1') (Join-Path $release 'reset_pin.ps1')
 Copy-Utf8Bom (Join-Path $root 'installer\README-نصب.txt') (Join-Path $release 'README-نصب.txt')
+Copy-Item (Join-Path $root 'installer\INSTALL.txt') $release -Force
 Copy-Item (Join-Path $root 'installer\install.cmd') $release -Force
 Copy-Item (Join-Path $root 'installer\uninstall.cmd') $release -Force
 Copy-Item (Join-Path $root 'installer\بازنشانی-رمز.cmd') $release -Force

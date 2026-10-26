@@ -10,8 +10,10 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
 
 $AppName = 'برنامه حسابداری و انبارداری امیر'
+# نام انگلیسی فقط برای پیام‌های کنسول؛ پنجرهٔ cmd فارسی را درست نشان نمی‌دهد.
+$AppNameConsole = 'Amir Hesab (Warehouse & Accounting)'
 $Slug = 'AmirHesab'
-$Version = '1.4.0'
+$Version = '1.6.0'
 $Source = Join-Path $PSScriptRoot 'app'
 $Target = Join-Path $env:LOCALAPPDATA "Programs\$Slug"
 $DataDir = Join-Path $env:LOCALAPPDATA $Slug
@@ -69,17 +71,17 @@ if ($IsUpdate) {
 Write-Host ""
 Write-Host "===============================================" -ForegroundColor Green
 if ($IsUpdate) {
-    Write-Host "   به‌روزرسانی $AppName" -ForegroundColor Green
+    Write-Host "   UPDATING $AppNameConsole" -ForegroundColor Green
 } else {
-    Write-Host "   نصب $AppName" -ForegroundColor Green
+    Write-Host "   INSTALLING $AppNameConsole" -ForegroundColor Green
 }
 Write-Host "===============================================" -ForegroundColor Green
 Write-Host ""
 
 if (-not (Test-Path (Join-Path $Source 'AmirHesab.exe'))) {
-    Write-Host "پوشهٔ «app» در کنار این فایل نصب پیدا نشد." -ForegroundColor Red
-    Write-Host "کل پوشهٔ بستهٔ نصب را از حالت zip خارج کنید و دوباره امتحان کنید." -ForegroundColor Red
-    if (-not $Silent) { Read-Host "برای بستن Enter بزنید" }
+    Write-Host 'The "app" folder was not found next to this installer.' -ForegroundColor Red
+    Write-Host "Please extract the whole setup zip first, then run install.cmd again." -ForegroundColor Red
+    if (-not $Silent) { Read-Host "Press Enter to close" }
     exit 1
 }
 
@@ -90,17 +92,17 @@ Get-Process -Name 'AmirHesab' -ErrorAction SilentlyContinue | ForEach-Object {
 Start-Sleep -Milliseconds 400
 
 if ($IsUpdate) {
-    Write-Step "نسخهٔ فعلی: $OldVersion  →  نسخهٔ جدید: $Version"
-    Write-Step 'گرفتن پشتیبان از اطلاعات شما (قبل از تعویض فایل‌های برنامه)'
+    Write-Step "Current version: $OldVersion  ->  New version: $Version"
+    Write-Step 'Backing up your data (before replacing the program files)'
     $snapshot = Backup-DataBeforeUpdate
     if ($snapshot) {
-        Write-Host "   پشتیبان اطلاعات: $snapshot" -ForegroundColor Yellow
+        Write-Host "   Data backup: $snapshot" -ForegroundColor Yellow
     } else {
-        Write-Host "   (اطلاعاتی برای پشتیبان‌گیری پیدا نشد؛ احتمالا هنوز چیزی ثبت نشده است)" -ForegroundColor Yellow
+        Write-Host "   (No data found to back up; nothing has been recorded yet.)" -ForegroundColor Yellow
     }
 }
 
-Write-Step "کپی فایل‌های برنامه در: $Target"
+Write-Step "Copying program files to: $Target"
 if (-not (Test-Path $Target)) { New-Item -ItemType Directory -Path $Target | Out-Null }
 Copy-Item -Path (Join-Path $Source '*') -Destination $Target -Recurse -Force
 Copy-Item -Path (Join-Path $PSScriptRoot 'uninstall.ps1') -Destination $Target -Force
@@ -112,17 +114,17 @@ foreach ($extra in @('reset_pin.ps1', 'بازنشانی-رمز.cmd')) {
 
 $exePath = Join-Path $Target 'AmirHesab.exe'
 
-Write-Step 'ساخت میانبر در منوی شروع'
+Write-Step 'Creating the Start-menu shortcut'
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 $okStart = New-Shortcut -Folder $startMenu -TargetPath $exePath -WorkingDir $Target `
     -IconPath $exePath -Description $AppName
 
-Write-Step 'ساخت میانبر روی صفحهٔ دسکتاپ'
+Write-Step 'Creating the desktop shortcut'
 $desktop = [Environment]::GetFolderPath('Desktop')
 $okDesktop = New-Shortcut -Folder $desktop -TargetPath $exePath -WorkingDir $Target `
     -IconPath $exePath -Description $AppName
 
-Write-Step 'ثبت برنامه در فهرست «برنامه‌ها و ویژگی‌ها» ویندوز'
+Write-Step 'Registering the app in Windows "Apps & features"'
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Slug"
 if (-not (Test-Path $uninstallKey)) { New-Item -Path $uninstallKey -Force | Out-Null }
 Set-ItemProperty -Path $uninstallKey -Name 'DisplayName' -Value $AppName
@@ -138,31 +140,31 @@ Set-ItemProperty -Path $uninstallKey -Name 'EstimatedSize' -Value 32000 -Type DW
 
 Write-Host ""
 if ($IsUpdate) {
-    Write-Host "   ✅ به‌روزرسانی کامل شد." -ForegroundColor Green
+    Write-Host "   [OK] Update finished successfully." -ForegroundColor Green
 } else {
-    Write-Host "   ✅ نصب کامل شد." -ForegroundColor Green
+    Write-Host "   [OK] Installation finished successfully." -ForegroundColor Green
 }
 if ($okDesktop -or $okStart) {
-    Write-Host "   میانبر «$ShortcutName» ساخته شد (دسکتاپ و منوی شروع)." -ForegroundColor Green
+    Write-Host "   Shortcut created on the Desktop and in the Start menu." -ForegroundColor Green
 } else {
-    Write-Host "   میانبر ساخته نشد، ولی برنامه نصب شد؛ از فایل زیر اجرا کنید:" -ForegroundColor Yellow
+    Write-Host "   The shortcut could not be created, but the app is installed. Run:" -ForegroundColor Yellow
     Write-Host "   $exePath" -ForegroundColor Yellow
 }
 Write-Host ""
-Write-Host "   اطلاعات فروشگاه شما در این پوشه نگه‌داری می‌شود:" -ForegroundColor Yellow
+Write-Host "   Your shop data is stored in this folder:" -ForegroundColor Yellow
 Write-Host "   $DataDir" -ForegroundColor Yellow
 if ($IsUpdate) {
-    Write-Host "   این پوشه دست‌نخورده باقی مانده است؛ فقط فایل‌های خود برنامه عوض شد." -ForegroundColor Yellow
-    Write-Host "   اولین بار که برنامه باز شود، اگر لازم باشد ساختار اطلاعات را" -ForegroundColor Yellow
-    Write-Host "   خودکار به‌روز می‌کند و قبلش یک پشتیبان می‌گیرد." -ForegroundColor Yellow
+    Write-Host "   That folder was left untouched; only the program files were replaced." -ForegroundColor Yellow
+    Write-Host "   On first launch the app upgrades the data structure if needed" -ForegroundColor Yellow
+    Write-Host "   and takes a backup first." -ForegroundColor Yellow
 }
 Write-Host ""
 if (-not $Silent) {
-    $answer = Read-Host 'همین حالا برنامه اجرا شود؟ (بله / خیر)'
+    $answer = Read-Host 'Start the app now? (yes / no)'
     Write-Host ''
-    if ($answer -match '^(b|B|y|Y|ب|بله|آری)') {
+    if ($answer -match '^(y|Y|yes|YES|ب|بله|آری)') {
         Start-Process $exePath
-        Write-Host "برنامه باز شد." -ForegroundColor Green
+        Write-Host "The app was started." -ForegroundColor Green
     }
 }
 exit 0

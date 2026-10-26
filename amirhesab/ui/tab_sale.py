@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Optional
 from ..core import jalali
 from ..core.services import InsufficientStock, StoreError
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, Dialog, LineEditDialog, MoneyEntry, ProductPicker,
-                      QtyEntry, SortableTree, confirm, error, info, warn)
+from .widgets import (Card, DateEntry, Dialog, LineEditDialog, MoneyEntry, PartyPicker,
+                      ProductPicker, QtyEntry, SortableTree, confirm, error, info, warn)
 
 
 class SaleTab(ttk.Frame):
@@ -44,9 +44,12 @@ class SaleTab(ttk.Frame):
         self.date = DateEntry(row, width=13)
         self.date.pack(side="right", padx=(0, 14))
         ttk.Label(row, text="خریدار:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.party_entry = tk.Entry(row, width=20, justify="right", font=fonts()["base"],
-                                    bd=1, relief="solid", highlightthickness=0, bg="white")
-        self.party_entry.pack(side="right", padx=(0, 14), ipady=3)
+        # با نوشتن بخشی از نام مشتری، فهرست مشتریان هم‌نام باز می‌شود تا فاکتور
+        # به حساب همان مشتری ثبت شود.
+        self.party_picker = PartyPicker(row, self.store, self.fmt, kind="customer",
+                                        width=22, allow_free=True,
+                                        on_change=self._party_changed)
+        self.party_picker.pack(side="right", padx=(0, 14))
         ttk.Label(row, text="توضیح:", style="Field.TLabel").pack(side="right", padx=(0, 4))
         self.note_entry = tk.Entry(row, width=24, justify="right", font=fonts()["base"],
                                    bd=1, relief="solid", highlightthickness=0, bg="white")
@@ -62,6 +65,10 @@ class SaleTab(ttk.Frame):
         self.mode_label.pack(side="left")
 
         # انبار مبدأ: کالا از کدام انبار فروخته می‌شود
+        self.party_hint = ttk.Label(card.body, text="", style="CardMuted.TLabel",
+                                    justify="right")
+        self.party_hint.pack(anchor="e", fill="x", pady=(8, 0))
+
         wh_row = ttk.Frame(card.body, style="Card.TFrame")
         wh_row.pack(fill="x", pady=(10, 0))
         ttk.Label(wh_row, text="انبار مبدأ:", style="Field.TLabel").pack(
@@ -90,6 +97,35 @@ class SaleTab(ttk.Frame):
         self._paid_touched = False
         self.paid_entry.bind("<KeyRelease>", lambda e: self._paid_changed(), add="+")
         self.paid_entry.bind("<FocusOut>", lambda e: self._paid_changed(), add="+")
+
+    def _party_changed(self, party):
+        """راهنمای حساب مشتریِ انتخاب‌شده (مانده و وضعیت حساب)."""
+        if not hasattr(self, "party_hint"):
+            return
+        if party:
+            balance = int(party.get("balance") or 0)
+            if balance > 0:
+                state = f"از او {self.fmt.money_t(balance)} طلب داریم"
+            elif balance < 0:
+                state = f"به او {self.fmt.money_t(-balance)} بدهکاریم"
+            else:
+                state = "حسابش تسویه است"
+            self.party_hint.configure(
+                text=f"حساب «{party.get('name')}»: {state} — فاکتور به همین حساب اضافه می‌شود.",
+                foreground=COLORS["muted"])
+            return
+        text = self.party_picker.text() if hasattr(self, "party_picker") else ""
+        if text and getattr(self.party_picker, "matches", None):
+            self.party_hint.configure(
+                text="چند مشتری با این نام پیدا شد؛ یکی را از فهرست انتخاب کن تا فاکتور "
+                     "به حساب همان مشتری ثبت شود.",
+                foreground=COLORS["warn"])
+        elif text:
+            self.party_hint.configure(
+                text="این نام در فهرست مشتریان نیست؛ با ثبت فاکتور، حساب تازه‌ای برایش ساخته می‌شود.",
+                foreground=COLORS["warn"])
+        else:
+            self.party_hint.configure(text="", foreground=COLORS["muted"])
 
     def _build_editor(self):
         card = Card(self, "کالای فروشی")
@@ -437,7 +473,8 @@ class SaleTab(ttk.Frame):
         self.paid_entry.set_value(0)
         self.save_button.configure(text="✅ ثبت فاکتور فروش")
         self._render_lines()
-        self.party_entry.delete(0, "end")
+        self.party_picker.clear()
+        self._party_changed(None)
         self.note_entry.delete(0, "end")
         self.date.set_today()
         self.clear_editor()
@@ -449,8 +486,8 @@ class SaleTab(ttk.Frame):
         if not invoice or invoice["kind"] != "sell":
             return
         self.date.set(*jalali.to_jalali(_dt.date.fromisoformat(invoice["gdate"])))
-        self.party_entry.delete(0, "end")
-        self.party_entry.insert(0, invoice["party"] or "")
+        self.party_picker.set_name(invoice["party"] or "")
+        self._party_changed(self.party_picker.selected)
         self.note_entry.delete(0, "end")
         self.note_entry.insert(0, invoice["note"] or "")
         self.lines = []
@@ -504,18 +541,19 @@ class SaleTab(ttk.Frame):
         allow_negative = any(line["allow_negative"] for line in self.lines)
         wh_id = self._selected_warehouse_id()
         paid = self.paid_entry.get_value(0) or 0
+        party = self.party_picker.text()
         try:
             if self.editing_id:
                 result = self.store.update_invoice(
                     self.editing_id, items, date[0], date[1], date[2],
-                    party=self.party_entry.get().strip(),
+                    party=party,
                     note=self.note_entry.get().strip(), allow_negative=allow_negative,
                     warehouse_id=wh_id, paid=paid)
                 action = "ویرایش شد"
             else:
                 result = self.store.add_sale(
                     items, date[0], date[1], date[2],
-                    party=self.party_entry.get().strip(),
+                    party=party,
                     note=self.note_entry.get().strip(),
                     allow_negative=allow_negative, warehouse_id=wh_id, paid=paid)
                 action = "ثبت شد"
@@ -525,13 +563,13 @@ class SaleTab(ttk.Frame):
                     if self.editing_id:
                         result = self.store.update_invoice(
                             self.editing_id, items, date[0], date[1], date[2],
-                            party=self.party_entry.get().strip(),
+                            party=party,
                             note=self.note_entry.get().strip(), allow_negative=True,
                             warehouse_id=wh_id, paid=paid)
                     else:
                         result = self.store.add_sale(
                             items, date[0], date[1], date[2],
-                            party=self.party_entry.get().strip(),
+                            party=party,
                             note=self.note_entry.get().strip(), allow_negative=True,
                             warehouse_id=wh_id, paid=paid)
                     action = "ثبت شد" if not self.editing_id else "ویرایش شد"
@@ -577,6 +615,7 @@ class SaleTab(ttk.Frame):
         self._update_number_label()
         self._render_lines()
         self.picker.refresh_selection()
+        self.party_picker.reload()
 
     def _load_warehouses(self):
         """پر کردن فهرست انبارها و انتخاب انبار پیش‌فرض."""

@@ -1169,6 +1169,44 @@ class Store:
                 self._sync_invoice_paid(int(invoice_id))
         return row
 
+    def update_payment(self, payment_id: int, amount: int, jy: int, jm: int, jd: int,
+                       party: Optional[str] = None, method: Optional[str] = None,
+                       note: Optional[str] = None) -> Dict[str, Any]:
+        """ویرایش یک دریافت/پرداخت دستیِ دفتر صندوق (مبلغ، تاریخ، روش، طرف حساب)."""
+        row = self.payment(payment_id)
+        if not row:
+            raise StoreError("این گردش صندوق پیدا نشد.")
+        if row["source"] in ("settled", "invoice"):
+            raise StoreError(
+                "این گردش همراه یک فاکتور ثبت شده است؛ برای اصلاحش همان فاکتور را "
+                "ویرایش کن یا مبلغ دریافتی/پرداختی را در فرم فاکتور درست کن.")
+        try:
+            value = int(amount or 0)
+        except (TypeError, ValueError):
+            raise StoreError("مبلغ باید عدد باشد.")
+        if value <= 0:
+            raise StoreError("مبلغ باید بزرگ‌تر از صفر باشد.")
+        method = method or str(row.get("method") or "cash")
+        if method not in PAYMENT_METHODS:
+            method = "cash"
+        name = self._clean_party_name(party if party is not None else row.get("party") or "")
+        if not name and row["source"] in ("receive", "pay"):
+            raise StoreError("نام طرف حساب را وارد کنید.")
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+        norm = normalize_key(name)
+        new_note = (str(row.get("note") or "") if note is None else str(note).strip())
+        with self._tx():
+            if name and norm != str(row.get("party_norm") or ""):
+                self._ensure_party(name, "customer" if row["direction"] == "in"
+                                   else "supplier")
+            self._x(
+                "UPDATE payments SET amount=?, gdate=?, jdate=?, jyear=?, jmonth=?, "
+                "party=?, party_norm=?, method=?, note=? WHERE id=?",
+                (value, gdate, jdate, int(jy), int(jm), name, norm, method, new_note,
+                 int(payment_id)))
+        return self.payment(int(payment_id)) or {}
+
     def list_payments(self, party_norm: Optional[str] = None,
                       from_iso: Optional[str] = None, to_iso: Optional[str] = None,
                       limit: int = 1000) -> List[Dict[str, Any]]:
