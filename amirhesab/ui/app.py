@@ -12,6 +12,7 @@ from tkinter import ttk
 from typing import Any, Dict, Optional
 
 from .. import APP_NAME, VERSION
+from ..core import printing
 from ..core.services import Store
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
 from .widgets import Dialog, ScrollPage, confirm, error, info, make_scroll_tree, warn
@@ -268,8 +269,9 @@ class AmirApp:
         is_sell = invoice["kind"] == "sell"
         title = (f"فاکتور {'فروش' if is_sell else 'خرید'} — شمارهٔ "
                  f"{invoice['invoice_no'] or '—'}")
-        dlg = Dialog(self.root, title)
-        dlg.geometry("1000x580")
+        # ارتفاع از روی محتوا حساب می‌شود (و در Dialog.show به اندازهٔ صفحه
+        # محدود می‌گردد) تا دکمه‌های پایین هیچ‌وقت بیرون از پنجره نمانند.
+        dlg = Dialog(self.root, title, width=1080)
 
         info_text = (
             f"تاریخ: {self.fmt.date(invoice['jdate'])}   •   "
@@ -277,6 +279,16 @@ class AmirApp:
             f"شمارهٔ فاکتور: {invoice['invoice_no'] or '—'}   •   "
             f"جمع: {self.fmt.money_t(invoice['total'])}")
         ttk.Label(dlg.body, text=info_text, style="Card.TLabel").pack(anchor="e")
+        extra_bits = []
+        if int(invoice.get("discount") or 0):
+            extra_bits.append(f"تخفیف: {self.fmt.money_t(invoice['discount'])}")
+        if int(invoice.get("shipping") or 0):
+            extra_bits.append(f"هزینهٔ ارسال: {self.fmt.money_t(invoice['shipping'])}")
+        if int(invoice.get("paid") or 0):
+            extra_bits.append(f"دریافتی نقدی: {self.fmt.money_t(invoice['paid'])}")
+        if extra_bits:
+            ttk.Label(dlg.body, text="   •   ".join(extra_bits),
+                      style="CardMuted.TLabel").pack(anchor="e", pady=(4, 0))
         if is_sell:
             ttk.Label(dlg.body,
                       text=(f"قیمت خرید اقلام: {self.fmt.money_t(invoice['total_cost'])}   •   "
@@ -305,12 +317,20 @@ class AmirApp:
                 self.fmt.money(line["total"]),
                 self.fmt.money(line["profit"]) if is_sell else "—"))
 
+        def _print_invoice():
+            try:
+                printing.print_invoice(invoice, lines, self.store, self.fmt)
+            except Exception as exc:  # noqa: BLE001
+                error(dlg, "چاپ ممکن نشد", str(exc))
+
+        ttk.Button(dlg.footer, text="🖶 چاپ با جزئیات", style="Primary.TButton",
+                   command=_print_invoice).pack(side="left")
         ttk.Button(dlg.footer, text="🗑 حذف این فاکتور", style="Danger.TButton",
                    command=lambda: self._delete_from_dialog(dlg, invoice)
-                   ).pack(side="left")
-        ttk.Button(dlg.footer, text="✏️ ویرایش این فاکتور", style="Primary.TButton",
-                   command=lambda: self._edit_from_dialog(dlg, invoice)
                    ).pack(side="left", padx=6)
+        ttk.Button(dlg.footer, text="✏️ ویرایش این فاکتور",
+                   command=lambda: self._edit_from_dialog(dlg, invoice)
+                   ).pack(side="left")
         dlg.add_buttons(ok_text="بستن", cancel_text=None)
         dlg.show()
 

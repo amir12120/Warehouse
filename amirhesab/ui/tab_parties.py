@@ -337,11 +337,19 @@ class StatementDialog(Dialog):
     """صورت‌حساب و گردش حساب یک طرف حساب با چاپ و خروجی فایل."""
 
     def __init__(self, parent, store, fmt, party_name: str):
-        super().__init__(parent, f"صورت‌حساب — {party_name}", width=1020, height=650)
+        super().__init__(parent, f"صورت‌حساب — {party_name}", width=1100, height=690)
         self.store = store
         self.fmt = fmt
         self.party_name = party_name
         self.statement: Dict[str, Any] = {}
+        # پنجرهٔ گردش حساب محتوای بلندی دارد (فهرست + اقلام + دکمه‌ها).
+        # قابل تغییر اندازه باشد تا کاربر بتواند بزرگ‌ترش کند.
+        self.resizable(True, True)
+        self.minsize(940, 540)
+        # نوار پایین (چاپ/ذخیره/CSV/بستن) اول جا می‌گیرد؛ وگرنه در ارتفاع
+        # کم به یک خط نازک تبدیل می‌شود و دکمه‌ها کاملاً ناپدید می‌شوند.
+        self.footer.pack_forget()
+        self.footer.pack(side="bottom", fill="x", before=self.body)
 
         toolbar = ttk.Frame(self.body, style="Card.TFrame")
         toolbar.pack(fill="x", pady=(0, 8))
@@ -376,20 +384,21 @@ class StatementDialog(Dialog):
             {"key": "balance", "title": "مانده", "width": 140, "anchor": "center",
              "sort": "balance_raw", "numeric": True},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
-        ], height=11, on_select=self._show_row)
-        self.tree.pack(fill="both", expand=True)
+        ], height=9, on_select=self._show_row)
         self.tree.tree.tag_configure("debit", foreground=COLORS["ok"])
         self.tree.tree.tag_configure("credit", foreground=COLORS["bad"])
 
-        # اقلام فاکتورِ انتخاب‌شده — بدون عوض کردن صفحه، جزئیات هر سند دیده می‌شود
+        # اقلام فاکتورِ انتخاب‌شده — بدون عوض کردن صفحه، جزئیات هر سند دیده می‌شود.
+        # این قاب قبل از جدول pack می‌شود تا همیشه جای خودش را نگه دارد و
+        # جدول (که کشسان است) فضای باقی‌مانده را پر کند.
         detail = ttk.Frame(self.body, style="Card.TFrame")
-        detail.pack(fill="x", pady=(8, 0))
+        detail.pack(side="bottom", fill="x", pady=(8, 0))
         self.detail_title = ttk.Label(detail, text="جزئیات سند انتخاب‌شده",
                                       style="Card.TLabel")
         self.detail_title.pack(anchor="e")
         self.detail_tree = ttk.Treeview(
             detail, columns=("name", "qty", "price", "total"), show="headings",
-            height=4, selectmode="none")
+            height=3, selectmode="none")
         for key, text, width, anchor in (
                 ("name", "کالا / شرح", 380, "e"),
                 ("qty", "تعداد", 80, "center"),
@@ -399,8 +408,9 @@ class StatementDialog(Dialog):
             self.detail_tree.column(key, width=width, anchor=anchor, stretch=False)
         self.detail_tree.pack(fill="x", pady=(4, 0))
         self.detail_label = ttk.Label(detail, text="", style="CardMuted.TLabel",
-                                       justify="right", wraplength=940)
+                                       justify="right", wraplength=1000)
         self.detail_label.pack(anchor="e", fill="x", pady=(4, 0))
+        self.tree.pack(fill="both", expand=True)
 
         ttk.Button(self.footer, text="🖶 چاپ", style="Primary.TButton",
                    command=self.print_statement).pack(side="left", padx=(6, 0))
@@ -475,6 +485,15 @@ class StatementDialog(Dialog):
         self.detail_tree.delete(*self.detail_tree.get_children())
         self.detail_title.configure(text="جزئیات سند انتخاب‌شده")
         self.detail_label.configure(text="")
+        # اولین سندِ دارای اقلام را خودکار انتخاب کن تا جزئیات فاکتور از همان
+        # لحظهٔ باز شدن پنجره دیده شود، نه بعد از یک کلیک اضافی.
+        for iid in self.tree.tree.get_children():
+            raw = self.tree._raw.get(iid) or {}
+            if raw.get("items"):
+                self.tree.tree.selection_set(iid)
+                self.tree.tree.see(iid)
+                self._show_row(raw)
+                break
 
     def _show_row(self, row: Dict[str, Any]):
         """اقلام فاکتور یا جزئیات سند انتخاب‌شده را پایین گردش حساب نشان می‌دهد."""
@@ -497,16 +516,18 @@ class StatementDialog(Dialog):
                 bits.append(f"تخفیف: {self.fmt.money_t(row['discount'])}")
             if int(row.get("shipping") or 0):
                 bits.append(f"هزینهٔ ارسال: {self.fmt.money_t(row['shipping'])}")
-            bits.append("جمع فاکتور: "
-                        f"{self.fmt.money_t(int(row.get('debit') or 0)
-                                             or int(row.get('credit') or 0))}")
+            # مبلغ خام را بخوان؛ فیلد debit/credit برای نمایش قالب‌بندی شده
+            # است و تبدیل دوبارهٔ آن به int («۱۰,۰۰۰») خطا می‌داد.
+            invoice_total = (int(row.get("debit_raw") or 0)
+                             or int(row.get("credit_raw") or 0))
+            bits.append(f"جمع فاکتور: {self.fmt.money_t(invoice_total)}")
             if row.get("note"):
                 bits.append(f"توضیح: {row['note']}")
             self.detail_label.configure(text="   •   ".join(bits))
             return
         if kind == "service":
-            amount = int(row.get("debit") or 0)
-            received = int(row.get("credit") or 0)
+            amount = int(row.get("debit_raw") or 0)
+            received = int(row.get("credit_raw") or 0)
             self.detail_title.configure(text="جزئیات خدمت")
             self.detail_tree.insert("", "end", values=(
                 row.get("title") or "خدمت", "", self.fmt.money(received),

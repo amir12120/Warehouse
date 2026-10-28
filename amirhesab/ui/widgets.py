@@ -1112,6 +1112,12 @@ class Dialog(tk.Toplevel):
         self.update_idletasks()
         if self._fixed_width:
             height = self._fixed_height or self.winfo_reqheight()
+            # هیچ پنجره‌ای بلندتر از صفحه باز نشود؛ وگرنه دکمه‌های پایین
+            # (چاپ/ذخیره/بستن) بیرون از نمایشگر می‌مانند و کاربر فکر می‌کند
+            # چنین کاری وجود ندارد.
+            screen_height = self.winfo_screenheight()
+            if screen_height > 320:
+                height = min(height, screen_height - 80)
             self.geometry(f"{self._fixed_width}x{height}")
         self._center()
         self.deiconify()

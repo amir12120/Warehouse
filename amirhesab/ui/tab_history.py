@@ -52,9 +52,11 @@ class HistoryTab(ttk.Frame):
                    command=self.refresh).pack(side="right", padx=(0, 6))
         ttk.Button(row, text="پاک کردن فیلترها", command=self.clear_filters).pack(side="right")
 
-        # دکمه‌های پایین صفحه اول چیده می‌شوند تا در پنجره‌های کوچک زیر جدول گم نشوند
+        # دکمه‌ها بالای جدول می‌نشینند، نه پایین آن. صفحه‌های برنامه داخل یک قاب
+        # اسکرول‌دار هستند؛ وقتی ارتفاع محتوا از دید بیشتر می‌شد، نوارد دکمه‌های
+        # پایین زیر خط دید می‌رفت و کاربر فکر می‌کرد چاپ/جزئیات وجود ندارد.
         footer = ttk.Frame(self, style="TFrame")
-        footer.pack(side="bottom", fill="x", pady=(8, 0))
+        footer.pack(fill="x", pady=(8, 0))
         ttk.Button(footer, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
                    ).pack(side="right")
         ttk.Button(footer, text="🖶 چاپ فاکتور", command=self.print_invoice
@@ -66,8 +68,16 @@ class HistoryTab(ttk.Frame):
         self.summary = ttk.Label(footer, text="", style="Muted.TLabel")
         self.summary.pack(side="left")
 
+        # خلاصهٔ اقلام فاکتورِ انتخاب‌شده، همیشه بالای جدول و در دید.
+        # باید کوتاه باشد: صفحه داخل قاب اسکرول‌دار است و هر سطر اضافه،
+        # دکمه‌های چاپ را دوباره زیر خط دید می‌برد. جزئیات کامل با دکمهٔ
+        # «مشاهدهٔ جزئیات» و یا چاپ در دسترس است.
+        self.detail_label = ttk.Label(self, text="", style="Muted.TLabel",
+                                       justify="right", wraplength=1200)
+        self.detail_label.pack(anchor="e", fill="x", pady=(4, 0))
+
         card = Card(self, "فاکتورها")
-        card.pack(fill="both", expand=True, pady=(10, 0))
+        card.pack(fill="both", expand=True, pady=(8, 0))
         columns = [
             {"key": "date", "title": "تاریخ", "width": 110, "anchor": "e"},
             {"key": "kind", "title": "نوع", "width": 70, "anchor": "center"},
@@ -81,7 +91,8 @@ class HistoryTab(ttk.Frame):
              "sort": "profit_raw", "numeric": True},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
-        self.tree = SortableTree(card.body, columns, height=12, on_double=self._open)
+        self.tree = SortableTree(card.body, columns, height=9, on_double=self._open,
+                                 on_select=self._show_details)
         self.tree.pack(fill="both", expand=True)
         self.tree.tree.tag_configure("sell", foreground=COLORS["ok"])
         self.tree.tree.tag_configure("buy", foreground=COLORS["text"])
@@ -196,10 +207,47 @@ class HistoryTab(ttk.Frame):
                 "__tags": ("sell",) if is_sell else ("buy",),
             })
         self.tree.set_rows(rows)
+        # اولین فاکتور خودکار انتخاب شود تا اقلامش از همان ابتدا دیده شود.
+        self.detail_label.configure(text="")
+        children = self.tree.tree.get_children()
+        if children:
+            self.tree.tree.selection_set(children[0])
+            self.tree.tree.see(children[0])
+            # پر کردن مستقیم، تا حتی وقتی صفحه پس از رفرش هنوز نقشه‌برداری
+            # نشده هم اقلام فاکتور نمایش داده شوند.
+            self._show_details(self.tree._raw.get(children[0]))
         self.summary.configure(
             text=(f"{self.fmt.qty(len(rows))} فاکتور   •   جمع فروش: "
                   f"{self.fmt.money_t(total_sell)}   •   جمع سود: "
                   f"{self.fmt.money_t(total_profit)}"))
+
+    def _show_details(self, row):
+        """خلاصهٔ اقلام فاکتور انتخاب‌شده را بالای فهرست نشان می‌دهد."""
+        if not row or not self.winfo_exists():
+            return
+        self.detail_label.configure(text="")
+        invoice_id = row.get("__invoice_id")
+        if not invoice_id:
+            return
+        invoice = self.store.invoice(int(invoice_id))
+        if not invoice:
+            return
+        lines = self.store.invoice_lines(int(invoice_id))
+        parts = []
+        for line in lines[:4]:
+            parts.append(f"{line['product_name']} × {self.fmt.qty(line['qty'])}"
+                         f" ({self.fmt.money(line['unit_price'])})")
+        if len(lines) > 4:
+            parts.append(f"و {self.fmt.qty(len(lines) - 4)} قلم دیگر")
+        bits = [f"اقلام فاکتور {invoice.get('invoice_no') or '—'}: " + " • ".join(parts)]
+        if int(invoice.get("discount") or 0):
+            bits.append(f"تخفیف: {self.fmt.money_t(invoice['discount'])}")
+        if int(invoice.get("shipping") or 0):
+            bits.append(f"هزینهٔ ارسال: {self.fmt.money_t(invoice['shipping'])}")
+        bits.append(f"جمع فاکتور: {self.fmt.money_t(invoice['total'])}")
+        if int(invoice.get("paid") or 0):
+            bits.append(f"دریافتی نقدی: {self.fmt.money_t(invoice['paid'])}")
+        self.detail_label.configure(text="   •   ".join(bits))
 
     def print_invoice(self):
         row = self.tree.selected()
