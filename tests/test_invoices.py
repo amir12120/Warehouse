@@ -362,5 +362,145 @@ class TestShopScenario(InvoiceTestBase):
         self.assertEqual(int(self.store.month_totals(jy, jm)["buy_total"]), 10000)
 
 
+class TestSaleExtras(InvoiceTestBase):
+    """تخفیف، هزینهٔ ارسال و «مبلغ دریافتی» فاکتور فروش (خواستهٔ کاربر).
+
+    * مبلغ دریافتی صفر = فاکتور تمام نسیه
+    * مبلغ دریافتی برابر جمع = تمام نقدی
+    * هر مبلغی که دریافت شود از حساب مشتری کم می‌شود
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.buy([{"name": "کالای تخفیف", "qty": 10, "unit_price": 1000}])
+        self.pid = self.pid_of("کالای تخفیف")
+
+    def sale(self, **kwargs):
+        return self.store.add_sale(
+            [{"product_id": self.pid, "qty": 2, "unit_price": 2000}],
+            1405, 1, 20, party="مشتری تخفیف", **kwargs)
+
+    def test_discount_and_shipping_change_total_and_profit(self):
+        result = self.sale(discount=500, shipping=300, paid=0)
+        self.assertEqual(int(result["subtotal"]), 4000)
+        self.assertEqual(int(result["total"]), 3800)
+        # سود کالا ۲×۱۰۰۰ = ۲۰۰۰؛ منهای تخفیف و به‌علاوهٔ کرایهٔ دریافتی
+        self.assertEqual(int(result["profit"]), 1800)
+        invoice = self.store.invoice(int(result["invoice_id"]))
+        self.assertEqual(int(invoice["discount"]), 500)
+        self.assertEqual(int(invoice["shipping"]), 300)
+        self.assertEqual(int(invoice["total"]), 3800)
+
+    def test_zero_received_is_full_credit(self):
+        result = self.sale(paid=0)
+        self.assertEqual(int(result["remaining"]), 4000)
+        self.assertEqual(self.store.party_balance("مشتری تخفیف"), 4000)
+        self.assertEqual(self.store.cash_balance(), -10000)   # فقط خرید نقدی قبلی
+
+    def test_received_equal_to_total_is_full_cash(self):
+        result = self.sale(paid=4000)
+        invoice_id = int(result["invoice_id"])
+        self.assertEqual(self.store.invoice_paid(invoice_id), 4000)
+        self.assertEqual(self.store.invoice_remaining(invoice_id), 0)
+        self.assertEqual(self.store.party_balance("مشتری تخفیف"), 0)
+
+    def test_partial_received_reduces_customer_debt(self):
+        result = self.sale(discount=1000, paid=1500)
+        invoice_id = int(result["invoice_id"])
+        self.assertEqual(int(result["total"]), 3000)
+        self.assertEqual(self.store.invoice_remaining(invoice_id), 1500)
+        self.assertEqual(self.store.party_balance("مشتری تخفیف"), 1500)
+
+    def test_more_received_than_total_is_rejected(self):
+        with self.assertRaises(StoreError):
+            self.sale(discount=1000, paid=4000)
+
+    def test_bad_extras_are_rejected(self):
+        with self.assertRaises(StoreError):
+            self.sale(discount=5000)
+        with self.assertRaises(StoreError):
+            self.sale(discount=-1)
+        with self.assertRaises(StoreError):
+            self.sale(shipping=-1)
+
+    def test_editing_invoice_keeps_extras_when_not_given(self):
+        result = self.sale(discount=500, shipping=250, paid=0)
+        invoice_id = int(result["invoice_id"])
+        self.store.update_invoice(
+            invoice_id, [{"product_id": self.pid, "qty": 2, "unit_price": 2000}],
+            1405, 1, 20, party="مشتری تخفیف", paid=0)
+        invoice = self.store.invoice(invoice_id)
+        self.assertEqual(int(invoice["discount"]), 500)
+        self.assertEqual(int(invoice["shipping"]), 250)
+        self.assertEqual(int(invoice["total"]), 3750)
+
+    def test_editing_invoice_applies_new_extras(self):
+        result = self.sale(paid=0)
+        invoice_id = int(result["invoice_id"])
+        self.store.update_invoice(
+            invoice_id, [{"product_id": self.pid, "qty": 2, "unit_price": 2000}],
+            1405, 1, 20, party="مشتری تخفیف", paid=1000, discount=1000, shipping=0)
+        self.assertEqual(int(self.store.invoice(invoice_id)["total"]), 3000)
+        self.assertEqual(self.store.invoice_paid(invoice_id), 1000)
+        self.assertEqual(self.store.party_balance("مشتری تخفیف"), 2000)
+
+    def test_purchase_invoice_has_no_discount(self):
+        invoice = self.store.list_invoices(kind="buy")[0]
+        self.assertEqual(int(invoice["discount"]), 0)
+        self.assertEqual(int(invoice["shipping"]), 0)
+        self.assertEqual(int(invoice["total"]), 10000)
+
+
+class TestPrintedInvoice(InvoiceTestBase):
+    """چاپ فاکتور با جزئیات (اقلام، تخفیف، ارسال، مانده) و ردیف‌های یک‌درمیان."""
+
+    class _Fmt:
+        """قالب‌بند ساده برای تست (بدون وابستگی به پنجره)."""
+
+        @staticmethod
+        def money(value) -> str:
+            return f"{int(value or 0):,}"
+
+        @classmethod
+        def money_t(cls, value) -> str:
+            return f"{cls.money(value)} تومان"
+
+        @staticmethod
+        def qty(value) -> str:
+            return f"{int(value or 0)}"
+
+        @staticmethod
+        def date(value) -> str:
+            return str(value or "")
+
+    def test_invoice_html_shows_every_detail(self):
+        from amirhesab.core import printing
+
+        self.buy([{"name": "کالای چاپی", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کالای چاپی")
+        result = self.store.add_sale(
+            [{"product_id": pid, "qty": 2, "unit_price": 2000},
+             {"product_id": pid, "qty": 1, "unit_price": 3000}],
+            1405, 1, 20, party="مشتری چاپی", note="تحویل درب مغازه",
+            paid=4500, discount=500, shipping=1000)
+        invoice = self.store.invoice(int(result["invoice_id"]))
+        lines = self.store.invoice_lines(int(result["invoice_id"]))
+        html = printing.invoice_html(invoice, lines, self.store, self._Fmt)
+
+        self.assertIn("کالای چاپی", html)
+        self.assertIn("تحویل درب مغازه", html)
+        self.assertIn("جمع کالاها", html)
+        self.assertIn("تخفیف", html)
+        self.assertIn("هزینهٔ ارسال", html)
+        self.assertIn("پرداخت‌شده", html)
+        self.assertIn("مانده (بدهی طرف حساب)", html)
+        # ردیف‌های اقلام یک‌درمیان رنگی چاپ می‌شوند (جدول با خط دور هر خانه نیست)
+        self.assertIn('class="zebra"', html)
+        self.assertIn("nth-child(even)", html)
+        self.assertIn("7,500 تومان", html)   # جمع فاکتور = ۷۰۰۰ − ۵۰۰ + ۱۰۰۰
+        self.assertIn("4,500 تومان", html)   # پرداخت‌شده
+        self.assertIn("3,000 تومان", html)   # مانده
+
+
 if __name__ == "__main__":
     unittest.main()

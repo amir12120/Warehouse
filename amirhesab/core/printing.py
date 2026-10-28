@@ -49,6 +49,26 @@ tfoot td {{ background: #f7fafc; font-weight: 600; }}
 .note {{ margin-top: 4mm; font-size: .9em; color: #5d7488; }}
 .negative {{ color: #c0392b; }}
 .positive {{ color: #0f7a4f; }}
+/* جدول‌های اقلام و گردش: بدون خط دور هر خانه، با ردیف‌های یک‌درمیان رنگی */
+table.zebra {{ border-collapse: collapse; margin-top: 1.5mm; }}
+table.zebra th, table.zebra td {{ border: 0; padding: 1.4mm 2mm; vertical-align: top; }}
+table.zebra thead th {{ border-bottom: 1px solid #9fb3c8; background: #e8eef5; }}
+table.zebra tbody tr:nth-child(odd) td {{ background: #ffffff; }}
+table.zebra tbody tr:nth-child(even) td {{ background: #e9eff6; }}
+.entry {{ margin: 0; }}
+.entry-head {{ display: flex; flex-wrap: wrap; gap: 3mm; align-items: baseline;
+               padding: 1.2mm 0; font-weight: 600; }}
+.entry-head .when {{ color: #1558c0; font-variant-numeric: tabular-nums; }}
+.entry-head .what {{ flex: 1; }}
+.entry-head .chip {{ font-weight: 600; font-size: .95em; }}
+.chip.debit {{ color: #0f7a4f; }}
+.chip.credit {{ color: #c0392b; }}
+.entry-foot {{ font-size: .92em; color: #33475b; padding: 1mm 0 0; }}
+hr.sep {{ border: 0; border-top: 1px dashed #b9c7d6; margin: 2.5mm 0; }}
+.grand {{ margin-top: 4mm; font-size: 1.15em; font-weight: 700; }}
+.status {{ margin-top: 1mm; font-size: 1.05em; font-weight: 700; }}
+.status.debtor {{ color: #0f7a4f; }}
+.status.creditor {{ color: #c0392b; }}
 </style></head>
 <body onload="window.print()">
 <div class="brand"><div><strong>{_safe(APP_NAME)}</strong><div class="muted">صورت‌حساب و گزارش رسمی</div></div>
@@ -86,9 +106,21 @@ def _money_t(fmt, value) -> str:
 
 def print_invoice(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
                   store, fmt, paper: str = "A4") -> None:
-    """چاپ فاکتور خرید/فروش."""
+    """چاپ فاکتور خرید/فروش با همهٔ جزئیات (اقلام، تخفیف، ارسال، مانده)."""
+    html = invoice_html(invoice, lines, store, fmt, paper=paper)
+    _open_html(html, f"invoice_{invoice.get('id') or 'new'}.html")
+
+
+def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
+                 store, fmt, paper: str = "A4") -> str:
+    """HTML فاکتور با اقلام یک‌درمیان رنگی (برای چاپ یا ذخیرهٔ فایل)."""
     kind = "فروش" if invoice.get("kind") == "sell" else "خرید"
     total = int(invoice.get("total") or 0)
+    discount = int(invoice.get("discount") or 0)
+    shipping = int(invoice.get("shipping") or 0)
+    subtotal = sum(int(line.get("total") or 0) for line in lines)
+    if not lines:
+        subtotal = total + discount - shipping
     paid = invoice.get("paid")
     rows = []
     for idx, line in enumerate(lines, 1):
@@ -105,23 +137,32 @@ def print_invoice(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
         shop = store.shop_name() or ""
     except Exception:
         pass
+    totals = [f'<tr><td>جمع کالاها</td><td class="num">{_money_t(fmt, subtotal)}</td></tr>']
+    if discount:
+        totals.append(f'<tr><td>تخفیف</td><td class="num">− {_money_t(fmt, discount)}</td></tr>')
+    if shipping:
+        totals.append(f'<tr><td>هزینهٔ ارسال</td><td class="num">+ {_money_t(fmt, shipping)}</td></tr>')
+    totals.append(f'<tr><td>جمع کل</td><td class="num">{_money_t(fmt, total)}</td></tr>')
+    if paid is not None:
+        totals.append(f'<tr><td>پرداخت‌شده</td><td class="num">{_money_t(fmt, paid)}</td></tr>')
+        totals.append(f'<tr><td>مانده (بدهی طرف حساب)</td>'
+                      f'<td class="num">{_money_t(fmt, max(total - int(paid or 0), 0))}</td></tr>')
     body = f"""
 <div class="meta"><span>نوع: <b>فاکتور {kind}</b></span>
 <span>شماره: <b>{_safe(invoice.get('invoice_no') or '—')}</b></span>
 <span>تاریخ: <b>{_safe(fmt.date(invoice.get('jdate') or ''))}</b></span>
 <span>طرف حساب: <b>{_safe(invoice.get('party') or '—')}</b></span></div>
 {f'<div class="muted">فروشگاه: {_safe(shop)}</div>' if shop else ''}
-<table><thead><tr><th>#</th><th>کالا</th><th>تعداد</th><th>قیمت واحد</th><th>جمع</th></tr></thead>
+<table class="zebra"><thead><tr><th>#</th><th>کالا</th><th>تعداد</th>
+<th>قیمت واحد (تومان)</th><th>جمع (تومان)</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="5">سندی ثبت نشده است.</td></tr>'}</tbody></table>
 <table class="totals">
-<tr><td>جمع کل</td><td class="num">{_money_t(fmt, total)}</td></tr>
-{'' if paid is None else f'<tr><td>پرداخت‌شده</td><td class="num">{_money_t(fmt, paid)}</td></tr>'}
-{'' if paid is None else f'<tr><td>مانده</td><td class="num">{_money_t(fmt, max(total - int(paid or 0), 0))}</td></tr>'}
+{''.join(totals)}
 </table>
 {f'<div class="note">توضیح: {_safe(invoice.get("note"))}</div>' if invoice.get("note") else ''}
+<div class="note">همهٔ مبلغ‌ها به تومان است.</div>
 """
-    _open_html(_page(f"فاکتور {kind}", body, paper),
-               f"invoice_{invoice.get('id') or 'new'}.html")
+    return _page(f"فاکتور {kind}", body, paper)
 
 
 def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4") -> None:
@@ -150,9 +191,25 @@ def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4") -> N
     _open_html(_page("فهرست موجودی انبار", body, paper), "inventory_list.html")
 
 
+def statement_status_text(party: str, closing: int, fmt=None) -> str:
+    """جملهٔ وضعیت حساب: «... تومان بدهکار است / طلبکار است / تسویه است»."""
+    name = str(party or "").strip() or "این طرف حساب"
+    amount = (_money_t(fmt, abs(int(closing))) if fmt is not None
+              else f"{abs(int(closing)):,} تومان")
+    if closing > 0:
+        return f"«{name}» {amount} بدهکار است"
+    if closing < 0:
+        return f"«{name}» {amount} طلبکار است"
+    return f"حساب «{name}» تسویه است"
+
+
 def statement_html(statement: Dict[str, Any], store, fmt,
                    paper: str = "A4") -> str:
-    """HTML صورت‌حساب یک طرف حساب (برای چاپ یا ذخیرهٔ فایل)."""
+    """HTML صورت‌حساب یک طرف حساب.
+
+    هر سند یک بلوک است: تاریخ و شمارهٔ فاکتور/سند، بعد اقلام همان فاکتور با
+    قیمت هر قلم، نهایتاً جمع و مانده؛ بلوک‌ها با یک خط فاصله از هم جدا می‌شوند.
+    """
     party = statement.get("party") or {}
     rows = statement.get("rows") or []
     shop = ""
@@ -172,20 +229,70 @@ def statement_html(statement: Dict[str, Any], store, fmt,
                     + " تا "
                     + _safe(fmt.date(_jdate(statement.get("to_iso"))) if statement.get("to_iso") else "امروز")
                     + "</b>")
-    body_rows = []
+    blocks = []
     for r in rows:
-        body_rows.append(
-            "<tr>"
-            f"<td class='num'>{_safe(fmt.date(r.get('jdate') or ''))}</td>"
-            f"<td>{_safe(r.get('title') or '')}"
-            + (f"<div class='muted'>{_safe(r.get('note'))}</div>" if r.get("note") else "")
-            + "</td>"
-            f"<td class='num'>{_money(fmt, r.get('debit'))}</td>"
-            f"<td class='num'>{_money(fmt, r.get('credit'))}</td>"
-            f"<td class='num'>{_money(fmt, r.get('balance'))}</td>"
-            "</tr>")
+        kind = str(r.get("kind") or "")
+        debit = int(r.get("debit") or 0)
+        credit = int(r.get("credit") or 0)
+        balance = int(r.get("balance") or 0)
+        head = [f"<span class='when'>{_safe(fmt.date(r.get('jdate') or ''))}</span>",
+                f"<span class='what'>{_safe(r.get('title') or '')}</span>"]
+        if kind == "invoice":
+            if debit:
+                head.append(f"<span class='chip debit'>بدهکار {_money_t(fmt, debit)}</span>")
+            else:
+                head.append(f"<span class='chip credit'>بستانکار {_money_t(fmt, credit)}</span>")
+        elif kind == "service":
+            head.append(f"<span class='chip debit'>مبلغ خدمت {_money_t(fmt, debit)}</span>")
+        else:
+            word = "دریافت" if credit else "پرداخت"
+            head.append(f"<span class='chip {'credit' if credit else 'debit'}'>"
+                        f"{word} {_money_t(fmt, credit or debit)}</span>")
+
+        items_html = ""
+        items = r.get("items") or []
+        if items:
+            item_rows = "".join(
+                "<tr>"
+                f"<td>{_safe(i.get('product_name') or '')}</td>"
+                f"<td class='num'>{_safe(fmt.qty(int(i.get('qty') or 0)))}</td>"
+                f"<td class='num'>{_money(fmt, i.get('unit_price'))}</td>"
+                f"<td class='num'>{_money(fmt, i.get('total'))}</td>"
+                "</tr>" for i in items)
+            items_html = ("<table class='zebra'><thead><tr><th>کالا</th><th>تعداد</th>"
+                          "<th>قیمت واحد (تومان)</th><th>جمع (تومان)</th></tr></thead>"
+                          f"<tbody>{item_rows}</tbody></table>")
+
+        foot = []
+        if kind == "invoice":
+            foot.append(f"جمع فاکتور: <b>{_money_t(fmt, debit or credit)}</b>")
+            if int(r.get("discount") or 0):
+                foot.append(f"تخفیف {_money_t(fmt, r['discount'])}")
+            if int(r.get("shipping") or 0):
+                foot.append(f"هزینهٔ ارسال {_money_t(fmt, r['shipping'])}")
+        elif kind == "service":
+            foot.append(f"دریافتی نقدی: <b>{_money_t(fmt, credit)}</b>")
+            foot.append(f"ماندهٔ خدمت: <b>{_money_t(fmt, max(debit - credit, 0))}</b>")
+        note = str(r.get("user_note") if kind == "service" else r.get("note") or "")
+        if note:
+            foot.append(("بابت: " if kind == "payment" else "") + _safe(note))
+        foot.append(f"ماندهٔ حساب: <b>{_money_t(fmt, balance)}</b>")
+        blocks.append("<div class='entry'>"
+                      f"<div class='entry-head'>{''.join(head)}</div>"
+                      f"{items_html}"
+                      f"<div class='entry-foot'>{' — '.join(foot)}</div>"
+                      "</div><hr class='sep'>")
+
     closing = int(statement.get("closing") or 0)
-    closing_class = "positive" if closing > 0 else ("negative" if closing < 0 else "")
+    status = statement_status_text(str(party.get("name") or ""), closing, fmt)
+    status_class = "debtor" if closing > 0 else ("creditor" if closing < 0 else "")
+    totals = (("جمع فاکتورها", statement.get("invoice_total", 0)),
+              ("جمع خدمات", statement.get("service_total", 0)),
+              ("جمع دریافت‌ی‌ها", statement.get("receipt_total", 0)),
+              ("جمع پرداختی‌ها", statement.get("payment_total", 0)))
+    # هر چهار جمع همیشه چاپ می‌شوند (حتی صفر) تا صورت‌حساب کامل باشد
+    total_rows = "".join(f"<tr><td>{label}</td><td class='num'>{_money_t(fmt, value)}</td></tr>"
+                         for label, value in totals)
     body = f"""
 <div class="meta">{''.join(f'<span>{m}</span>' for m in meta)}</div>
 {f'<div class="muted">فروشگاه: {_safe(shop)}</div>' if shop else ''}
@@ -194,15 +301,14 @@ def statement_html(statement: Dict[str, Any], store, fmt,
 <div>جمع بدهکار: <b>{_money_t(fmt, statement.get('debit_total'))}</b></div>
 <div>جمع بستانکار: <b>{_money_t(fmt, statement.get('credit_total'))}</b></div>
 </div>
-<table><thead><tr><th>تاریخ</th><th>شرح</th><th>بدهکار (طلب ما)</th>
-<th>بستانکار (بدهی ما)</th><th>مانده</th></tr></thead>
-<tbody>{''.join(body_rows) or '<tr><td colspan="5">گردشی در این بازه ثبت نشده است.</td></tr>'}</tbody></table>
+{''.join(blocks) or '<div class="muted">گردشی در این بازه ثبت نشده است.</div>'}
 <table class="totals">
-<tr><td>ماندهٔ پایانی</td><td class="num {closing_class}">{_money_t(fmt, closing)}</td></tr>
-<tr><td>وضعیت</td><td class="{closing_class}">{_safe(statement.get('label') or '')}</td></tr>
+{total_rows}
+<tr><td>جمع کل</td><td class="num">{_money_t(fmt, closing)}</td></tr>
 </table>
+<div class="status {status_class}">{_safe(status)}</div>
 <div class="note">مثبت = از این طرف حساب طلب داریم؛ منفی = به او بدهکاریم.
-این صورت‌حساب از فاکتورها و پرداخت‌های ثبت‌شده ساخته شده است.</div>
+این صورت‌حساب از فاکتورها، خدمات و پرداخت‌های ثبت‌شده ساخته شده است.</div>
 """
     return _page(f"صورت‌حساب {party.get('name') or ''}", body, paper)
 

@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 6
+SCHEMA_VERSION = 7
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -161,7 +161,9 @@ CREATE TABLE IF NOT EXISTS cash_entries (
     title       TEXT    NOT NULL,
     category    TEXT    NOT NULL DEFAULT '',
     amount      INTEGER NOT NULL DEFAULT 0,
+    cash_amount INTEGER NOT NULL DEFAULT 0,
     party       TEXT    NOT NULL DEFAULT '',
+    party_norm  TEXT    NOT NULL DEFAULT '',
     invoice_no  TEXT    NOT NULL DEFAULT '',
     note        TEXT    NOT NULL DEFAULT '',
     gdate       TEXT    NOT NULL,
@@ -268,6 +270,8 @@ CREATE TABLE IF NOT EXISTS invoices (
     total       INTEGER NOT NULL DEFAULT 0,
     total_cost  INTEGER NOT NULL DEFAULT 0,
     profit      INTEGER NOT NULL DEFAULT 0,
+    discount    INTEGER NOT NULL DEFAULT 0,
+    shipping    INTEGER NOT NULL DEFAULT 0,
     paid        INTEGER NOT NULL DEFAULT 0,
     warehouse_id INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
@@ -535,6 +539,30 @@ def _split_sql(script: str) -> List[str]:
     return [part.strip() for part in script.split(";") if part.strip()]
 
 
+def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
+    """۶ → ۷ : تخفیف و هزینهٔ ارسال فاکتور فروش + مبلغ دریافتی خدمت.
+
+    فقط افزودنی است. برای سندهای قبلی:
+    * تخفیف و هزینهٔ ارسال صفر می‌ماند (جمع فاکتورهای قدیمی عوض نمی‌شود)،
+    * «مبلغ دریافتی» هر خدمت برابر مبلغ کامل آن گذاشته می‌شود؛ یعنی خدمت‌های
+      قبلی کاملاً نقدی فرض می‌شوند و بدهی تازه‌ای برای کسی ساخته نمی‌شود.
+    """
+    add_column_if_missing(conn, "invoices", "discount",
+                          "INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "invoices", "shipping",
+                          "INTEGER NOT NULL DEFAULT 0")
+    added_cash_amount = add_column_if_missing(conn, "cash_entries", "cash_amount",
+                                              "INTEGER NOT NULL DEFAULT 0")
+    add_column_if_missing(conn, "cash_entries", "party_norm",
+                          "TEXT NOT NULL DEFAULT ''")
+    if added_cash_amount:
+        conn.execute("UPDATE cash_entries SET cash_amount=amount")
+    for row in conn.execute(
+            "SELECT id, party FROM cash_entries WHERE TRIM(party)<>''").fetchall():
+        conn.execute("UPDATE cash_entries SET party_norm=? WHERE id=?",
+                     (normalize_key(str(row[1] or "")), int(row[0])))
+
+
 # نگاشت: از نسخه → (توضیح فارسی، تابع مهاجرت)
 MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     1: ("افزودن دفتر خدمات و هزینه‌ها", _migrate_1_to_2),
@@ -542,6 +570,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     3: ("چند انباره + واحد شمارش + مغایرت‌گیری", _migrate_3_to_4),
     4: ("انتقال کالا بین انبارها", _migrate_4_to_5),
     5: ("طرف حساب‌ها، صندوق و دفتر بدهکار/بستانکار", _migrate_5_to_6),
+    6: ("تخفیف و هزینهٔ ارسال فاکتور، مبلغ دریافتی خدمت", _migrate_6_to_7),
 }
 
 

@@ -5,7 +5,10 @@
 * دیدن موجودی صندوق، دریافت‌ها و پرداخت‌های بازه، و طلب/بدهی طرف حساب‌ها
 * انتخاب مشتری (با نوشتن بخشی از نامش) و دریافت پول از او: بخشی از حساب،
   تمام حساب، یا بیشتر از مانده (که به حسابش بستانکار/اعتبار می‌شود)
-* پرداخت به تأمین‌کننده، واریز و برداشت دستی از صندوق
+* پرداخت به تأمین‌کننده و «پرداخت به مشتری» (اضافه کردن مبلغ به حسابش با
+  توضیح مشخص، که در گردش حساب و چاپ صورت‌حسابش دیده می‌شود)
+* واریز و برداشت دستی از صندوق
+* شمارهٔ سند یکتای هر دریافت/پرداخت که در همان کادر جست‌وجو پیدا می‌شود
 * ویرایش و حذف هر گردش صندوق، با اصلاح خودکار مانده و حساب طرف حساب
 """
 
@@ -88,9 +91,12 @@ class PaymentEditDialog(Dialog):
 
         ttk.Label(self.body, text="طرف حساب:", style="Field.TLabel").pack(
             anchor="e", pady=(10, 0))
+        stored = store.party_by_name(str(row.get("party") or "")) or {}
+        self.party_kind = str(stored.get("kind") or "")
+        if self.party_kind not in ("customer", "supplier"):
+            self.party_kind = "customer" if self.direction == "in" else "supplier"
         self.party_picker = PartyPicker(
-            self.body, store, fmt,
-            kind="customer" if self.direction == "in" else "supplier",
+            self.body, store, fmt, kind=self.party_kind,
             width=44, allow_free=True)
         self.party_picker.pack(anchor="e", fill="x", ipady=2)
         self.party_picker.set_name(row.get("party") or "")
@@ -131,7 +137,7 @@ class PaymentEditDialog(Dialog):
             self.result = self.store.update_payment(
                 self.payment_id, amount, date[0], date[1], date[2],
                 party=self.party_picker.text(), method=method,
-                note=self.note_entry.get().strip())
+                note=self.note_entry.get().strip(), party_kind=self.party_kind)
         except StoreError as exc:
             error(self, "ذخیره نشد", str(exc))
             return
@@ -183,6 +189,18 @@ class CashRowDialog(Dialog):
         self.party_entry.pack(side="right", ipady=3)
         self.party_entry.insert(0, entry.get("party") or "")
 
+        self.received = None
+        if self.kind == "service":
+            row3 = ttk.Frame(self.body, style="Card.TFrame")
+            row3.pack(fill="x", pady=(10, 0))
+            ttk.Label(row3, text="مبلغ دریافتی نقدی:", style="Field.TLabel").pack(
+                side="right", padx=(0, 6))
+            self.received = MoneyEntry(row3, value=int(entry.get("cash_amount") or 0),
+                                       width=16)
+            self.received.pack(side="right", padx=(0, 10), ipady=3)
+            ttk.Label(row3, text="باقی‌ماندهٔ مبلغ خدمت به حساب طرف حساب اضافه می‌شود.",
+                      style="CardMuted.TLabel").pack(side="right")
+
         ttk.Label(self.body, text="توضیح:", style="Field.TLabel").pack(
             anchor="e", pady=(10, 0))
         self.note_entry = tk.Entry(self.body, justify="right", font=fonts()["base"],
@@ -208,12 +226,20 @@ class CashRowDialog(Dialog):
             warn(self, "مبلغ نامعتبر", "مبلغ باید بزرگ‌تر از صفر باشد.")
             self.amount.focus_set()
             return
+        received = None
+        if self.received is not None:
+            received = self.received.get_value(0) or 0
+            if received > amount:
+                warn(self, "مبلغ دریافتی نامعتبر",
+                     "مبلغ دریافتی نمی‌تواند از مبلغ خدمت بیشتر باشد.")
+                self.received.focus_set()
+                return
         try:
             self.result = self.store.update_cash_entry(
                 self.entry_id, self.kind, title, amount, date[0], date[1], date[2],
                 category=self.category.get().strip(),
                 party=self.party_entry.get().strip(),
-                note=self.note_entry.get().strip())
+                note=self.note_entry.get().strip(), received=received)
         except StoreError as exc:
             error(self, "ذخیره نشد", str(exc))
             return
@@ -239,7 +265,7 @@ class TillTab(ttk.Frame):
     # ------------------------------------------------------------------ ساخت
     def _build_customer_card(self):
         """کارت «حساب مشتری»: انتخاب مشتری و کار روی حسابش."""
-        card = Card(self, "دریافت از مشتری / تسویهٔ حساب")
+        card = Card(self, "حساب مشتری: دریافت، پرداخت و تسویه")
         card.pack(fill="x")
         body = card.body
 
@@ -254,6 +280,8 @@ class TillTab(ttk.Frame):
 
         ttk.Button(row, text="💵 دریافت از این مشتری", style="Primary.TButton",
                    command=self.receive_selected).pack(side="right", padx=(0, 6))
+        ttk.Button(row, text="💸 پرداخت به این مشتری",
+                   command=self.pay_selected).pack(side="right", padx=(0, 6))
         ttk.Button(row, text="✅ تسویهٔ کامل حساب",
                    command=self.settle_selected).pack(side="right", padx=(0, 6))
         ttk.Button(row, text="➕ افزودن اعتبار به حساب",
@@ -271,6 +299,9 @@ class TillTab(ttk.Frame):
         actions.pack(fill="x")
         ttk.Button(actions, text="💵 دریافت از مشتری", style="Primary.TButton",
                    command=lambda: self.payment("in")).pack(side="right")
+        ttk.Button(actions, text="💸 پرداخت به مشتری",
+                   command=lambda: self.payment("out", party_kind="customer")
+                   ).pack(side="right", padx=6)
         ttk.Button(actions, text="💸 پرداخت به تأمین‌کننده",
                    command=lambda: self.payment("out")).pack(side="right", padx=6)
         ttk.Button(actions, text="➕ واریز به صندوق",
@@ -331,6 +362,7 @@ class TillTab(ttk.Frame):
 
         columns = [
             {"key": "date", "title": "تاریخ", "width": 105, "anchor": "e"},
+            {"key": "no", "title": "شمارهٔ سند", "width": 150, "anchor": "center"},
             {"key": "label", "title": "نوع", "width": 150, "anchor": "center"},
             {"key": "description", "title": "شرح / طرف حساب", "width": 380,
              "anchor": "e"},
@@ -395,6 +427,13 @@ class TillTab(ttk.Frame):
             return
         self.payment("in", party=name)
 
+    def pay_selected(self):
+        """پرداخت به مشتری: مبلغ از صندوق خارج و به حسابش اضافه (یا بستانکار) می‌شود."""
+        name = self._selected_customer()
+        if not name:
+            return
+        self.payment("out", party=name, party_kind="customer")
+
     def settle_selected(self):
         name = self._selected_customer()
         if not name:
@@ -443,12 +482,13 @@ class TillTab(ttk.Frame):
         self.refresh()
 
     # ------------------------------------------------------------------ کارها
-    def payment(self, direction: str, party: str = "", amount: int = 0):
+    def payment(self, direction: str, party: str = "", amount: int = 0,
+                party_kind: Optional[str] = None):
         if not party:
-            selected = self.party_picker.text() if direction == "in" else ""
-            party = selected
+            uses_customer = direction == "in" or party_kind == "customer"
+            party = self.party_picker.text() if uses_customer else ""
         dialog = PaymentDialog(self, self.store, self.fmt, direction=direction,
-                               party=party, amount=amount)
+                               party=party, amount=amount, party_kind=party_kind)
         if dialog.show():
             self.refresh()
             self.app.refresh_all()
@@ -572,6 +612,7 @@ class TillTab(ttk.Frame):
                 "cash_id": row.get("cash_id"),
                 "gdate": row.get("gdate"),
                 "date": self.fmt.date(row.get("jdate") or ""),
+                "no": row.get("ref") or "—",
                 "label": row.get("label") or "",
                 "description": ((row.get("description") or "")
                                 + (f" — {row['party']}" if row.get("party") else "")),

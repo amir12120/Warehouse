@@ -81,12 +81,19 @@ def seed(store):
                          category="اجاره", party="مالک ساختمان")
     store.add_cash_entry("expense", "قبض برق و آب", 380000, jy, jm, 5,
                          category="آب و برق و گاز")
+    # دو خدمت با دریافتی جزئی: باقی‌مانده به حساب طرف حساب می‌رود
     store.add_cash_entry("service", "تعمیر نمایشگر آیفون 12", 650000, jy, jm, max(jd - 2, 1),
-                         category="تعمیرات و تعویض قطعه", party="آقای کریمی")
+                         category="تعمیرات و تعویض قطعه", party="آقای کریمی",
+                         received=400000)
     store.add_cash_entry("service", "فلش و نصب نرم‌افزار", 250000, jy, jm, max(jd - 3, 1),
-                         category="فلش و نرم‌افزار", party="مشتری حضوری")
+                         category="فلش و نرم‌افزار", party="مشتری حضوری",
+                         received=250000)
     store.add_cash_entry("service", "تعویض گلس", 300000, jy, jm, max(jd - 4, 1),
-                         category="تعمیرات و تعویض قطعه", party="خانم موسوی")
+                         category="تعمیرات و تعویض قطعه", party="خانم موسوی",
+                         received=150000)
+    # یک «پرداخت به مشتری» تا در دفتر صندوق و گردش حساب دیده شود
+    store.add_payment("out", 100000, jy, jm, max(jd - 1, 1), party="آقای کریمی",
+                      source="pay", method="cash", note="برگشت پول اضافهٔ تعمیر")
     store.add_cash_entry("expense", "اینترنت و تلفن مغازه", 220000, prev_y, prev_m, 10,
                          category="تلفن و اینترنت")
 
@@ -142,6 +149,8 @@ def main() -> int:
     sale.party_picker._run_search()
     if sale.party_picker.matches:
         sale.party_picker._accept(str(sale.party_picker.matches[0]["party"]["norm"]))
+    sale.discount_entry.set_value(300000)
+    sale.shipping_entry.set_value(150000)
     sale.preset_product(app.store.product(int(app.store.find_product(
         "iPhone 13 گوشی دست دوم")["id"])))
     sale.qty.set_value(1)
@@ -152,7 +161,7 @@ def main() -> int:
 
     # صندوق: یک مشتری انتخاب‌شده تا ماندهٔ حسابش در عکس دیده شود
     till = app.tabs["till"]
-    till.party_picker.entry.insert(0, "حسینی")
+    till.party_picker.entry.insert(0, "کریمی")
     till.party_picker._run_search()
     if till.party_picker.matches:
         till.party_picker._accept(str(till.party_picker.matches[0]["party"]["norm"]))

@@ -97,6 +97,24 @@ def search_hay(text) -> str:
 
 # ------------------------------------------------------------------ اعداد
 
+def format_thousands(value, fa: bool = False, sep: str = ",") -> str:
+    """عدد را با جداکنندهٔ هر سه رقم از راست می‌نویسد: 3000 → «3,000».
+
+    هنگام تایپ قیمت در برنامه استفاده می‌شود تا کاربر صفرها را اشتباه نشمارد.
+    علامت منفی سرجایش می‌ماند و اگر ورودی عدد نباشد، دست‌نخورده برمی‌گردد.
+    """
+    try:
+        number = int(parse_int(value, None))
+    except (TypeError, ValueError):
+        return str(value)
+    if number is None:
+        return str(value)
+    text = f"{abs(number):,}".replace(",", sep)
+    if number < 0:
+        text = "-" + text
+    return fa_digits(text) if fa else text
+
+
 def parse_int(text, default: Optional[int] = None) -> Optional[int]:
     """ورودی کاربر (با ارقام فارسی، کاما، فاصله) → عدد صحیح.
 

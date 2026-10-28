@@ -432,7 +432,7 @@ class TestMigrationFromV4(MigrationTestBase):
             store.close()
 
         backup = next((b for b in db_module.list_backups()
-                       if "before-v4to-v6" in b.name), None)
+                       if f"before-v4to-v{db_module.SCHEMA_VERSION}" in b.name), None)
         self.assertIsNotNone(backup)
         self.assertEqual(db_module.inspect_db(backup)["schema_version"], 4)
 
@@ -516,9 +516,65 @@ class TestMigrationFromV5(MigrationTestBase):
             store.close()
 
         backup = next((b for b in db_module.list_backups()
-                       if "before-v5to-v6" in b.name), None)
+                       if f"before-v5to-v{db_module.SCHEMA_VERSION}" in b.name), None)
         self.assertIsNotNone(backup)
         self.assertEqual(db_module.inspect_db(backup)["schema_version"], 5)
+
+
+class TestMigrationFromV6(MigrationTestBase):
+    """۶ → ۷ : تخفیف/هزینهٔ ارسال فاکتور و «مبلغ دریافتی» خدمت."""
+
+    def make_v6_database(self) -> Path:
+        """دیتابیس تازه را به حالت ۶ می‌برد (ستون‌های تازه را برمی‌دارد)."""
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            pid = int(store.save_product("کالای نسخهٔ شش"))
+            store.add_purchase([{"product_id": pid, "qty": 5, "unit_price": 1000}],
+                               1405, 5, 1, party="تأمین‌کنندهٔ قدیمی")
+            store.add_sale([{"product_id": pid, "qty": 2, "unit_price": 1500}],
+                           1405, 5, 2, party="مشتری قدیمی")
+            store.add_cash_entry("service", "خدمت قدیمی", 5000, 1405, 5, 3,
+                                 party="مشتری قدیمی")
+        finally:
+            store.close()
+        con = sqlite3.connect(str(self.db_path))
+        for table, column in (("invoices", "discount"), ("invoices", "shipping"),
+                              ("cash_entries", "cash_amount"),
+                              ("cash_entries", "party_norm")):
+            con.execute(f"ALTER TABLE {table} DROP COLUMN {column}")
+        con.execute("UPDATE meta SET value='6' WHERE key='schema_version'")
+        con.execute("UPDATE meta SET value='1.6.0' WHERE key='app_version'")
+        con.commit()
+        con.close()
+        return self.db_path
+
+    def test_v6_upgrade_adds_new_columns_without_changing_money(self):
+        self.make_v6_database()
+        before = db_module.inspect_db(self.db_path)
+        self.assertEqual(before["schema_version"], 6)
+
+        store = Store(self.db_path, auto_backup=False)
+        try:
+            self.assertEqual(store.db.schema_version, db_module.SCHEMA_VERSION)
+            # هیچ داده‌ای پاک نشده و جمع فاکتورهای قبلی عوض نشده است
+            self.assertEqual(len(store.products()), 1)
+            invoice = store.list_invoices(kind="sell")[0]
+            self.assertEqual(int(invoice["total"]), 3000)
+            self.assertEqual(int(invoice["discount"]), 0)
+            self.assertEqual(int(invoice["shipping"]), 0)
+            # خدمت قدیمی کاملاً نقدی فرض می‌شود؛ نه بدهی تازه، نه پول ناگهانی
+            entry = store.list_cash_entries()[0]
+            self.assertEqual(int(entry["amount"]), 5000)
+            self.assertEqual(int(entry["cash_amount"]), 5000)
+            self.assertEqual(entry["party_norm"], db_module.normalize_key("مشتری قدیمی"))
+            self.assertEqual(store.party_balance("مشتری قدیمی"), 0)
+            self.assertEqual(store.consistency_check(), [])
+            # بعد از مهاجرت، خدمتِ نیمه‌نقدی درست کار می‌کند
+            store.add_cash_entry("service", "تعمیر تازه", 100000, 1405, 6, 1,
+                                 party="مشتری قدیمی", received=40000)
+            self.assertEqual(store.party_balance("مشتری قدیمی"), 60000)
+        finally:
+            store.close()
 
 
 class TestMigrationSafety(MigrationTestBase):

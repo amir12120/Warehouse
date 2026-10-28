@@ -806,6 +806,8 @@ class Store:
                             (display, norm, old_norm))
                     self._x("UPDATE payments SET party=?, party_norm=? WHERE party_norm=?",
                             (display, norm, old_norm))
+                    self._x("UPDATE cash_entries SET party=?, party_norm=? "
+                            "WHERE party_norm=?", (display, norm, old_norm))
                     self._x("UPDATE cash_entries SET party=? WHERE party=?",
                             (display, str(old["name"])))
                 result_id = int(party_id)
@@ -828,9 +830,12 @@ class Store:
         if not row:
             raise StoreError("طرف حساب پیدا نشد.")
         norm = str(row["norm"])
-        used = int(self.db.value("SELECT COUNT(*) FROM invoices WHERE party_norm=?",
-                                 (norm,), 0)) + int(self.db.value(
-            "SELECT COUNT(*) FROM payments WHERE party_norm=?", (norm,), 0))
+        used = (int(self.db.value("SELECT COUNT(*) FROM invoices WHERE party_norm=?",
+                                  (norm,), 0))
+                + int(self.db.value("SELECT COUNT(*) FROM payments WHERE party_norm=?",
+                                    (norm,), 0))
+                + int(self.db.value("SELECT COUNT(*) FROM cash_entries WHERE party_norm=?",
+                                    (norm,), 0)))
         if used:
             raise StoreError(
                 f"«{row['name']}» {used} سابقهٔ فاکتور/پرداخت دارد و حذفش گردش حساب را "
@@ -845,6 +850,11 @@ class Store:
             "SELECT party, party_norm, kind, total, gdate FROM invoices")]
         pays = [dict(r) for r in self.db.query(
             "SELECT party, party_norm, direction, amount, gdate FROM payments")]
+        # خدمت‌هایی که بخشی از مبلغشان نقداً دریافت نشده: باقی‌مانده به حساب
+        # طرف حساب اضافه می‌شود، پس در مانده هم باید دیده شود.
+        services = [dict(r) for r in self.db.query(
+            "SELECT party, party_norm, amount, cash_amount, gdate FROM cash_entries "
+            "WHERE kind='service' AND TRIM(party)<>''")]
         data: Dict[str, Dict[str, Any]] = {}
 
         def slot(norm: str, name: str) -> Dict[str, Any]:
@@ -853,7 +863,8 @@ class Store:
                 row = {"norm": norm, "name": name, "phone": "", "address": "",
                        "kind": "both", "opening_balance": 0, "sell": 0, "buy": 0,
                        "paid_in": 0, "paid_out": 0, "invoice_count": 0,
-                       "payment_count": 0, "last_gdate": "", "archived": 0}
+                       "payment_count": 0, "service_due": 0, "service_count": 0,
+                       "last_gdate": "", "archived": 0}
                 data[norm] = row
             elif name and (not row["name"] or len(name) > len(row["name"])):
                 row["name"] = name
@@ -894,11 +905,23 @@ class Store:
                 item["paid_out"] += int(row["amount"] or 0)
             item["payment_count"] += 1
             item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
+        for row in services:
+            name = self._clean_party_name(row["party"])
+            norm = str(row["party_norm"] or "") or normalize_key(name)
+            if not norm:
+                continue
+            item = slot(norm, name)
+            due = int(row["amount"] or 0) - int(row["cash_amount"] or 0)
+            item["service_due"] = int(item["service_due"]) + due
+            item["service_count"] = int(item["service_count"]) + 1
+            item.setdefault("inferred_kind", "customer")
+            item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
 
         out: List[Dict[str, Any]] = []
         for norm, item in data.items():
             balance = (int(item["opening_balance"]) + int(item["sell"])
-                       - int(item["buy"]) - int(item["paid_in"]) + int(item["paid_out"]))
+                       - int(item["buy"]) - int(item["paid_in"]) + int(item["paid_out"])
+                       + int(item.get("service_due") or 0))
             item["balance"] = balance
             item["receivable"] = max(balance, 0)
             item["payable"] = max(-balance, 0)
@@ -974,8 +997,8 @@ class Store:
                 "FROM payments WHERE party_norm=? AND gdate<?", (norm, from_iso), 0))
 
         entries: List[Dict[str, Any]] = []
-        invoice_sql = ("SELECT id, kind, total, gdate, jdate, invoice_no, note "
-                       "FROM invoices WHERE party_norm=?")
+        invoice_sql = ("SELECT id, kind, total, discount, shipping, paid, gdate, jdate, "
+                       "invoice_no, note FROM invoices WHERE party_norm=?")
         inv_params: List[Any] = [norm]
         if from_iso:
             invoice_sql += " AND gdate>=?"
@@ -983,9 +1006,12 @@ class Store:
         if to_iso:
             invoice_sql += " AND gdate<=?"
             inv_params.append(to_iso)
-        for row in self.db.query(invoice_sql, tuple(inv_params)):
+        invoice_rows = self.db.query(invoice_sql, tuple(inv_params))
+        items_map = self._invoice_items_map([int(r["id"]) for r in invoice_rows])
+        for row in invoice_rows:
             is_sell = row["kind"] == "sell"
             amount = int(row["total"] or 0)
+            invoice_id = int(row["id"])
             entries.append({
                 "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
                 "kind": "invoice", "kind_label": "فاکتور فروش" if is_sell else "فاکتور خرید",
@@ -994,7 +1020,11 @@ class Store:
                 "ref": str(row["invoice_no"] or ""),
                 "debit": amount if is_sell else 0,
                 "credit": 0 if is_sell else amount,
-                "note": str(row["note"] or ""), "invoice_id": int(row["id"]),
+                "note": str(row["note"] or ""), "invoice_id": invoice_id,
+                "discount": int(row["discount"] or 0),
+                "shipping": int(row["shipping"] or 0),
+                "paid": int(row["paid"] or 0),
+                "items": items_map.get(invoice_id, []),
             })
 
         pay_sql = ("SELECT id, direction, amount, gdate, jdate, source, method, "
@@ -1025,8 +1055,47 @@ class Store:
                 "payment_id": int(row["id"]),
             })
 
+        # خدمت‌هایی که برای همین طرف حساب انجام شده‌اند: مبلغ خدمت بدهکار او
+        # می‌شود (طلب ما) و مبلغی که نقداً دریافت شده بستانکار؛ پس باقی‌ماندهٔ
+        # خدمت به حسابش اضافه می‌ماند.
+        service_sql = ("SELECT id, title, category, amount, cash_amount, gdate, jdate, "
+                       "invoice_no, note FROM cash_entries "
+                       "WHERE kind='service' AND party_norm=?")
+        svc_params: List[Any] = [norm]
+        if from_iso:
+            service_sql += " AND gdate>=?"
+            svc_params.append(from_iso)
+        if to_iso:
+            service_sql += " AND gdate<=?"
+            svc_params.append(to_iso)
+        for row in self.db.query(service_sql, tuple(svc_params)):
+            amount = int(row["amount"] or 0)
+            received = int(row["cash_amount"] or 0)
+            bits = [f"مبلغ خدمت {format_num(amount, fa=False)}"]
+            if received != amount:
+                bits.append(f"دریافت نقدی {format_num(received, fa=False)}")
+                bits.append("باقی‌مانه به حساب اضافه شد")
+            if row["category"]:
+                bits.append(str(row["category"]))
+            if row["note"]:
+                bits.append(str(row["note"]))
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "service", "kind_label": "خدمت",
+                "title": ("خدمت — " + str(row["title"] or "")
+                          + (f" — شمارهٔ سند {row['invoice_no']}" if row["invoice_no"] else "")),
+                "ref": str(row["invoice_no"] or ""),
+                "debit": amount, "credit": received,
+                "note": " — ".join(bits),
+                "user_note": str(row["note"] or ""),
+                "cash_id": int(row["id"]),
+                "service_amount": amount, "received": received,
+                "items": [],
+            })
+
         entries.sort(key=lambda r: (r["gdate"], 0 if r["kind"] == "invoice" else 1,
-                                    int(r.get("invoice_id") or r.get("payment_id") or 0)))
+                                    int(r.get("invoice_id") or r.get("payment_id")
+                                        or r.get("cash_id") or 0)))
         running = prior
         debit_total = 0
         credit_total = 0
@@ -1043,9 +1112,38 @@ class Store:
             party_info = dict(party_info)
             party_info["kind_label"] = PARTY_KINDS.get(party_info.get("kind", "both"),
                                                        "طرف حساب")
+        invoice_total = sum(int(e["debit"]) + int(e["credit"]) for e in entries
+                            if e["kind"] == "invoice")
+        service_total = sum(int(e["debit"]) for e in entries if e["kind"] == "service")
+        receipt_total = sum(int(e["credit"]) for e in entries
+                            if e["kind"] in ("payment", "service"))
+        payment_total = sum(int(e["debit"]) for e in entries if e["kind"] == "payment")
         return {"party": party_info, "opening": prior, "closing": running,
                 "rows": entries, "debit_total": debit_total, "credit_total": credit_total,
-                "from_iso": from_iso, "to_iso": to_iso, "label": label}
+                "from_iso": from_iso, "to_iso": to_iso, "label": label,
+                "invoice_total": invoice_total, "service_total": service_total,
+                "receipt_total": receipt_total, "payment_total": payment_total}
+
+    def _invoice_items_map(self, invoice_ids: Sequence[int]) \
+            -> Dict[int, List[Dict[str, Any]]]:
+        """اقلام هر فاکتور (برای گردش حساب و چاپ صورت‌حساب)."""
+        ids = [int(i) for i in invoice_ids]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self.db.query(
+            "SELECT l.invoice_id, l.qty, l.unit_price, l.total, p.name AS product_name "
+            "FROM invoice_lines l JOIN products p ON p.id=l.product_id "
+            f"WHERE l.invoice_id IN ({marks}) ORDER BY l.id", tuple(ids))
+        out: Dict[int, List[Dict[str, Any]]] = {}
+        for row in rows:
+            out.setdefault(int(row["invoice_id"]), []).append({
+                "product_name": str(row["product_name"] or ""),
+                "qty": int(row["qty"] or 0),
+                "unit_price": int(row["unit_price"] or 0),
+                "total": int(row["total"] or 0),
+            })
+        return out
 
     # ------------------------------------------------------------ پرداخت‌ها
     def _allocate_payment_no(self, direction: str, jy: int) -> str:
@@ -1083,8 +1181,9 @@ class Store:
     def add_payment(self, direction: str, amount: int, jy: int, jm: int, jd: int,
                     party: str = "", invoice_id: Optional[int] = None,
                     method: str = "cash", note: str = "", source: str = "manual",
-                    cash_effect: int = 1, invoice_no: str = "") -> Dict[str, Any]:
-        """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق."""
+                    cash_effect: int = 1, invoice_no: str = "",
+                    party_kind: Optional[str] = None) -> Dict[str, Any]:
+        """ثبت دریافت از مشتری، پرداخت به مشتری/تأمین‌کننده یا واریز/برداشت صندوق."""
         direction = (direction or "").strip()
         if direction not in ("in", "out"):
             raise StoreError("نوع پرداخت باید دریافت یا پرداخت باشد.")
@@ -1120,9 +1219,11 @@ class Store:
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         norm = normalize_key(party)
+        if party_kind not in ("customer", "supplier"):
+            party_kind = "customer" if direction == "in" else "supplier"
         with self._tx():
             if party:
-                self._ensure_party(party, "customer" if direction == "in" else "supplier")
+                self._ensure_party(party, party_kind)
             number = (self._allocate_payment_no(direction, jy)
                       if not invoice_no.strip() else invoice_no.strip())
             cur = self._x(
@@ -1171,7 +1272,8 @@ class Store:
 
     def update_payment(self, payment_id: int, amount: int, jy: int, jm: int, jd: int,
                        party: Optional[str] = None, method: Optional[str] = None,
-                       note: Optional[str] = None) -> Dict[str, Any]:
+                       note: Optional[str] = None,
+                       party_kind: Optional[str] = None) -> Dict[str, Any]:
         """ویرایش یک دریافت/پرداخت دستیِ دفتر صندوق (مبلغ، تاریخ، روش، طرف حساب)."""
         row = self.payment(payment_id)
         if not row:
@@ -1196,10 +1298,11 @@ class Store:
         jdate = jalali.format_j(jy, jm, jd)
         norm = normalize_key(name)
         new_note = (str(row.get("note") or "") if note is None else str(note).strip())
+        if party_kind not in ("customer", "supplier"):
+            party_kind = "customer" if row["direction"] == "in" else "supplier"
         with self._tx():
             if name and norm != str(row.get("party_norm") or ""):
-                self._ensure_party(name, "customer" if row["direction"] == "in"
-                                   else "supplier")
+                self._ensure_party(name, party_kind)
             self._x(
                 "UPDATE payments SET amount=?, gdate=?, jdate=?, jyear=?, jmonth=?, "
                 "party=?, party_norm=?, method=?, note=? WHERE id=?",
@@ -1268,9 +1371,11 @@ class Store:
             "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount END),0) AS in_total,"
             " COALESCE(SUM(CASE WHEN direction='out' THEN amount END),0) AS out_total"
             " FROM payments WHERE cash_effect=1" + where, tuple(params))
+        # cash_amount = پولی که واقعاً از/به صندوق رفته است؛ برای خدمتِ نسیه، فقط
+        # مبلغ دریافتی وارد صندوق می‌شود نه کل مبلغ خدمت.
         cash = self.db.one(
-            "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN amount END),0) AS in_total,"
-            " COALESCE(SUM(CASE WHEN kind='expense' THEN amount END),0) AS out_total"
+            "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN cash_amount END),0) AS in_total,"
+            " COALESCE(SUM(CASE WHEN kind='expense' THEN cash_amount END),0) AS out_total"
             " FROM cash_entries WHERE cash_effect=1" + where, tuple(params))
         return {"in_total": int(pay["in_total"] or 0) + int(cash["in_total"] or 0),
                 "out_total": int(pay["out_total"] or 0) + int(cash["out_total"] or 0)}
@@ -1288,7 +1393,8 @@ class Store:
                 "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0)"
                 " FROM payments WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
             opening += int(self.db.value(
-                "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN amount ELSE -amount END),0)"
+                "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN cash_amount "
+                "ELSE -cash_amount END),0)"
                 " FROM cash_entries WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
         totals = self._cash_totals(from_iso, to_iso)
         today_iso = jalali.gdate_today_iso()
@@ -1340,8 +1446,8 @@ class Store:
                 "__seq": int(row["id"] or 0), "source": source,
                 "invoice_id": row["invoice_id"], "payment_id": int(row["id"]),
             })
-        cash_sql = ("SELECT id, kind, title, category, amount, gdate, jdate, party, "
-                    "invoice_no, note FROM cash_entries WHERE cash_effect=1")
+        cash_sql = ("SELECT id, kind, title, category, amount, cash_amount, gdate, jdate, "
+                    "party, invoice_no, note FROM cash_entries WHERE cash_effect=1")
         cash_params: List[Any] = []
         if from_iso:
             cash_sql += " AND gdate>=?"
@@ -1352,12 +1458,18 @@ class Store:
         for row in self.db.query(cash_sql, tuple(cash_params)):
             is_service = row["kind"] == "service"
             label = "درآمد خدمت" if is_service else "هزینه"
+            full_amount = int(row["amount"] or 0)
+            paid_now = int(row["cash_amount"] or 0)
+            if is_service and paid_now != full_amount:
+                label = "درآمد خدمت (بخشی نسیه)"
             entries.append({
                 "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
                 "kind": "service" if is_service else "expense", "label": label,
-                "amount": int(row["amount"] or 0),
+                "amount": paid_now if is_service else full_amount,
+                "service_amount": full_amount,
+                "received": paid_now,
                 "direction": "in" if is_service else "out",
-                "signed": int(row["amount"] or 0) if is_service else -int(row["amount"] or 0),
+                "signed": paid_now if is_service else -full_amount,
                 "party": str(row["party"] or ""), "method": "",
                 "description": str(row["title"] or ""),
                 "ref": str(row["invoice_no"] or ""),
@@ -1371,7 +1483,8 @@ class Store:
                 "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN amount ELSE -amount END),0)"
                 " FROM payments WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
             opening += int(self.db.value(
-                "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN amount ELSE -amount END),0)"
+                "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN cash_amount "
+                "ELSE -cash_amount END),0)"
                 " FROM cash_entries WHERE cash_effect=1 AND gdate<?", (from_iso,), 0))
         entries.sort(key=lambda r: (r["gdate"], r["__seq"]))
         running = opening
@@ -1414,12 +1527,24 @@ class Store:
             w.writerow(["تاریخ", "شرح", "بدهکار (طلب ما)", "بستانکار (بدهی ما)",
                         "مانده", "توضیح"])
             for r in rows:
+                note = str(r.get("note", "") or "")
+                items = r.get("items") or []
+                if items:
+                    detail = " ، ".join(
+                        f"{i.get('product_name', '')} {i.get('qty', 0)}×{i.get('unit_price', 0)}"
+                        f"={i.get('total', 0)}" for i in items)
+                    note = (note + " | " if note else "") + detail
                 w.writerow([r.get("jdate", ""), r.get("title", ""), r.get("debit", 0),
-                            r.get("credit", 0), r.get("balance", 0), r.get("note", "")])
+                            r.get("credit", 0), r.get("balance", 0), note])
             w.writerow([])
+            w.writerow(["جمع فاکتورها", statement.get("invoice_total", 0)])
+            w.writerow(["جمع خدمات", statement.get("service_total", 0)])
+            w.writerow(["جمع دریافت‌ی‌ها", statement.get("receipt_total", 0)])
+            w.writerow(["جمع پرداختی‌ها", statement.get("payment_total", 0)])
             w.writerow(["جمع بدهکار", statement.get("debit_total", 0)])
             w.writerow(["جمع بستانکار", statement.get("credit_total", 0)])
             w.writerow(["ماندهٔ پایانی", statement.get("closing", 0)])
+            w.writerow(["وضعیت", statement.get("label", "")])
         return path
 
     def export_till_csv(self, path: str | Path, from_iso: Optional[str] = None,
@@ -1623,6 +1748,31 @@ class Store:
         return self.save_product(name, brand=brand, category=category, unit=unit, sell_price=sell_price), True
 
     # -------------------------------------------------- پرداخت همراه فاکتور
+    @staticmethod
+    def _invoice_extras(subtotal: int, discount, shipping) -> Dict[str, int]:
+        """جمع نهایی فاکتور = جمع کالاها − تخفیف + هزینهٔ ارسال (اعتبارسنجی شده)."""
+        try:
+            disc = int(discount or 0)
+        except (TypeError, ValueError):
+            raise StoreError("مبلغ تخفیف باید عدد باشد.")
+        try:
+            ship = int(shipping or 0)
+        except (TypeError, ValueError):
+            raise StoreError("هزینهٔ ارسال باید عدد باشد.")
+        if disc < 0:
+            raise StoreError("مبلغ تخفیف نمی‌تواند منفی باشد.")
+        if ship < 0:
+            raise StoreError("هزینهٔ ارسال نمی‌تواند منفی باشد.")
+        if disc > int(subtotal):
+            raise StoreError(
+                f"مبلغ تخفیف ({format_num(disc, fa=False)} تومان) از جمع کالاها "
+                f"({format_num(int(subtotal), fa=False)} تومان) بیشتر است.")
+        total = int(subtotal) - disc + ship
+        if total < 0:
+            raise StoreError("جمع فاکتور نمی‌تواند منفی باشد.")
+        return {"subtotal": int(subtotal), "discount": disc, "shipping": ship,
+                "total": total}
+
     def _record_invoice_payment(self, invoice_id: int, invoice_kind: str, total: int,
                                 paid: Optional[int], party: str, gdate: str,
                                 jdate: str, jy: int, jm: int,
@@ -1737,8 +1887,14 @@ class Store:
                  party: str = "", invoice_no: str = "", note: str = "",
                  allow_negative: bool = False,
                  warehouse_id: Optional[int] = None,
-                 paid: Optional[int] = None) -> Dict[str, Any]:
-        """ثبت فروش: موجودی کم می‌شود، سود با قیمت خرید همان لحظه قفل می‌شود."""
+                 paid: Optional[int] = None, discount: int = 0,
+                 shipping: int = 0) -> Dict[str, Any]:
+        """ثبت فروش: موجودی کم می‌شود، سود با قیمت خرید همان لحظه قفل می‌شود.
+
+        جمع فاکتور = جمع کالاها − تخفیف + هزینهٔ ارسال. هر مبلغی که در «مبلغ
+        دریافتی» ثبت شود از حساب مشتری کم می‌شود؛ صفر یعنی فاکتور تمام‌نسیه و
+        برابر با جمع فاکتور یعنی تمام‌نقدی.
+        """
         if not items:
             raise StoreError("فاکتور هیچ سطری ندارد.")
         wh_id = self.resolve_warehouse_id(warehouse_id)
@@ -1787,6 +1943,13 @@ class Store:
             total_cost += unit_cost * row["qty"]
             profit_total += row["profit"]
 
+        extras = self._invoice_extras(total, discount, shipping)
+        subtotal = extras["subtotal"]
+        discount = extras["discount"]
+        shipping = extras["shipping"]
+        total = extras["total"]
+        profit_total = profit_total - discount + shipping
+
         # نوشتن فاکتور به‌صورت یک‌جا (یا همهٔ سطرها ثبت می‌شود یا هیچ‌کدام)
         with self._tx():
             number = (to_latin_digits(invoice_no.strip())
@@ -1795,10 +1958,11 @@ class Store:
             party_norm = normalize_key(party_clean)
             cur = self._x(
                 "INSERT INTO invoices(kind, gdate, jdate, jyear, jmonth, party, party_norm, "
-                "invoice_no, note, total, total_cost, profit, warehouse_id) "
-                "VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "invoice_no, note, total, total_cost, profit, discount, shipping, "
+                "warehouse_id) "
+                "VALUES('sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 (gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(),
-                 total, total_cost, profit_total, wh_id))
+                 total, total_cost, profit_total, discount, shipping, wh_id))
             invoice_id = int(cur.lastrowid)
             if party_clean:
                 self._ensure_party(party_clean, "customer")
@@ -1820,6 +1984,7 @@ class Store:
                 self._recalc_with(int(row["product_id"]))
             self._invalidate()
         return {"invoice_id": invoice_id, "invoice_no": number, "total": total,
+                "subtotal": subtotal, "discount": discount, "shipping": shipping,
                 "paid": paid_amount, "remaining": max(total - paid_amount, 0),
                 "profit": profit_total, "cost": total_cost, "lines": len(prepared),
                 "jdate": jdate, "negative": bool(problems), "warehouse_id": wh_id}
@@ -1830,7 +1995,9 @@ class Store:
                        invoice_no: Optional[str] = None,
                        allow_negative: bool = False,
                        warehouse_id: Optional[int] = None,
-                       paid: Optional[int] = None) -> Dict[str, Any]:
+                       paid: Optional[int] = None,
+                       discount: Optional[int] = None,
+                       shipping: Optional[int] = None) -> Dict[str, Any]:
         """ویرایش فاکتور خرید یا فروش.
 
         سطرهای قبلی پاک و سطرهای تازه نوشته می‌شوند؛ بعد موجودی و میانگین قیمت
@@ -1944,12 +2111,20 @@ class Store:
             party_norm = normalize_key(party_clean)
             if party_clean:
                 self._ensure_party(party_clean, "customer" if is_sell else "supplier")
+            disc_arg = inv.get("discount") or 0 if discount is None else discount
+            ship_arg = inv.get("shipping") or 0 if shipping is None else shipping
+            extras = self._invoice_extras(total, disc_arg, ship_arg)
+            discount = extras["discount"]
+            shipping = extras["shipping"]
+            total = extras["total"]
+            if is_sell:
+                profit_total = profit_total - discount + shipping
             self._x(
                 "UPDATE invoices SET gdate=?, jdate=?, jyear=?, jmonth=?, party=?, "
                 "party_norm=?, invoice_no=?, note=?, total=?, total_cost=?, profit=?, "
-                "warehouse_id=? WHERE id=?",
+                "discount=?, shipping=?, warehouse_id=? WHERE id=?",
                 (gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(), total,
-                 total_cost, profit_total, wh_id, int(invoice_id)))
+                 total_cost, profit_total, discount, shipping, wh_id, int(invoice_id)))
             paid_target = (min(int(paid), int(total)) if paid is not None
                            else min(paid_before, int(total)))
             paid_amount = self._record_invoice_payment(
@@ -1957,7 +2132,9 @@ class Store:
                 jy, jm, cash_effect=old_cash_effect)
             self._invalidate()
         return {"invoice_id": int(invoice_id), "invoice_no": number, "kind": kind,
-                "total": total, "paid": paid_amount,
+                "total": total, "subtotal": extras["subtotal"],
+                "discount": discount, "shipping": shipping,
+                "paid": paid_amount,
                 "remaining": max(int(total) - int(paid_amount), 0),
                 "profit": profit_total, "cost": total_cost,
                 "lines": len(prepared), "jdate": jdate, "new_products": new_products}
@@ -2061,33 +2238,52 @@ class Store:
     # -------------------------------------------------- خدمات و هزینه‌ها
     def add_cash_entry(self, kind: str, title: str, amount: int, jy: int, jm: int, jd: int,
                        category: str = "", party: str = "", invoice_no: str = "",
-                       note: str = "") -> Dict[str, Any]:
-        """ثبت یک «هزینه» (پول خارج‌شده) یا «خدمت» (درآمد بدون فروش کالا)."""
-        data = self._validate_cash(kind, title, amount)
+                       note: str = "", received: Optional[int] = None) -> Dict[str, Any]:
+        """ثبت یک «هزینه» (پول خارج‌شده) یا «خدمت» (درآمد بدون فروش کالا).
+
+        برای خدمت می‌توان «مبلغ دریافتی» را جدا داد: اگر کمتر از مبلغ خدمت باشد،
+        فقط همان مبلغ وارد صندوق می‌شود و اختلاف به حساب طرف حساب اضافه می‌گردد
+        (در گردش حساب و صورت‌حسابش دیده می‌شود).
+        """
+        data = self._validate_cash(kind, title, amount, received)
+        party_clean = self._clean_party_name(party)
+        party_norm = normalize_key(party_clean)
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         with self._tx():
             number = (to_latin_digits(invoice_no.strip())
                       or self._allocate_invoice_no(data["kind"], jy))
             cur = self._x(
-                "INSERT INTO cash_entries(kind, title, category, amount, party, invoice_no, note, "
-                "gdate, jdate, jyear, jmonth) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (data["kind"], data["title"], category.strip(), data["amount"], party.strip(),
-                 number, note.strip(), gdate, jdate, jy, jm))
+                "INSERT INTO cash_entries(kind, title, category, amount, cash_amount, party, "
+                "party_norm, invoice_no, note, gdate, jdate, jyear, jmonth) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (data["kind"], data["title"], category.strip(), data["amount"],
+                 data["received"], party_clean, party_norm, number, note.strip(),
+                 gdate, jdate, jy, jm))
             entry_id = int(cur.lastrowid)
+            if party_clean:
+                # حساب طرف حساب ساخته می‌شود تا مانده و گردشش قابل دیدن باشد
+                self._ensure_party(party_clean, "customer")
         return {"id": entry_id, "kind": data["kind"], "invoice_no": number,
                 "kind_label": CASH_KINDS[data["kind"]], "title": data["title"],
-                "amount": data["amount"], "jdate": jdate,
-                "month": self.month_totals(jy, jm)}
+                "amount": data["amount"], "received": data["received"],
+                "party": party_clean, "due": data["amount"] - data["received"],
+                "jdate": jdate, "month": self.month_totals(jy, jm)}
 
     def update_cash_entry(self, entry_id: int, kind: str, title: str, amount: int,
                           jy: int, jm: int, jd: int, category: str = "", party: str = "",
-                          invoice_no: str = "", note: str = "") -> Dict[str, Any]:
+                          invoice_no: str = "", note: str = "",
+                          received: Optional[int] = None) -> Dict[str, Any]:
         """ویرایش یک ثبت خدمات/هزینه (تاریخ و ماه هم قابل تغییر است)."""
         existing = self.cash_entry(entry_id)
         if not existing:
             raise StoreError("ثبت مورد نظر پیدا نشد.")
-        data = self._validate_cash(kind, title, amount)
+        if received is None and str(existing.get("kind")) == "service":
+            # مبلغ دریافتیِ قبلی حفظ می‌شود مگر آنکه صریحاً عوض شود
+            received = int(existing.get("cash_amount") or 0)
+        data = self._validate_cash(kind, title, amount, received)
+        party_clean = self._clean_party_name(party)
+        party_norm = normalize_key(party_clean)
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         # شمارهٔ سند خودکار است؛ اگر ثبت قبلی شماره داشته باشد همان می‌ماند
@@ -2095,17 +2291,24 @@ class Store:
         if not number:
             number = self.peek_invoice_no(data["kind"], jy)
         self.db.execute(
-            "UPDATE cash_entries SET kind=?, title=?, category=?, amount=?, party=?, "
-            "invoice_no=?, note=?, gdate=?, jdate=?, jyear=?, jmonth=? WHERE id=?",
-            (data["kind"], data["title"], category.strip(), data["amount"], party.strip(),
-             number, note.strip(), gdate, jdate, jy, jm, int(entry_id)))
+            "UPDATE cash_entries SET kind=?, title=?, category=?, amount=?, cash_amount=?, "
+            "party=?, party_norm=?, invoice_no=?, note=?, gdate=?, jdate=?, jyear=?, "
+            "jmonth=? WHERE id=?",
+            (data["kind"], data["title"], category.strip(), data["amount"],
+             data["received"], party_clean, party_norm, number, note.strip(),
+             gdate, jdate, jy, jm, int(entry_id)))
+        if party_clean:
+            self._ensure_party(party_clean, "customer")
         return {"id": int(entry_id), "kind": data["kind"], "invoice_no": number,
                 "kind_label": CASH_KINDS[data["kind"]], "title": data["title"],
-                "amount": data["amount"], "jdate": jdate,
+                "amount": data["amount"], "received": data["received"],
+                "party": party_clean, "due": data["amount"] - data["received"],
+                "jdate": jdate,
                 "month": self.month_totals(jy, jm)}
 
     @staticmethod
-    def _validate_cash(kind: str, title: str, amount) -> Dict[str, Any]:
+    def _validate_cash(kind: str, title: str, amount,
+                       received: Optional[int] = None) -> Dict[str, Any]:
         kind = (kind or "").strip()
         if kind not in CASH_KINDS:
             raise StoreError("نوع ثبت باید «هزینه» یا «خدمت» باشد.")
@@ -2118,7 +2321,26 @@ class Store:
             raise StoreError("مبلغ باید عدد باشد.")
         if value <= 0:
             raise StoreError("مبلغ باید بزرگ‌تر از صفر باشد.")
-        return {"kind": kind, "title": clean_title, "amount": value}
+        if kind == "expense":
+            # هزینه همیشه کامل پرداخت می‌شود؛ باقی‌مانده‌ای برای حساب کسی نیست
+            return {"kind": kind, "title": clean_title, "amount": value,
+                    "received": value}
+        if received is None:
+            received_value = value
+        else:
+            try:
+                received_value = int(received or 0)
+            except (TypeError, ValueError):
+                raise StoreError("مبلغ دریافتی باید عدد باشد.")
+            if received_value < 0:
+                raise StoreError("مبلغ دریافتی نمی‌تواند منفی باشد.")
+            if received_value > value:
+                raise StoreError(
+                    f"مبلغ دریافتی ({format_num(received_value, fa=False)} تومان) از مبلغ "
+                    f"خدمت ({format_num(value, fa=False)} تومان) بیشتر است؛ برای پیش‌دریافت، "
+                    "مبلغ را در دفتر صندوق به‌عنوان دریافت از مشتری ثبت کن.")
+        return {"kind": kind, "title": clean_title, "amount": value,
+                "received": received_value}
 
     def cash_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
         row = self.db.one("SELECT * FROM cash_entries WHERE id=?", (int(entry_id),))
@@ -2176,6 +2398,9 @@ class Store:
             row["kind_label"] = CASH_KINDS.get(row["kind"], row["kind"])
             row["signed_amount"] = (-int(row["amount"]) if row["kind"] == "expense"
                                     else int(row["amount"]))
+            row["received"] = (int(row.get("cash_amount") or 0)
+                               if row["kind"] == "service" else int(row["amount"]))
+            row["due"] = int(row["amount"]) - int(row["received"])
         return rows
 
     def month_cash_entries(self, jy: int, jm: int) -> List[Dict[str, Any]]:

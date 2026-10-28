@@ -40,13 +40,21 @@ It runs on **Windows 10 / 11** and needs no Python and no internet connection.
 | Selling a product and reducing stock | ✅ |
 | Choosing the **customer account** for a sales invoice by typing part of the name | ✅ |
 | Partial payment on an invoice, remainder booked as customer debt | ✅ |
+| **Discount** and **shipping cost** on a sales invoice | ✅ |
+| One **received** box on the sales invoice: `0` = all credit, equal to the total = all cash, any amount reduces the customer account | ✅ |
+| **Thousands separators while typing** prices (`3000` → `3,000`), everywhere money is entered | ✅ |
 | Monthly profit for every Jalali month, plus net profit (goods + services − expenses) | ✅ |
 | Purchase-price warning when the cost of an item changed since you bought it | ✅ |
 | Services (income without goods) and expenses, with categories | ✅ |
+| **Received amount on a service** — the unpaid remainder is added to the party's account | ✅ |
 | Multiple warehouses, transfer between them, stock counting, reorder levels, FIFO or moving average | ✅ |
 | Customers/suppliers with running balance, statement of account, CSV/print | ✅ |
-| Cash box: receive from a customer (partial / full / extra credit), pay a supplier, deposit, withdraw | ✅ |
+| Cash box: receive from a customer (partial / full / extra credit), **pay to a customer**, pay a supplier, deposit, withdraw | ✅ |
+| **Document number** for every receipt/payment, searchable in the cash box, with a **note** shown in the statement | ✅ |
 | Edit or delete any cash-box row on the spot | ✅ |
+| **Print an invoice with full details** (items, discount, shipping, paid, remainder) from the invoice history | ✅ |
+| Statement of account shows the **items of every invoice**; the print walks invoice by invoice (number, date, items and prices), then receipts/payments with their document numbers | ✅ |
+| Printed invoices and statements use **alternating row shading** instead of table borders, and end with item/خدمت/receipt/payment totals plus “X تومان بدهکار است / طلبکار است” | ✅ |
 | Edit or delete invoices; stock and monthly profit are corrected automatically | ✅ |
 | Automatic invoice numbering (`فروش-1405-0007`, `خرید-1405-0012`, …) | ✅ |
 | Jalali date picker everywhere, Persian digits option | ✅ |
@@ -151,6 +159,20 @@ an invoice immediately corrects the account.
 - **Statement of account** (double-click a row): rows with debit/credit and a
   running balance, date range filter, print, HTML and CSV export, and a
   "record payment" button.
+- Selecting a row shows the **items of that invoice** (product, quantity, unit
+  price, line total) right below the ledger, so you can see exactly what the
+  invoice contained without leaving the page.
+- The **printed statement** writes every document in order: date and invoice
+  number, then its items with each price, then a thin separator line, then the
+  next invoice; receipts and payments appear with their date, document number
+  and reason. It ends with **جمع فاکتورها / جمع خدمات / جمع دریافتی‌ها /
+  جمع پرداختی‌ها / جمع کل** and a sentence such as
+  «محمد حسینی ۲۶۰٬۰۰۰ تومان بدهکار است» (or *طلبکار است*).
+- A **service** that is not fully paid adds its remainder to the party account,
+  so it shows up in the statement and in the total owed to you.
+
+![Statement of account with invoice items](docs/shot-11-statement.png)
+
 - Renaming an account updates all of its old documents; deleting is refused when
   the account has history (archive it instead).
 
@@ -165,7 +187,12 @@ The cash box page is the single place for money movements:
   - **Settle the whole account** — fills in the full balance,
   - **Add credit to the account** — an amount above the balance becomes a
     credit (you owe the customer).
+- **Pay to a customer** — money leaves the cash box and lands on the customer
+  account (part of a debt, a refund or store credit), with a note explaining why.
 - **Pay a supplier**, **deposit** to or **withdraw** from the cash box manually.
+- Every receipt and payment gets a **document number** (`دریافت-1405-0003`,
+  `پرداخت-1405-0001`); the cash-box search box finds rows by that number, by
+  name or by note.
 - The ledger shows receipts, payments, invoice payments, services, expenses and
   manual deposits/withdrawals with the running cash balance.
 - **Edit or delete any row** (select it and use the buttons, or double-click).
@@ -296,4 +323,7 @@ tools/                       development helpers (icon, screenshots)
 
 ---
 
-Version 1.6.0 — see [docs/RELEASE-1.6.0.md](docs/RELEASE-1.6.0.md) for what changed.
+Version 1.7.0 — see [docs/RELEASE-1.7.0.md](docs/RELEASE-1.7.0.md) for what changed.
+(The invoice print with discount, shipping and remainder:)
+
+![Printed sales invoice](docs/shot-12-invoice-print.png)

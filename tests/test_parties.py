@@ -295,5 +295,184 @@ class TestTillEditing(PartyTestBase):
         self.assertEqual(self.store.cash_movements(), [])
 
 
+class TestServiceReceivable(PartyTestBase):
+    """خدمتِ نیمه‌نقدی: اختلافش به حساب طرف حساب اضافه می‌شود."""
+
+    def service(self, amount=250000, received=100000, party="مشتری خدماتی", day=12, **kw):
+        return self.store.add_cash_entry(
+            "service", "تعمیر نمایشگر", amount, self.jy, self.jm, day,
+            party=party, category="تعمیرات", received=received, **kw)
+
+    def test_partial_service_leaves_the_rest_on_the_account(self):
+        result = self.service()
+        self.assertEqual(int(result["amount"]), 250000)
+        self.assertEqual(int(result["received"]), 100000)
+        self.assertEqual(int(result["due"]), 150000)
+        # فقط پول نقد وارد صندوق می‌شود، نه کل مبلغ خدمت
+        self.assertEqual(self.store.cash_balance(), 100000)
+        self.assertEqual(self.store.party_balance("مشتری خدماتی"), 150000)
+        self.assertEqual(self.store.receivables_total(), 150000)
+        # درآمد خدمات همان مبلغ کامل خدمت است
+        self.assertEqual(self.store.month_cash_totals(self.jy, self.jm)["service_total"],
+                         250000)
+
+    def test_full_received_service_does_not_change_balance(self):
+        self.service(amount=200000, received=200000)
+        self.assertEqual(self.store.party_balance("مشتری خدماتی"), 0)
+        self.assertEqual(self.store.cash_balance(), 200000)
+
+    def test_received_more_than_service_is_rejected(self):
+        with self.assertRaises(StoreError):
+            self.service(amount=100000, received=150000)
+        with self.assertRaises(StoreError):
+            self.service(amount=100000, received=-1)
+
+    def test_expense_is_always_paid_in_full(self):
+        result = self.store.add_cash_entry("expense", "اجاره", 500000, self.jy, self.jm, 3,
+                                           received=1000)
+        self.assertEqual(int(result["received"]), 500000)
+        self.assertEqual(self.store.cash_balance(), -500000)
+
+    def test_editing_service_keeps_or_changes_received(self):
+        result = self.service(amount=300000, received=100000)
+        entry_id = int(result["id"])
+        # بدون دادن مبلغ دریافتی، همان ۱۰۰٬۰۰۰ حفظ می‌شود
+        self.store.update_cash_entry(entry_id, "service", "تعمیر نمایشگر", 300000,
+                                     self.jy, self.jm, 12, party="مشتری خدماتی")
+        self.assertEqual(int(self.store.cash_entry(entry_id)["cash_amount"]), 100000)
+        self.assertEqual(self.store.cash_balance(), 100000)
+        # با مبلغ تازه، ماندهٔ حساب هم درست می‌شود
+        self.store.update_cash_entry(entry_id, "service", "تعمیر نمایشگر", 300000,
+                                     self.jy, self.jm, 12, party="مشتری خدماتی",
+                                     received=300000)
+        self.assertEqual(self.store.cash_balance(), 300000)
+        self.assertEqual(self.store.party_balance("مشتری خدماتی"), 0)
+
+    def test_cash_movements_show_only_received_cash(self):
+        self.service()
+        moves = [m for m in self.store.cash_movements() if m["kind"] == "service"]
+        self.assertEqual(len(moves), 1)
+        self.assertEqual(moves[0]["amount"], 100000)
+        self.assertEqual(moves[0]["service_amount"], 250000)
+        self.assertEqual(moves[0]["balance"], 100000)
+
+    def test_deleting_service_removes_the_receivable(self):
+        result = self.service()
+        self.store.delete_cash_entry(int(result["id"]))
+        self.assertEqual(self.store.party_balance("مشتری خدماتی"), 0)
+        self.assertEqual(self.store.cash_balance(), 0)
+
+    def test_ledger_row_carries_service_numbers(self):
+        self.service()
+        statement = self.store.party_ledger("مشتری خدماتی")
+        self.assertEqual(len(statement["rows"]), 1)
+        row = statement["rows"][0]
+        self.assertEqual(row["kind"], "service")
+        self.assertEqual(int(row["debit"]), 250000)
+        self.assertEqual(int(row["credit"]), 100000)
+        self.assertEqual(int(row["balance"]), 150000)
+        self.assertIn("تعمیر نمایشگر", row["title"])
+        self.assertIn("دریافت نقدی", row["note"])
+        self.assertEqual(statement["service_total"], 250000)
+        self.assertEqual(statement["receipt_total"], 100000)
+        self.assertEqual(statement["closing"], 150000)
+
+    def test_new_party_from_service_can_be_seen_in_the_list(self):
+        self.service(party="مشتری تازه خدماتی")
+        names = [r["name"] for r in self.store.party_balances()]
+        self.assertIn("مشتری تازه خدماتی", names)
+        self.assertEqual(self.store.party_by_name("مشتری تازه خدماتی")["kind"], "customer")
+
+
+class TestLedgerPrint(PartyTestBase):
+    """گردش حساب: اقلام فاکتور، شمارهٔ سندها و جمع‌های پایانی در چاپ."""
+
+    class _Fmt:
+        @staticmethod
+        def money(value) -> str:
+            return f"{int(value or 0):,}"
+
+        @classmethod
+        def money_t(cls, value) -> str:
+            return f"{cls.money(value)} تومان"
+
+        @staticmethod
+        def qty(value) -> str:
+            return f"{int(value or 0)}"
+
+        @staticmethod
+        def date(value) -> str:
+            return str(value or "")
+
+    def test_statement_status_sentences(self):
+        from amirhesab.core import printing
+
+        self.assertIn("بدهکار است", printing.statement_status_text("علی", 5000, self._Fmt))
+        self.assertIn("طلبکار است", printing.statement_status_text("علی", -5000, self._Fmt))
+        self.assertIn("تسویه است", printing.statement_status_text("علی", 0, self._Fmt))
+        self.assertIn("علی", printing.statement_status_text("علی", 5000, self._Fmt))
+
+    def test_ledger_rows_carry_invoice_items(self):
+        self.buy(qty=10, price=1000, paid=5000)
+        stock = self.ensure_stock()
+        pid = int(stock["id"])
+        self.store.add_sale(
+            [{"product_id": pid, "qty": 2, "unit_price": 1500},
+             {"product_id": pid, "qty": 1, "unit_price": 2500}],
+            self.jy, self.jm, 20, party="مشتری تست", paid=1000)
+        statement = self.store.party_ledger("مشتری تست")
+        invoice_row = statement["rows"][0]
+        self.assertEqual(invoice_row["kind"], "invoice")
+        self.assertEqual(len(invoice_row["items"]), 2)
+        first = invoice_row["items"][0]
+        self.assertEqual(first["product_name"], "کالای تست")
+        self.assertEqual(first["qty"], 2)
+        self.assertEqual(first["unit_price"], 1500)
+        self.assertEqual(first["total"], 3000)
+        self.assertEqual(statement["invoice_total"], 5500)
+        self.assertEqual(statement["receipt_total"], 1000)
+
+    def test_statement_html_has_items_totals_and_separators(self):
+        from amirhesab.core import printing
+
+        self.buy(qty=10, price=1000, paid=5000)
+        sale = self.sell(qty=2, price=1500, paid=1000)
+        self.store.add_payment("in", 500, self.jy, self.jm, 25, party="مشتری تست",
+                               note="تسویهٔ بخشی")
+        self.store.add_cash_entry("service", "تعمیر نمایشگر", 250000, self.jy, self.jm, 26,
+                                  party="مشتری تست", received=100000)
+        statement = self.store.party_ledger("مشتری تست")
+        html = printing.statement_html(statement, self.store, self._Fmt, paper="A4")
+
+        # اقلام فاکتور با قیمت هر قلم
+        self.assertIn("کالای تست", html)
+        self.assertIn("تعمیر نمایشگر", html)
+        # شمارهٔ سند فاکتور و دریافت
+        self.assertIn(sale["invoice_no"], html)
+        # جمع‌های خواسته‌شده و جملهٔ وضعیت
+        self.assertIn("جمع فاکتورها", html)
+        self.assertIn("جمع دریافت‌ی‌ها", html)
+        self.assertIn("جمع پرداختی‌ها", html)
+        self.assertIn("جمع کل", html)
+        self.assertIn("بدهکار است", html)
+        # هر سند یک بلوک با خط فاصله و اقلام یک‌درمیان رنگی
+        self.assertIn("hr class='sep'", html)
+        self.assertIn("class='zebra'", html)
+        self.assertIn("nth-child(even)", html)
+        # جدول گردش دیگر با خط دور هر خانه جدا نمی‌شود؛ فقط ردیف‌های یک‌درمیان
+        self.assertIn("table.zebra th, table.zebra td { border: 0;", html)
+
+    def test_statement_saves_html_file(self):
+        from amirhesab.core import printing
+
+        self.sell(qty=2, price=1500, paid=0)
+        statement = self.store.party_ledger("مشتری تست")
+        path = self.tmp / "statement.html"
+        printing.save_statement_html(path, statement, self.store, self._Fmt)
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("کالای تست", text)
+        self.assertIn("بدهکار است", text)
+
+
 if __name__ == "__main__":
     unittest.main()

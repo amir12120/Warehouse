@@ -83,6 +83,23 @@ class CashTab(ttk.Frame):
                                     bd=1, relief="solid", highlightthickness=0, bg="white")
         self.party_entry.pack(side="right", padx=(0, 14), ipady=3)
 
+        # برای خدمت: هر چه نقداً دریافت شده اینجا می‌آید و باقی‌مانه به حساب
+        # طرف حساب اضافه می‌شود (در گردش حساب و چاپ صورت‌حساب دیده می‌شود).
+        pay_row = ttk.Frame(body, style="Card.TFrame")
+        pay_row.pack(fill="x", pady=(10, 0))
+        ttk.Label(pay_row, text="مبلغ دریافتی (تومان):", style="Field.TLabel").pack(
+            side="right", padx=(0, 4))
+        self.received = MoneyEntry(pay_row, value=0, width=15)
+        self.received.pack(side="right", padx=(0, 14), ipady=3)
+        self.received_hint = ttk.Label(pay_row, text="", style="CardMuted.TLabel",
+                                       justify="right", wraplength=760)
+        self.received_hint.pack(side="right", fill="x", expand=True)
+        self._received_touched = False
+        self.amount.bind("<KeyRelease>", self._amount_changed, add="+")
+        self.amount.bind("<FocusOut>", self._amount_changed, add="+")
+        self.received.bind("<KeyRelease>", self._received_changed, add="+")
+        self.received.bind("<FocusOut>", self._received_changed, add="+")
+
         low = ttk.Frame(body, style="Card.TFrame")
         low.pack(fill="x", pady=(10, 0))
         ttk.Label(low, text="شمارهٔ سند (خودکار):", style="Field.TLabel").pack(side="right",
@@ -166,6 +183,8 @@ class CashTab(ttk.Frame):
             {"key": "party", "title": "طرف حساب", "width": 140, "anchor": "e"},
             {"key": "amount", "title": "مبلغ", "width": 130, "anchor": "center",
              "sort": "amount_raw", "numeric": True},
+            {"key": "received", "title": "دریافتی نقدی", "width": 120,
+             "anchor": "center", "sort": "received_raw", "numeric": True},
             {"key": "no", "title": "شماره سند", "width": 90, "anchor": "center"},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
@@ -190,7 +209,38 @@ class CashTab(ttk.Frame):
     def _kind_changed(self):
         self.category.configure(values=list(categories_for(self._kind())))
         self.category.set("")
+        self._set_received_enabled(self._kind() == "service")
+        if self._kind() != "service":
+            self._received_touched = False
+            self._set_received_value(self.amount.get_value(0) or 0)
         self._update_number_label()
+        self._update_hint()
+
+    def _set_received_enabled(self, enabled: bool):
+        try:
+            self.received.configure(state="normal" if enabled else "disabled",
+                                    bg="white" if enabled else "#f2f6fa")
+        except tk.TclError:
+            pass
+
+    def _set_received_value(self, value: int):
+        """حتی وقتی کادر غیرفعال است، مقدار را می‌نویسد."""
+        state = str(self.received.cget("state"))
+        try:
+            if state == "disabled":
+                self.received.configure(state="normal")
+            self.received.set_value(value)
+        finally:
+            if state == "disabled":
+                self.received.configure(state="disabled")
+
+    def _amount_changed(self, _event=None):
+        if self._kind() == "service" and not self._received_touched:
+            self._set_received_value(self.amount.get_value(0) or 0)
+        self._update_hint()
+
+    def _received_changed(self, _event=None):
+        self._received_touched = True
         self._update_hint()
 
     def _filters(self) -> Tuple[Optional[str], Optional[int], Optional[int]]:
@@ -236,15 +286,44 @@ class CashTab(ttk.Frame):
         if self.editing_id:
             self.form_hint.configure(text="در حال ویرایش یک ثبت؛ با «💾 ذخیرهٔ تغییرات» ثبت می‌شود.")
             return
+        if self._kind() == "expense":
+            self.received_hint.configure(text="")
+            if amount <= 0:
+                self.form_hint.configure(text="")
+            else:
+                self.form_hint.configure(
+                    text=f"این هزینه {self.fmt.money_t(amount)} از سود همان ماه کم می‌شود.")
+            return
+
+        received = self.received.get_value(0) or 0
+        party = str(self.party_entry.get()).strip()
         if amount <= 0:
             self.form_hint.configure(text="")
+            self.received_hint.configure(text="")
             return
-        if self._kind() == "expense":
-            self.form_hint.configure(
-                text=f"این هزینه {self.fmt.money_t(amount)} از سود همان ماه کم می‌شود.")
+        self.form_hint.configure(
+            text=f"این خدمت {self.fmt.money_t(amount)} به درآمد همان ماه اضافه می‌شود.")
+        if received > amount:
+            self.received_hint.configure(
+                text="⚠️ مبلغ دریافتی از مبلغ خدمت بیشتر است.",
+                foreground=COLORS["bad"])
+            return
+        due = amount - received
+        if due == 0:
+            self.received_hint.configure(
+                text="تمام مبلغ خدمت نقداً دریافت می‌شود.",
+                foreground=COLORS["ok"])
+        elif party:
+            self.received_hint.configure(
+                text=(f"{self.fmt.money_t(received)} نقداً دریافت می‌شود و "
+                      f"{self.fmt.money_t(due)} به حساب «{party}» اضافه می‌شود "
+                      "(در گردش حساب و چاپ صورت‌حسابش دیده می‌شود)."),
+                foreground=COLORS["warn"])
         else:
-            self.form_hint.configure(
-                text=f"این خدمت {self.fmt.money_t(amount)} به درآمد همان ماه اضافه می‌شود.")
+            self.received_hint.configure(
+                text=(f"{self.fmt.money_t(due)} از مبلغ خدمت نقداً دریافت نمی‌شود؛ "
+                      "برای اینکه به حساب مشتری اضافه شود، «طرف حساب» را هم بنویس."),
+                foreground=COLORS["warn"])
 
     # ------------------------------------------------------------------ ثبت/ویرایش
     def save(self):
@@ -265,13 +344,21 @@ class CashTab(ttk.Frame):
             warn(self, "مبلغ نامعتبر", "مبلغ باید بزرگ‌تر از صفر باشد.")
             self.amount.focus_set()
             return
+        received = None
+        if self._kind() == "service":
+            received = self.received.get_value(0) or 0
+            if received > amount:
+                warn(self, "مبلغ دریافتی نامعتبر",
+                     "مبلغ دریافتی نمی‌تواند از مبلغ خدمت بیشتر باشد.")
+                self.received.focus_set()
+                return
         try:
             if self.editing_id:
                 result = self.store.update_cash_entry(
                     self.editing_id, self._kind(), title, amount, date[0], date[1], date[2],
                     category=self.category.get().strip(),
                     party=self.party_entry.get().strip(),
-                    note=self.note_entry.get().strip())
+                    note=self.note_entry.get().strip(), received=received)
                 action = "ویرایش شد"
             else:
                 # شمارهٔ سند را خود برنامه و به‌صورت یکتا صادر می‌کند
@@ -279,20 +366,29 @@ class CashTab(ttk.Frame):
                     self._kind(), title, amount, date[0], date[1], date[2],
                     category=self.category.get().strip(),
                     party=self.party_entry.get().strip(),
-                    note=self.note_entry.get().strip())
+                    note=self.note_entry.get().strip(), received=received)
                 action = "ثبت شد"
         except StoreError as exc:
             error(self, "ثبت نشد", str(exc))
             return
 
         month = result["month"]
+        due = int(result.get("due") or 0)
+        due_line = ""
+        if result.get("kind") == "service" and due > 0:
+            due_line = (f"دریافتی نقدی: {self.fmt.money_t(result.get('received', 0))}\n"
+                        f"به حساب «{result.get('party') or 'طرف حساب'}» اضافه شد: "
+                        f"{self.fmt.money_t(due)}\n")
+        elif result.get("kind") == "service":
+            due_line = "تمام مبلغ خدمت نقداً دریافت شد.\n"
         self.clear_form()
         self.app.refresh_all()
         info(self, f"{result['kind_label']} {action}",
              f"{result['kind_label']} «{result['title']}» به مبلغ "
              f"{self.fmt.money_t(result['amount'])} {action}.\n"
              f"شمارهٔ سند: {result.get('invoice_no') or '—'}\n"
-             f"تاریخ: {self.fmt.date(result['jdate'])}\n\n"
+             f"تاریخ: {self.fmt.date(result['jdate'])}\n"
+             + due_line + "\n"
              f"در {month['label']}:\n"
              f"• سود فروش کالا: {self.fmt.money_t(month['profit'])}\n"
              f"• درآمد خدمات: {self.fmt.money_t(month['service_total'])}\n"
@@ -321,6 +417,10 @@ class CashTab(ttk.Frame):
         entry_day = jalali.to_jalali(_dt.date.fromisoformat(entry["gdate"]))
         self.date.set(*entry_day)
         self.amount.set_value(int(entry["amount"]))
+        self._set_received_enabled(entry["kind"] == "service")
+        self._received_touched = entry["kind"] == "service"
+        self._set_received_value(int(entry.get("cash_amount") or entry["amount"])
+                                 if entry["kind"] == "service" else int(entry["amount"]))
         for widget, value in ((self.title_entry, entry["title"]),
                               (self.category, entry["category"]),
                               (self.party_entry, entry["party"]),
@@ -367,6 +467,9 @@ class CashTab(ttk.Frame):
     def clear_form(self):
         self.editing_id = None
         self.save_btn.configure(text="➕ ثبت")
+        self._set_received_enabled(self._kind() == "service")
+        self._received_touched = False
+        self._set_received_value(0)
         self.date.set_today()
         self.amount.set_value(0)
         self.title_entry.delete(0, "end")
@@ -432,6 +535,7 @@ class CashTab(ttk.Frame):
         rows = []
         for entry in entries:
             is_expense = entry["kind"] == "expense"
+            received = int(entry.get("received") or 0)
             rows.append({
                 "__iid": str(entry["id"]),
                 "__entry_id": entry["id"],
@@ -441,9 +545,11 @@ class CashTab(ttk.Frame):
                 "category": entry["category"] or "—",
                 "party": entry["party"] or "—",
                 "amount": self.fmt.signed_money(entry["signed_amount"]),
+                "received": (self.fmt.money(received) if not is_expense else "—"),
                 "no": entry["invoice_no"] or "—",
                 "note": entry["note"] or "",
                 "amount_raw": int(entry["signed_amount"]),
+                "received_raw": received,
                 "__tags": ("expense" if is_expense else "service",),
             })
         self.tree.set_rows(rows)
@@ -463,9 +569,14 @@ class CashTab(ttk.Frame):
                           f"سود کالا {self.fmt.money(goods_profit)} + خدمات "
                           f"{self.fmt.money(service)} − هزینه {self.fmt.money(expense)}",
                           COLORS["ok"] if net >= 0 else COLORS["bad"])
+        received_cash = sum(int(e.get("received") or 0) for e in entries
+                            if e["kind"] == "service")
+        on_account = service - received_cash
         self.summary.configure(
             text=f"{self.fmt.qty(len(entries))} ثبت در {period}   •   "
                  f"درآمد خدمات: {self.fmt.money_t(service)}   •   "
+                 f"دریافت نقدی خدمات: {self.fmt.money_t(received_cash)}   •   "
+                 f"مانده به حساب مشتریان: {self.fmt.money_t(on_account)}   •   "
                  f"هزینه‌ها: {self.fmt.money_t(expense)}")
         self._update_hint()
 

@@ -12,7 +12,7 @@ from tkinter import ttk
 from typing import Any, Callable, Dict, List, Optional
 
 from ..core import jalali
-from ..core.ptext import format_num, parse_int
+from ..core.ptext import format_num, format_thousands, parse_int
 from .theme import COLORS, fonts
 
 
@@ -957,19 +957,83 @@ class PartyPicker(ttk.Frame):
 # ------------------------------------------------------------------ ورودی‌ها
 
 class MoneyEntry(tk.Entry):
-    """ورودی مبلغ: ارقام فارسی/کاما را می‌فهمد و در خروج از فوکوس مرتب می‌کند."""
+    """ورودی مبلغ به تومان.
 
-    def __init__(self, parent, value: int = 0, width: int = 14, on_enter=None):
+    هنگام تایپ، هر سه رقم از راست یک جداکننده می‌گذارد (3000 → «3,000») تا
+    تعداد صفرها اشتباه شمرده نشود. ارقام فارسی، کاما و مقدار چسبانده‌شده هم
+    درست خوانده می‌شوند.
+    """
+
+    thousands = True
+
+    def __init__(self, parent, value: int = 0, width: int = 14, on_enter=None,
+                 thousands: Optional[bool] = None):
         super().__init__(parent, width=width, justify="center", font=fonts()["base"],
                          bd=1, relief="solid", highlightthickness=1,
                          highlightbackground=COLORS["line"],
                          highlightcolor=COLORS["primary"], bg="white")
         self.on_enter = on_enter
+        if thousands is not None:
+            self.thousands = bool(thousands)
         self.bind("<FocusIn>", self._on_focus_in)
         self.bind("<FocusOut>", self._on_focus_out)
+        self.bind("<KeyRelease>", self._on_key_release, add="+")
         self.bind("<Return>", self._on_enter_pressed)
         self.bind("<KP_Enter>", self._on_enter_pressed)
         self.set_value(value)
+
+    # --------------------------------------------------------- جداکنندهٔ رقم
+    def _digit_count_right(self) -> int:
+        """چند رقم سمت راست نشانگر (cursor) است — برای نگه‌داشتن جایش."""
+        try:
+            cursor = int(self.index("insert"))
+        except (ValueError, TypeError, tk.TclError):
+            return 0
+        return sum(1 for ch in self.get()[cursor:] if ch.isdigit())
+
+    def _restore_cursor(self, digits_right: int):
+        text = self.get()
+        if digits_right <= 0:
+            self.icursor("end")
+            return
+        seen = 0
+        index = 0
+        for pos in range(len(text) - 1, -1, -1):
+            if text[pos].isdigit():
+                seen += 1
+                if seen == digits_right + 1:
+                    index = pos + 1
+                    break
+        while index < len(text) and text[index] in (",", "٬", "\u066c"):
+            index += 1
+        self.icursor(index)
+
+    def _grouped(self, value: Optional[int]) -> str:
+        if value is None:
+            return ""
+        return format_thousands(value) if self.thousands else str(int(value))
+
+    def _on_key_release(self, event=None):
+        """بازچینش رقم‌ها بعد از هر تایپ، بدون جابه‌جا کردن نشانگر."""
+        if not self.thousands:
+            return
+        if event is not None and event.keysym in (
+                "Left", "Right", "Up", "Down", "Home", "End", "Tab",
+                "Shift_L", "Shift_R", "Control_L", "Control_R", "Escape"):
+            return
+        raw = self.get()
+        if raw.strip() in ("", "-"):
+            return
+        value = parse_int(raw, None)
+        if value is None:
+            return
+        digits_right = self._digit_count_right()
+        text = self._grouped(value)
+        if text == raw:
+            return
+        self.delete(0, "end")
+        self.insert(0, text)
+        self._restore_cursor(digits_right)
 
     def _on_enter_pressed(self, _event=None):
         self._on_focus_out()
@@ -984,22 +1048,27 @@ class MoneyEntry(tk.Entry):
         self.delete(0, "end")
         if value is None:
             return
-        self.insert(0, str(int(value)))
+        self.insert(0, self._grouped(int(value)))
 
     def _on_focus_in(self, _event=None):
-        text = self.get()
-        self.delete(0, "end")
-        self.insert(0, str(parse_int(text, 0)))
+        # کل عدد انتخاب می‌شود تا تایپ تازه جایگزینش شود (اشتباه صفرها کمتر می‌شود)
+        self.selection_range(0, "end")
+        self.icursor("end")
 
     def _on_focus_out(self, _event=None):
         value = self.get_value(0) or 0
         self.delete(0, "end")
-        self.insert(0, str(value))
+        self.insert(0, self._grouped(value))
 
 
 class QtyEntry(MoneyEntry):
+    """ورودی تعداد (بدون جداکنندهٔ هزارگان)."""
+
+    thousands = False
+
     def __init__(self, parent, value: int = 1, width: int = 8, on_enter=None):
-        super().__init__(parent, value=value, width=width, on_enter=on_enter)
+        super().__init__(parent, value=value, width=width, on_enter=on_enter,
+                         thousands=False)
 
 
 # ------------------------------------------------------------------ دیالوگ‌ها

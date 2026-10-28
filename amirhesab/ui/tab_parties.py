@@ -131,13 +131,21 @@ class PaymentDialog(Dialog):
 
     def __init__(self, parent, store, fmt, direction: str = "in",
                  party: str = "", manual: bool = False, amount: int = 0,
-                 note: str = ""):
+                 note: str = "", party_kind: Optional[str] = None):
         self.direction = "in" if direction == "in" else "out"
         self.manual = manual
+        # نوع طرف حساب: برای دریافت، مشتری و برای پرداخت، تأمین‌کننده (مگر آنکه
+        # جایی مثل «پرداخت به مشتری» صریحاً مشتری خواسته باشد).
+        self.party_kind = party_kind or ("customer" if self.direction == "in"
+                                         else "supplier")
         if manual:
             title = "واریز به صندوق" if self.direction == "in" else "برداشت از صندوق"
+        elif self.direction == "in":
+            title = "دریافت از مشتری"
+        elif self.party_kind == "customer":
+            title = "پرداخت به مشتری"
         else:
-            title = "دریافت از مشتری" if self.direction == "in" else "پرداخت به تأمین‌کننده"
+            title = "پرداخت به تأمین‌کننده"
         super().__init__(parent, title, width=640)
         self.store = store
         self.fmt = fmt
@@ -164,8 +172,7 @@ class PaymentDialog(Dialog):
             ttk.Label(self.body, text="طرف حساب (بخشی از نام را بنویس):",
                       style="Field.TLabel").pack(anchor="e", pady=(10, 0))
             self.party_picker = PartyPicker(
-                self.body, store, fmt,
-                kind="customer" if self.direction == "in" else "supplier",
+                self.body, store, fmt, kind=self.party_kind,
                 width=46, on_change=self._party_changed)
             self.party_picker.pack(anchor="e", fill="x", ipady=2)
             if party:
@@ -318,7 +325,8 @@ class PaymentDialog(Dialog):
             self.result = self.store.add_payment(
                 self.direction, amount, date[0], date[1], date[2],
                 party=party, invoice_id=int(invoice["id"]) if invoice else None,
-                method=method, note=self.note_entry.get().strip(), source=source)
+                method=method, note=self.note_entry.get().strip(), source=source,
+                party_kind=self.party_kind if not self.manual else None)
         except StoreError as exc:
             error(self, "ثبت نشد", str(exc))
             return
@@ -368,10 +376,31 @@ class StatementDialog(Dialog):
             {"key": "balance", "title": "مانده", "width": 140, "anchor": "center",
              "sort": "balance_raw", "numeric": True},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
-        ], height=13)
+        ], height=11, on_select=self._show_row)
         self.tree.pack(fill="both", expand=True)
         self.tree.tree.tag_configure("debit", foreground=COLORS["ok"])
         self.tree.tree.tag_configure("credit", foreground=COLORS["bad"])
+
+        # اقلام فاکتورِ انتخاب‌شده — بدون عوض کردن صفحه، جزئیات هر سند دیده می‌شود
+        detail = ttk.Frame(self.body, style="Card.TFrame")
+        detail.pack(fill="x", pady=(8, 0))
+        self.detail_title = ttk.Label(detail, text="جزئیات سند انتخاب‌شده",
+                                      style="Card.TLabel")
+        self.detail_title.pack(anchor="e")
+        self.detail_tree = ttk.Treeview(
+            detail, columns=("name", "qty", "price", "total"), show="headings",
+            height=4, selectmode="none")
+        for key, text, width, anchor in (
+                ("name", "کالا / شرح", 380, "e"),
+                ("qty", "تعداد", 80, "center"),
+                ("price", "قیمت واحد (تومان)", 150, "center"),
+                ("total", "جمع (تومان)", 160, "center")):
+            self.detail_tree.heading(key, text=text, anchor=anchor)
+            self.detail_tree.column(key, width=width, anchor=anchor, stretch=False)
+        self.detail_tree.pack(fill="x", pady=(4, 0))
+        self.detail_label = ttk.Label(detail, text="", style="CardMuted.TLabel",
+                                       justify="right", wraplength=940)
+        self.detail_label.pack(anchor="e", fill="x", pady=(4, 0))
 
         ttk.Button(self.footer, text="🖶 چاپ", style="Primary.TButton",
                    command=self.print_statement).pack(side="left", padx=(6, 0))
@@ -410,11 +439,15 @@ class StatementDialog(Dialog):
         self.party_label.configure(text=info_text)
         closing = int(self.statement.get("closing") or 0)
         color = COLORS["ok"] if closing > 0 else (COLORS["bad"] if closing < 0 else COLORS["muted"])
+        status = printing.statement_status_text(
+            str(party.get("name") or self.party_name), closing)
         self.summary_label.configure(
             text=(f"ماندهٔ قبل از بازه: {self.fmt.money_t(self.statement.get('opening', 0))}   •   "
-                  f"جمع بدهکار: {self.fmt.money_t(self.statement.get('debit_total', 0))}   •   "
-                  f"جمع بستانکار: {self.fmt.money_t(self.statement.get('credit_total', 0))}   •   "
-                  f"ماندهٔ پایانی: {self.fmt.money_t(closing)} — {self.statement.get('label') or ''}"),
+                  f"جمع فاکتورها: {self.fmt.money_t(self.statement.get('invoice_total', 0))}   •   "
+                  f"جمع خدمات: {self.fmt.money_t(self.statement.get('service_total', 0))}   •   "
+                  f"جمع دریافت‌ی‌ها: {self.fmt.money_t(self.statement.get('receipt_total', 0))}   •   "
+                  f"جمع پرداختی‌ها: {self.fmt.money_t(self.statement.get('payment_total', 0))}\n"
+                  f"جمع کل: {self.fmt.money_t(closing)} — {status}"),
             foreground=color)
         rows = []
         for index, row in enumerate(self.statement.get("rows") or []):
@@ -422,17 +455,77 @@ class StatementDialog(Dialog):
             credit = int(row.get("credit") or 0)
             rows.append({
                 "__iid": f"{row.get('gdate')}-{row.get('kind')}-{index}",
+                "kind": row.get("kind") or "",
                 "date": self.fmt.date(row.get("jdate") or ""),
                 "title": row.get("title") or "",
                 "debit": self.fmt.money(debit) if debit else "",
                 "credit": self.fmt.money(credit) if credit else "",
                 "balance": self.fmt.money(row.get("balance") or 0),
                 "note": row.get("note") or "",
+                "ref": row.get("ref") or "",
+                "items": row.get("items") or [],
+                "discount": int(row.get("discount") or 0),
+                "shipping": int(row.get("shipping") or 0),
+                "paid": int(row.get("paid") or 0),
                 "debit_raw": debit, "credit_raw": credit,
                 "balance_raw": int(row.get("balance") or 0),
                 "__tags": ("debit" if debit else "credit",) if (debit or credit) else (),
             })
         self.tree.set_rows(rows)
+        self.detail_tree.delete(*self.detail_tree.get_children())
+        self.detail_title.configure(text="جزئیات سند انتخاب‌شده")
+        self.detail_label.configure(text="")
+
+    def _show_row(self, row: Dict[str, Any]):
+        """اقلام فاکتور یا جزئیات سند انتخاب‌شده را پایین گردش حساب نشان می‌دهد."""
+        if not row or not self.winfo_exists():
+            return
+        kind = str(row.get("kind") or "")
+        self.detail_tree.delete(*self.detail_tree.get_children())
+        items = row.get("items") or []
+        if items:
+            self.detail_title.configure(text=f"اقلام {row.get('title') or 'فاکتور'}")
+            for item in items:
+                self.detail_tree.insert("", "end", values=(
+                    item.get("product_name") or "",
+                    self.fmt.qty(item.get("qty") or 0),
+                    self.fmt.money(item.get("unit_price") or 0),
+                    self.fmt.money(item.get("total") or 0)))
+            bits = [f"جمع اقلام: "
+                    f"{self.fmt.money_t(sum(int(i.get('total') or 0) for i in items))}"]
+            if int(row.get("discount") or 0):
+                bits.append(f"تخفیف: {self.fmt.money_t(row['discount'])}")
+            if int(row.get("shipping") or 0):
+                bits.append(f"هزینهٔ ارسال: {self.fmt.money_t(row['shipping'])}")
+            bits.append("جمع فاکتور: "
+                        f"{self.fmt.money_t(int(row.get('debit') or 0)
+                                             or int(row.get('credit') or 0))}")
+            if row.get("note"):
+                bits.append(f"توضیح: {row['note']}")
+            self.detail_label.configure(text="   •   ".join(bits))
+            return
+        if kind == "service":
+            amount = int(row.get("debit") or 0)
+            received = int(row.get("credit") or 0)
+            self.detail_title.configure(text="جزئیات خدمت")
+            self.detail_tree.insert("", "end", values=(
+                row.get("title") or "خدمت", "", self.fmt.money(received),
+                self.fmt.money(amount)))
+            self.detail_label.configure(
+                text=(f"شمارهٔ سند: {row.get('ref') or '—'}   •   "
+                      f"دریافتی نقدی: {self.fmt.money_t(received)}   •   "
+                      f"مانده روی حساب: "
+                      f"{self.fmt.money_t(max(amount - received, 0))}"
+                      + (f"   •   {row['note']}" if row.get("note") else "")))
+            return
+        self.detail_title.configure(text="جزئیات گردش")
+        incoming = int(row.get("credit_raw") or 0) > 0
+        amount = (int(row.get("credit_raw") or 0) if incoming
+                  else int(row.get("debit_raw") or 0))
+        text = (f"{'دریافت' if incoming else 'پرداخت'}: {self.fmt.money_t(amount)}"
+                + (f"   •   شمارهٔ سند: {row.get('ref')}" if row.get("ref") else "")
+                + (f"   •   {row['note']}" if row.get("note") else ""))
+        self.detail_label.configure(text=text)
 
     def _paper(self) -> str:
         return "A4"
@@ -483,7 +576,8 @@ class StatementDialog(Dialog):
         else:
             direction = "in" if balance >= 0 else "out"
         dialog = PaymentDialog(self, self.store, self.fmt, direction=direction,
-                               party=self.party_name)
+                               party=self.party_name,
+                               party_kind="customer" if direction == "in" else "supplier")
         if dialog.show():
             self.refresh()
 
