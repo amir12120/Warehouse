@@ -1539,7 +1539,7 @@ class Store:
             w.writerow([])
             w.writerow(["جمع فاکتورها", statement.get("invoice_total", 0)])
             w.writerow(["جمع خدمات", statement.get("service_total", 0)])
-            w.writerow(["جمع دریافت‌ی‌ها", statement.get("receipt_total", 0)])
+            w.writerow(["جمع دریافتی‌ها", statement.get("receipt_total", 0)])
             w.writerow(["جمع پرداختی‌ها", statement.get("payment_total", 0)])
             w.writerow(["جمع بدهکار", statement.get("debit_total", 0)])
             w.writerow(["جمع بستانکار", statement.get("credit_total", 0)])

@@ -1112,13 +1112,18 @@ class Dialog(tk.Toplevel):
         self.update_idletasks()
         if self._fixed_width:
             height = self._fixed_height or self.winfo_reqheight()
-            # هیچ پنجره‌ای بلندتر از صفحه باز نشود؛ وگرنه دکمه‌های پایین
-            # (چاپ/ذخیره/بستن) بیرون از نمایشگر می‌مانند و کاربر فکر می‌کند
-            # چنین کاری وجود ندارد.
+            # هیچ پنجره‌ای بلندتر یا پهن‌تر از صفحه باز نشود؛ وگرنه دکمه‌های
+            # پایین/کنار (چاپ، ذخیره، بستن) بیرون از نمایشگر می‌مانند و کاربر
+            # فکر می‌کند چنین کاری وجود ندارد. این موضوع روی نمایشگرهای کوچک
+            # یا وقتی مقیاس ویندوز ۱۲۵٪ است واقعاً رخ می‌داد.
+            width = self._fixed_width
+            screen_width = self.winfo_screenwidth()
             screen_height = self.winfo_screenheight()
+            if screen_width > 360:
+                width = min(width, screen_width - 40)
             if screen_height > 320:
                 height = min(height, screen_height - 80)
-            self.geometry(f"{self._fixed_width}x{height}")
+            self.geometry(f"{width}x{height}")
         self._center()
         self.deiconify()
         self.grab_set()

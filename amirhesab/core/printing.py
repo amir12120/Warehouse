@@ -248,6 +248,9 @@ def statement_html(statement: Dict[str, Any], store, fmt,
             word = "دریافت" if credit else "پرداخت"
             head.append(f"<span class='chip {'credit' if credit else 'debit'}'>"
                         f"{word} {_money_t(fmt, credit or debit)}</span>")
+            # شمارهٔ سند جدا از عنوان چاپ شود تا در صورت‌حساب چاپی هم دیده شود.
+            if r.get("ref"):
+                head.append(f"<span class='chip'>سند {_safe(r['ref'])}</span>")
 
         items_html = ""
         items = r.get("items") or []
@@ -288,7 +291,7 @@ def statement_html(statement: Dict[str, Any], store, fmt,
     status_class = "debtor" if closing > 0 else ("creditor" if closing < 0 else "")
     totals = (("جمع فاکتورها", statement.get("invoice_total", 0)),
               ("جمع خدمات", statement.get("service_total", 0)),
-              ("جمع دریافت‌ی‌ها", statement.get("receipt_total", 0)),
+              ("جمع دریافتی‌ها", statement.get("receipt_total", 0)),
               ("جمع پرداختی‌ها", statement.get("payment_total", 0)))
     # هر چهار جمع همیشه چاپ می‌شوند (حتی صفر) تا صورت‌حساب کامل باشد
     total_rows = "".join(f"<tr><td>{label}</td><td class='num'>{_money_t(fmt, value)}</td></tr>"

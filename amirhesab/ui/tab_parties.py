@@ -125,8 +125,9 @@ class PaymentDialog(Dialog):
     """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق.
 
     طرف حساب با تایپ بخشی از نامش انتخاب می‌شود (فهرست مشتریان هم‌نام باز
-    می‌شود) و مبلغ می‌تواند بخشی از حساب، تمام حساب یا بیشتر از آن باشد؛
-    مبلغ اضافه به حساب طرف حساب «بستانکار» می‌شود.
+    می‌شود) و مبلغ می‌تواند بخشی از حساب، تمام حساب یا بیشتر از آن باشد.
+    دریافت از طرف حساب، حسابش را بستانکار (کاهش بدهی) و پرداخت به او حسابش را
+    بدهکار (افزایش بدهی) می‌کند؛ یعنی هر سند در جهت واقعی پول ثبت می‌شود.
     """
 
     def __init__(self, parent, store, fmt, direction: str = "in",
@@ -290,8 +291,12 @@ class PaymentDialog(Dialog):
         elif amount > 0:
             settle = self._settle_amount()
             if amount > settle:
-                extra = (f"\nمبلغ {self.fmt.money_t(amount - settle)} بیشتر از ماندهٔ "
-                         f"حساب است و به حسابش بستانکار (اعتبار) می‌شود.")
+                if self.direction == "in":
+                    extra = (f"\nمبلغ {self.fmt.money_t(amount - settle)} بیشتر از ماندهٔ "
+                             "حساب است و به حسابش بستانکار (اعتبار) می‌شود.")
+                else:
+                    extra = (f"\nمبلغ {self.fmt.money_t(amount - settle)} بیشتر از ماندهٔ "
+                             "حساب است و به بدهی حسابش اضافه می‌شود.")
             elif amount < settle:
                 extra = (f"\nبخشی از حساب تسویه می‌شود؛ ماندهٔ بعد از این سند "
                          f"{self.fmt.money_t(settle - amount)}.")
@@ -345,7 +350,7 @@ class StatementDialog(Dialog):
         # پنجرهٔ گردش حساب محتوای بلندی دارد (فهرست + اقلام + دکمه‌ها).
         # قابل تغییر اندازه باشد تا کاربر بتواند بزرگ‌ترش کند.
         self.resizable(True, True)
-        self.minsize(940, 540)
+        self.minsize(min(940, max(self.winfo_screenwidth() - 40, 640)), 540)
         # نوار پایین (چاپ/ذخیره/CSV/بستن) اول جا می‌گیرد؛ وگرنه در ارتفاع
         # کم به یک خط نازک تبدیل می‌شود و دکمه‌ها کاملاً ناپدید می‌شوند.
         self.footer.pack_forget()
@@ -455,7 +460,7 @@ class StatementDialog(Dialog):
             text=(f"ماندهٔ قبل از بازه: {self.fmt.money_t(self.statement.get('opening', 0))}   •   "
                   f"جمع فاکتورها: {self.fmt.money_t(self.statement.get('invoice_total', 0))}   •   "
                   f"جمع خدمات: {self.fmt.money_t(self.statement.get('service_total', 0))}   •   "
-                  f"جمع دریافت‌ی‌ها: {self.fmt.money_t(self.statement.get('receipt_total', 0))}   •   "
+                  f"جمع دریافتی‌ها: {self.fmt.money_t(self.statement.get('receipt_total', 0))}   •   "
                   f"جمع پرداختی‌ها: {self.fmt.money_t(self.statement.get('payment_total', 0))}\n"
                   f"جمع کل: {self.fmt.money_t(closing)} — {status}"),
             foreground=color)

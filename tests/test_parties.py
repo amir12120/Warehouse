@@ -437,8 +437,8 @@ class TestLedgerPrint(PartyTestBase):
 
         self.buy(qty=10, price=1000, paid=5000)
         sale = self.sell(qty=2, price=1500, paid=1000)
-        self.store.add_payment("in", 500, self.jy, self.jm, 25, party="مشتری تست",
-                               note="تسویهٔ بخشی")
+        payment = self.store.add_payment("in", 500, self.jy, self.jm, 25,
+                                         party="مشتری تست", note="تسویهٔ بخشی")
         self.store.add_cash_entry("service", "تعمیر نمایشگر", 250000, self.jy, self.jm, 26,
                                   party="مشتری تست", received=100000)
         statement = self.store.party_ledger("مشتری تست")
@@ -447,11 +447,14 @@ class TestLedgerPrint(PartyTestBase):
         # اقلام فاکتور با قیمت هر قلم
         self.assertIn("کالای تست", html)
         self.assertIn("تعمیر نمایشگر", html)
-        # شمارهٔ سند فاکتور و دریافت
+        # شمارهٔ سند فاکتور و دریافت، همراه با علت (توضیح) پرداخت
         self.assertIn(sale["invoice_no"], html)
+        self.assertIn(payment["invoice_no"], html)
+        self.assertIn(f"سند {payment['invoice_no']}", html)
+        self.assertIn("تسویهٔ بخشی", html)
         # جمع‌های خواسته‌شده و جملهٔ وضعیت
         self.assertIn("جمع فاکتورها", html)
-        self.assertIn("جمع دریافت‌ی‌ها", html)
+        self.assertIn("جمع دریافتی‌ها", html)
         self.assertIn("جمع پرداختی‌ها", html)
         self.assertIn("جمع کل", html)
         self.assertIn("بدهکار است", html)
