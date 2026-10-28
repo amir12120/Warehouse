@@ -20,6 +20,7 @@ class HistoryTab(ttk.Frame):
         self.app = app
         self.store = app.store
         self.fmt = app.fmt
+        self._date_job: Optional[str] = None
 
         toolbar = Card(self, "جست‌وجو در فاکتورها")
         toolbar.pack(fill="x")
@@ -33,12 +34,16 @@ class HistoryTab(ttk.Frame):
         combo.pack(side="right", padx=(0, 14))
 
         ttk.Label(row, text="از تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.from_date = DateEntry(row, allow_empty=True, width=12)
+        self.from_date = DateEntry(row, allow_empty=True, width=12,
+                                   on_change=self._schedule_date_refresh,
+                                   on_enter=self.refresh)
         self.from_date.clear()
         self.from_date.pack(side="right", padx=(0, 14))
 
         ttk.Label(row, text="تا تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.to_date = DateEntry(row, allow_empty=True, width=12)
+        self.to_date = DateEntry(row, allow_empty=True, width=12,
+                                 on_change=self._schedule_date_refresh,
+                                 on_enter=self.refresh)
         self.to_date.clear()
         self.to_date.pack(side="right", padx=(0, 14))
 
@@ -112,6 +117,26 @@ class HistoryTab(ttk.Frame):
             return
         self._open(row)
 
+    def _schedule_date_refresh(self):
+        if not getattr(self, "from_date", None) or not getattr(self, "to_date", None):
+            return
+        if not self.from_date.is_valid() or not self.to_date.is_valid():
+            return
+        start, end = self.from_date.get(), self.to_date.get()
+        if start and end and _iso(start) > _iso(end):
+            return
+        if self._date_job:
+            try:
+                self.after_cancel(self._date_job)
+            except tk.TclError:
+                pass
+        self._date_job = self.after(400, self._refresh_from_dates)
+
+    def _refresh_from_dates(self):
+        self._date_job = None
+        if self.winfo_exists():
+            self.refresh()
+
     def clear_filters(self):
         self.kind_var.set("همه")
         self.from_date.clear()
@@ -169,6 +194,12 @@ class HistoryTab(ttk.Frame):
 
     # ------------------------------------------------------------------ بروزرسانی
     def refresh(self):
+        if self._date_job:
+            try:
+                self.after_cancel(self._date_job)
+            except tk.TclError:
+                pass
+            self._date_job = None
         self.store.products(refresh=True)
         kind = dict(KINDS).get(self.kind_var.get(), "")
         from_date = self.from_date.get()

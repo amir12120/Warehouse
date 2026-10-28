@@ -75,6 +75,11 @@ class TestStatementWindow(WindowLayoutTest):
                 if button.winfo_class() == "TButton" and button.winfo_height() > 10]
             seen["detail_height"] = dialog.detail_tree.winfo_height()
             seen["detail_rows"] = len(dialog.detail_tree.get_children())
+            # رگرسیون: وسط‌چین با عرض ۱ پیکسل، پنجرهٔ ۱۱۰۰ پیکسلی را به
+            # سمت راست می‌برد و کادرهای تاریخ/دکمه‌ها بیرون صفحه می‌ماندند.
+            seen["fits_screen"] = (
+                dialog.winfo_rootx() + dialog.winfo_width()
+                <= dialog.winfo_screenwidth())
             dialog.destroy()
 
         dialog.after(350, probe)
@@ -87,10 +92,51 @@ class TestStatementWindow(WindowLayoutTest):
                         "دکمه‌های چاپ/ذخیره بیرون از پنجرهٔ گردش حساب افتاده‌اند")
         self.assertTrue(any("چاپ" in text for text in seen["buttons"]),
                         "دکمهٔ چاپ در پنجرهٔ گردش حساب نیست")
+        self.assertTrue(seen["fits_screen"],
+                        "پنجرهٔ گردش حساب از لبهٔ راست صفحه بیرون زده است")
         self.assertGreaterEqual(seen["detail_height"], 40,
                                 "قاب اقلام فاکتور در پنجرهٔ گردش حساب جمع شده است")
         self.assertGreaterEqual(seen["detail_rows"], 1,
                                 "اقلام فاکتور بدون کلیک نمایش داده نشدند")
+
+    def test_typed_date_range_filters_the_statement(self):
+        """تاریخ دستی باید فیلتر کند؛ کاربر لازم نیست حتماً دکمهٔ نمایش را بزند."""
+        from amirhesab.ui.tab_parties import StatementDialog
+
+        root = tkinter.Tk()
+        root.geometry("1200x720+80+60")
+        apply_theme(root)
+        dialog = StatementDialog(root, self.store, self.fmt, "مشتری تست")
+        try:
+            dialog.update()
+            dialog.refresh()
+            # خرید ۰۳/۰۵، فروش ۰۳/۲۰ و پرداخت همان فروش: سه سند.
+            self.assertEqual(len(dialog.tree.tree.get_children()), 3)
+            for entry in (dialog.from_date.entry, dialog.to_date.entry):
+                entry.delete(0, "end")
+                # سال‌آخر، همان قالبی که خیلی از کاربران می‌نویسند.
+                entry.insert(0, "20/03/1405")
+            dialog.update()
+            self.assertEqual(dialog.from_date.get(), (1405, 3, 20))
+            dialog.refresh()
+            rows = dialog.tree.tree.get_children()
+            self.assertEqual(len(rows), 2, "بازهٔ تایپ‌شده روی گردش حساب اعمال نشد")
+            for row in rows:
+                self.assertIn("۱۴۰۵/۰۳/۲۰",
+                              str(dialog.tree.tree.item(row, "values")[0]))
+
+            # Enter داخل کادر تاریخ هم باید جست‌وجو را اجرا کند.
+            dialog.from_date.entry.delete(0, "end")
+            dialog.from_date.entry.insert(0, "1405/03/05")
+            dialog.from_date.entry.focus_force()
+            dialog.update()
+            dialog.from_date.entry.event_generate("<Return>", when="now")
+            dialog.update()
+            self.assertEqual(len(dialog.tree.tree.get_children()), 3,
+                             "Enter داخل کادر تاریخ، بازه را اعمال نکرد")
+        finally:
+            dialog.destroy()
+            root.destroy()
 
 
 class TestInvoiceWindows(WindowLayoutTest):

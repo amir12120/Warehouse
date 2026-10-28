@@ -254,6 +254,7 @@ class TillTab(ttk.Frame):
         self.fmt = app.fmt
         self.rows = []
         self.summary = {}
+        self._date_job: Optional[str] = None
 
         self._build_customer_card()
         self._build_toolbar()
@@ -329,11 +330,15 @@ class TillTab(ttk.Frame):
         filters = ttk.Frame(self, style="TFrame")
         filters.pack(fill="x", pady=(10, 0))
         ttk.Label(filters, text="از تاریخ:", style="TLabel").pack(side="right", padx=(0, 4))
-        self.from_date = DateEntry(filters, allow_empty=True, width=12)
+        self.from_date = DateEntry(filters, allow_empty=True, width=12,
+                                   on_change=self._schedule_date_refresh,
+                                   on_enter=self.refresh)
         self.from_date.clear()
         self.from_date.pack(side="right", padx=(0, 12))
         ttk.Label(filters, text="تا تاریخ:", style="TLabel").pack(side="right", padx=(0, 4))
-        self.to_date = DateEntry(filters, allow_empty=True, width=12)
+        self.to_date = DateEntry(filters, allow_empty=True, width=12,
+                                 on_change=self._schedule_date_refresh,
+                                 on_enter=self.refresh)
         self.to_date.clear()
         self.to_date.pack(side="right", padx=(0, 12))
         ttk.Label(filters, text="جست‌وجو:", style="TLabel").pack(side="right", padx=(0, 4))
@@ -463,6 +468,29 @@ class TillTab(ttk.Frame):
                  f"شمارهٔ سند: {dialog.result['invoice_no']}")
 
     # ------------------------------------------------------------------ کمکی
+    def _schedule_date_refresh(self):
+        if not getattr(self, "from_date", None) or not getattr(self, "to_date", None):
+            return
+        if not self.from_date.is_valid() or not self.to_date.is_valid():
+            return
+        start, end = self.from_date.get(), self.to_date.get()
+        if start and end:
+            from_iso = jalali.gregorian_str_of(*start)
+            to_iso = jalali.gregorian_str_of(*end)
+            if from_iso > to_iso:
+                return
+        if self._date_job:
+            try:
+                self.after_cancel(self._date_job)
+            except tk.TclError:
+                pass
+        self._date_job = self.after(400, self._refresh_from_dates)
+
+    def _refresh_from_dates(self):
+        self._date_job = None
+        if self.winfo_exists():
+            self.refresh()
+
     def _range(self):
         self._invalid_range = False
         from_date = self.from_date.get()
@@ -593,6 +621,12 @@ class TillTab(ttk.Frame):
 
     # ------------------------------------------------------------------ نمایش
     def refresh(self):
+        if self._date_job:
+            try:
+                self.after_cancel(self._date_job)
+            except tk.TclError:
+                pass
+            self._date_job = None
         from_iso, to_iso = self._range()
         if getattr(self, "_invalid_range", False):
             return

@@ -195,15 +195,22 @@ def gdate_today_iso() -> str:
 
 _SLASHES = re.compile(r"[\/\-\.,\s]+")
 
+# نویسه‌های جهت‌نما/نیم‌فاصله که بعضی صفحه‌کلیدها یا کپی‌کردن از PDF/پیام
+# وارد کادر تاریخ می‌کنند و اگر حذف نشوند، عدد سالم هم «تاریخ نامعتبر» می‌شود.
+_DATE_NOISE = dict.fromkeys(
+    [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0x202A, 0x202B, 0x202C,
+     0x202D, 0x202E, 0x2066, 0x2067, 0x2068, 0x2069, 0xFEFF])
+
 
 def parse_j(text: str) -> Optional[Tuple[int, int, int]]:
     """ورودی کاربر → تاریخ شمسی؛ تا حد امکان بخشنده است.
 
     نمونه‌های قابل قبول: 1405/07/22 ، ۱۴۰۵-۷-۲۲ ، 1405.07.22 ، 14050722
+    و ترتیب روز/ماه/سال 22/07/1405 (چون خیلی‌ها تاریخ را این‌طور می‌نویسند).
     """
     if text is None:
         return None
-    s = str(text).strip()
+    s = str(text).strip().translate(_DATE_NOISE)
     if not s:
         return None
     from .ptext import to_latin_digits
@@ -216,7 +223,13 @@ def parse_j(text: str) -> Optional[Tuple[int, int, int]]:
         parts = [parts[0], parts[1], "1"]
     if len(parts) != 3 or not all(p.isdigit() for p in parts):
         return None
-    jy, jm, jd = (int(p) for p in parts)
+    # اگر سال در قسمت آخر آمده باشد (22/07/1405) هم بپذیر. سال شمسی چهار
+    # رقم است؛ در حالت سال‌اول (1405/07/22) قسمت اول چهاررقمی است و این
+    # شرط به آن دست نمی‌زند.
+    if len(parts[0]) <= 2 and len(parts[2]) == 4:
+        jy, jm, jd = int(parts[2]), int(parts[1]), int(parts[0])
+    else:
+        jy, jm, jd = (int(p) for p in parts)
     if jm < 1 or jm > 12:
         return None
     if jd < 1 or jd > month_length(jy, jm):

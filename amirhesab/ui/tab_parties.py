@@ -347,6 +347,7 @@ class StatementDialog(Dialog):
         self.fmt = fmt
         self.party_name = party_name
         self.statement: Dict[str, Any] = {}
+        self._date_job: Optional[str] = None
         # پنجرهٔ گردش حساب محتوای بلندی دارد (فهرست + اقلام + دکمه‌ها).
         # قابل تغییر اندازه باشد تا کاربر بتواند بزرگ‌ترش کند.
         self.resizable(True, True)
@@ -360,12 +361,16 @@ class StatementDialog(Dialog):
         toolbar.pack(fill="x", pady=(0, 8))
         ttk.Label(toolbar, text="از تاریخ:", style="Field.TLabel").pack(side="right",
                                                                      padx=(0, 4))
-        self.from_date = DateEntry(toolbar, allow_empty=True, width=12)
+        self.from_date = DateEntry(toolbar, allow_empty=True, width=12,
+                                   on_change=self._schedule_date_refresh,
+                                   on_enter=self.refresh)
         self.from_date.clear()
         self.from_date.pack(side="right", padx=(0, 12))
         ttk.Label(toolbar, text="تا تاریخ:", style="Field.TLabel").pack(side="right",
                                                                      padx=(0, 4))
-        self.to_date = DateEntry(toolbar, allow_empty=True, width=12)
+        self.to_date = DateEntry(toolbar, allow_empty=True, width=12,
+                                 on_change=self._schedule_date_refresh,
+                                 on_enter=self.refresh)
         self.to_date.clear()
         self.to_date.pack(side="right", padx=(0, 12))
         ttk.Button(toolbar, text="🔍 نمایش", style="Primary.TButton",
@@ -433,12 +438,46 @@ class StatementDialog(Dialog):
             return None
         return jalali.gregorian_str_of(*date_tuple)
 
+    def _schedule_date_refresh(self):
+        """بعد از تایپ/انتخاب تاریخ، کمی صبر کن و خودکار همان بازه را نشان بده.
+
+        بدون این، کاربر تاریخ را داخل کادر می‌نوشت و چون دکمهٔ «نمایش» را نمی‌زد،
+        فکر می‌کرد جست‌وجو کار نمی‌کند. بازهٔ ناقص یا برعکس را خودکار اجرا
+        نمی‌کنیم تا وسط تایپ پیام «بازهٔ نامعتبر» ظاهر نشود.
+        """
+        # هنگام ساخت پنجره، پاک‌کردن کادر اول قبل از ساخته‌شدن کادر دوم
+        # on_change را صدا می‌زند؛ آن لحظه هنوز کادر «تا تاریخ» وجود ندارد.
+        if not getattr(self, "from_date", None) or not getattr(self, "to_date", None):
+            return
+        if not self.from_date.is_valid() or not self.to_date.is_valid():
+            return
+        start, end = self.from_date.get(), self.to_date.get()
+        if start and end and self._iso(start) > self._iso(end):
+            return
+        if self._date_job:
+            try:
+                self.after_cancel(self._date_job)
+            except tk.TclError:
+                pass
+        self._date_job = self.after(400, self._refresh_from_dates)
+
+    def _refresh_from_dates(self):
+        self._date_job = None
+        if self.winfo_exists():
+            self.refresh()
+
     def _clear_range(self):
         self.from_date.clear()
         self.to_date.clear()
         self.refresh()
 
     def refresh(self):
+        if self._date_job:
+            try:
+                self.after_cancel(self._date_job)
+            except tk.TclError:
+                pass
+            self._date_job = None
         from_iso = self._iso(self.from_date.get())
         to_iso = self._iso(self.to_date.get())
         if from_iso and to_iso and from_iso > to_iso:

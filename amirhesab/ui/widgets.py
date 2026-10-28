@@ -336,10 +336,12 @@ class DateEntry(ttk.Frame):
     """ورودی تاریخ شمسی با تقویم بازشو (ویندوز: تایپ 1405/07/22 هم قبول است)."""
 
     def __init__(self, parent, allow_empty: bool = False, width: int = 12,
-                 on_change: Optional[Callable[[], None]] = None):
+                 on_change: Optional[Callable[[], None]] = None,
+                 on_enter: Optional[Callable[[], None]] = None):
         super().__init__(parent, style="Card.TFrame")
         self.allow_empty = allow_empty
         self.on_change = on_change
+        self.on_enter = on_enter
         self.var = tk.StringVar()
         self.entry = tk.Entry(self, textvariable=self.var, width=width, justify="center",
                               font=fonts()["base"], bd=1, relief="solid",
@@ -348,6 +350,10 @@ class DateEntry(ttk.Frame):
         self.entry.pack(side="right", fill="x", expand=True)
         self.btn = ttk.Button(self, text="📅", width=3, command=self.open_calendar)
         self.btn.pack(side="right", padx=(4, 0))
+        # Enter داخل کادر تاریخ، همان کار دکمهٔ جست‌وجو/نمایش را می‌کند؛ کاربر
+        # بعد از تایپ تاریخ لازم نیست ماوس را به دکمه برساند.
+        self.entry.bind("<Return>", self._enter)
+        self._popup: Optional[tk.Toplevel] = None
         self.var.trace_add("write", lambda *_: self._check())
         self.set_today()
 
@@ -379,13 +385,42 @@ class DateEntry(ttk.Frame):
         if self.on_change:
             self.on_change()
 
+    def _enter(self, _event=None):
+        if self.on_enter:
+            self.on_enter()
+            return "break"
+        return None
+
     def open_calendar(self):
+        # کلیک دوباره روی آیکن تقویم، تقویم باز را می‌بندد (وگرنه هر کلیک
+        # یک پنجرهٔ تازه روی قبلی باز می‌کرد).
+        if self._popup is not None and self._popup.winfo_exists():
+            self._popup.destroy()
+            self._popup = None
+            return
         current = self.get() or jalali.today()
         popup = CalendarPopup(self, on_pick=self._picked, jy=current[0], jm=current[1])
         popup.update_idletasks()
-        x = self.winfo_rootx() + max(self.winfo_width() - popup.winfo_width(), 0)
+        popup_w, popup_h = popup.winfo_width(), popup.winfo_height()
+        x = self.winfo_rootx() + max(self.winfo_width() - popup_w, 0)
         y = self.winfo_rooty() + self.winfo_height() + 2
+        # اگر زیر کادر جا نیست، بالای آن باز شود؛ و هیچ‌وقت بیرون صفحه نرود.
+        if y + popup_h > self.winfo_screenheight():
+            y = self.winfo_rooty() - popup_h - 2
+        x = min(max(x, 0), max(self.winfo_screenwidth() - popup_w, 0))
+        y = min(max(y, 0), max(self.winfo_screenheight() - popup_h, 0))
         popup.geometry(f"+{int(x)}+{int(y)}")
+        # روی ویندوز، پنجرهٔ overrideredirect تا وقتی صریحاً بالا نیاید،
+        # با اینکه Tk آن را mapped می‌داند، دیده نمی‌شود (مخصوصاً وقتی داخل
+        # یک پنجرهٔ مودال با grab_set باز شود). اول geometry را پردازش کن،
+        # بعد lift؛ اگر lift قبل از update باشد، تقویم به گوشهٔ (0,0) می‌پرد.
+        popup.update()
+        popup.lift()
+        # اگر پنجرهٔ مودالی که تقویم داخلش باز شده خودش topmost باشد (یا
+        # ویندوز پنجره‌های overrideredirect را پایین نگه دارد)، فقط lift کافی
+        # نیست و تقویم پشت پنجره می‌ماند. topmost آن را قطعاً روی صفحه می‌آورد؛
+        # بعد از انتخاب روز یا بستن، همان‌جا destroy می‌شود.
+        popup.attributes("-topmost", True)
         popup.focus_set()
         self._popup = popup
 
@@ -1134,10 +1169,25 @@ class Dialog(tk.Toplevel):
 
     def _center(self):
         try:
+            # geometry() هنوز اعمال نشده و winfo_width() معمولاً ۱ برمی‌گردد؛
+            # اگر با همان ۱ وسط‌چین کنیم، پنجرهٔ ۱۱۰۰ پیکسلی به سمت راست
+            # می‌پرد و کادرهای تاریخ/دکمه‌هایش بیرون صفحه می‌مانند.
+            self.update_idletasks()
+            width = self.winfo_width()
+            height = self.winfo_height()
+            if width <= 1:
+                width = self._fixed_width or self.winfo_reqwidth()
+            if height <= 1:
+                height = self._fixed_height or self.winfo_reqheight()
             parent = self.parent.winfo_toplevel()
-            x = parent.winfo_rootx() + (parent.winfo_width() - self.winfo_width()) // 2
-            y = parent.winfo_rooty() + (parent.winfo_height() - self.winfo_height()) // 3
-            self.geometry(f"+{max(x, 0)}+{max(y, 0)}")
+            x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+            y = parent.winfo_rooty() + (parent.winfo_height() - height) // 3
+            # هیچ لبه‌ای بیرون نمایشگر نماند (راست/چپ/بالا/پایین).
+            screen_w = self.winfo_screenwidth()
+            screen_h = self.winfo_screenheight()
+            x = min(max(x, 0), max(screen_w - width, 0))
+            y = min(max(y, 0), max(screen_h - height, 0))
+            self.geometry(f"+{x}+{y}")
         except tk.TclError:
             pass
 
