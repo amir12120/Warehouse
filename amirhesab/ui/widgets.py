@@ -799,7 +799,14 @@ class PartyPicker(ttk.Frame):
         return self._rows
 
     def reload(self):
+        """فهرست و ردیف انتخاب‌شده را با مانده‌های تازه بازخوانی می‌کند.
+
+        فقط خالی‌کردن حافظه کافی نیست: خودِ ``selected`` یک دیکشنری قدیمی بود و
+        راهنمای بالای فرم پس از دریافت/پرداخت، ماندهٔ قبلی را نشان می‌داد.
+        """
+        name = (self.selected or {}).get("name") or self.text()
         self._rows = None
+        self.selected = self._exact_row(name) if name else None
 
     def _exact_row(self, name: str) -> Optional[Dict[str, Any]]:
         from ..core.ptext import normalize
@@ -1287,6 +1294,12 @@ class LineEditDialog(Dialog):
 
     def _changed(self, product):
         if product:
+            # با انتخاب کالای تازه، قیمت فروش پیشنهادی همان کالا بیاید؛ ولی
+            # وقتی همین کالای قبلی دوباره انتخاب شده، مقدار دستیِ کاربر را
+            # بازنویسی نکن.
+            if (hasattr(self, "sell_price")
+                    and int(product["id"]) != int(self.line.get("product_id") or 0)):
+                self.sell_price.set_value(int(product.get("sell_price") or 0))
             self.hint.configure(
                 text=(f"{product['name']} — موجودی انبار: {self.fmt.qty(product['stock'])} "
                       f"{product['unit']} • میانگین خرید: {self.fmt.money(product['avg_cost'])}"))

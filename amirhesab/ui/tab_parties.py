@@ -240,10 +240,18 @@ class PaymentDialog(Dialog):
             self._refresh_hint()
             return
         norm = normalize_key(self.party_picker.text())
-        invoice_kind = "sell" if self.direction == "in" else "buy"
-        invoices = [inv for inv in self.store.list_invoices(kind=invoice_kind, limit=500)
-                    if normalize_key(inv.get("party") or "") == norm
-                    and int(inv.get("remaining") or 0) > 0]
+        # مشتری فقط فاکتور فروشِ مانده‌دار دارد و پرداخت به او سند جدا می‌شود؛
+        # نباید فاکتورهای خریدِ همنام (تأمین‌کننده) را نشان دهد.
+        if self.direction == "in":
+            invoice_kind = "sell" if self.party_kind != "supplier" else None
+        elif self.party_kind == "customer":
+            invoice_kind = None
+        else:
+            invoice_kind = "buy"
+        invoices = ([] if invoice_kind is None else
+                    [inv for inv in self.store.list_invoices(kind=invoice_kind, limit=500)
+                     if normalize_key(inv.get("party") or "") == norm
+                     and int(inv.get("remaining") or 0) > 0])
         self._invoice_map = {}
         values = ["بدون فاکتور"]
         for inv in invoices:
@@ -324,8 +332,14 @@ class PaymentDialog(Dialog):
         if not self.manual:
             method = next((key for key, label in PAYMENT_METHODS.items()
                            if label == self.method_combo.get()), "cash")
-        source = ("deposit" if self.direction == "in" else "withdraw") if self.manual \
-            else ("receive" if self.direction == "in" else "pay")
+        if self.manual:
+            source = "deposit" if self.direction == "in" else "withdraw"
+        elif self.direction == "in":
+            source = "receive"
+        elif self.party_kind == "customer":
+            source = "pay_customer"
+        else:
+            source = "pay"
         try:
             self.result = self.store.add_payment(
                 self.direction, amount, date[0], date[1], date[2],
@@ -495,12 +509,14 @@ class StatementDialog(Dialog):
         color = COLORS["ok"] if closing > 0 else (COLORS["bad"] if closing < 0 else COLORS["muted"])
         status = printing.statement_status_text(
             str(party.get("name") or self.party_name), closing)
+        credit_label, debit_label = printing.statement_flow_labels(
+            str(party.get("kind") or ""))
         self.summary_label.configure(
             text=(f"ماندهٔ قبل از بازه: {self.fmt.money_t(self.statement.get('opening', 0))}   •   "
                   f"جمع فاکتورها: {self.fmt.money_t(self.statement.get('invoice_total', 0))}   •   "
                   f"جمع خدمات: {self.fmt.money_t(self.statement.get('service_total', 0))}   •   "
-                  f"جمع دریافتی‌ها: {self.fmt.money_t(self.statement.get('receipt_total', 0))}   •   "
-                  f"جمع پرداختی‌ها: {self.fmt.money_t(self.statement.get('payment_total', 0))}\n"
+                  f"{credit_label}: {self.fmt.money_t(self.statement.get('receipt_total', 0))}   •   "
+                  f"{debit_label}: {self.fmt.money_t(self.statement.get('payment_total', 0))}\n"
                   f"جمع کل: {self.fmt.money_t(closing)} — {status}"),
             foreground=color)
         rows = []
@@ -636,13 +652,17 @@ class StatementDialog(Dialog):
         kind = str(party.get("kind") or "both")
         if kind == "supplier":
             direction = "out"
+            party_kind = "supplier"
         elif kind == "customer":
-            direction = "in"
+            # مشتری بدهکار → دریافت؛ مشتری بستانکار → پرداخت به همان مشتری
+            # (نه «پرداخت به تأمین‌کننده»).
+            direction = "in" if balance >= 0 else "out"
+            party_kind = "customer"
         else:
             direction = "in" if balance >= 0 else "out"
+            party_kind = "customer"
         dialog = PaymentDialog(self, self.store, self.fmt, direction=direction,
-                               party=self.party_name,
-                               party_kind="customer" if direction == "in" else "supplier")
+                               party=self.party_name, party_kind=party_kind)
         if dialog.show():
             self.refresh()
 

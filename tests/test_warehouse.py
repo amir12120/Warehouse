@@ -356,6 +356,29 @@ class TestReconciliation(WarehouseTestBase):
         self.assertEqual(preview[0]["ledger_qty"], 10)
         self.assertEqual(preview[0]["product_id"], pid)
 
+    def test_reconcile_preview_includes_zero_stock_so_it_can_be_counted(self):
+        stocked = self.store.save_product("کالای موجود")
+        empty = self.store.save_product("کالای صفر")
+        self.buy([{"product_id": stocked, "qty": 2, "unit_price": 1000}], wid=self.main)
+        preview = {row["product_id"]: row for row in self.store.reconcile_preview(self.main)}
+        self.assertIn(empty, preview)
+        self.assertEqual(preview[empty]["ledger_qty"], 0)
+        self.store.post_reconcile(self.main, {empty: 4})
+        self.assertEqual(self.store.stock_in_warehouse(empty, self.main)["qty"], 4)
+
+    def test_reconcile_uses_the_warehouse_cost_not_global_average(self):
+        second = self.store.save_warehouse("انبار گران")
+        pid = self.store.save_product("کالای دو قیمتی")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 1000}], wid=self.main)
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 3000}], wid=second)
+        # میانگین کل ۲۰۰۰ است، ولی هزینهٔ انبار اصلی ۱۰۰۰؛ اختلاف ۵ عدد
+        # باید ۵٬۰۰۰ ارزش داشته باشد نه ۱۰٬۰۰۰.
+        res = self.store.post_reconcile(self.main, {pid: 5})
+        self.assertEqual(res["total_diff_value"], -5000)
+        self.assertEqual(self.store.stock_in_warehouse(pid, self.main)["value"], 5000)
+        self.assertEqual(self.store.stock_in_warehouse(pid, second)["value"], 30000)
+        self.assertEqual(self.store.consistency_check(), [])
+
 
 class TestUom(WarehouseTestBase):
     def test_uom_crud(self):

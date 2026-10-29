@@ -865,7 +865,8 @@ class Database:
         # دیتابیس خالی (بدون هیچ دادهٔ واقعی) پشتیبان‌گیری نمی‌خواهد
         has_data = any(
             self.conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone()
-            for table in ("products", "invoices", "cash_entries", "adjust"))
+            for table in ("products", "invoices", "cash_entries", "adjust", "parties",
+                          "payments"))
         if not has_data:
             return None
         stamp = _dt.datetime.now().strftime("%Y%m%d")

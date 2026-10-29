@@ -12,8 +12,9 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
 
+from .. import VERSION
 from . import jalali, security
-from .db import Database, normalize_key
+from .db import DEFAULT_WAREHOUSE_NAME, SCHEMA_VERSION, Database, normalize_key
 from .ptext import (clean_display_name, format_num, normalize, normalize_name_key,
                     to_latin_digits)
 from .search import find_by_norm, has_exact, search_products
@@ -37,7 +38,9 @@ PARTY_KINDS = {"customer": "مشتری", "supplier": "تأمین‌کننده",
 PAYMENT_METHODS = {"cash": "نقدی", "card": "کارت‌خوان",
                    "transfer": "کارت به کارت / حواله", "other": "سایر"}
 PAYMENT_SOURCES = {"invoice": "همراه فاکتور", "receive": "دریافت از مشتری",
-                   "pay": "پرداخت به تأمین‌کننده", "deposit": "واریز به صندوق",
+                   "pay": "پرداخت به تأمین‌کننده",
+                   "pay_customer": "پرداخت به مشتری",
+                   "deposit": "واریز به صندوق",
                    "withdraw": "برداشت از صندوق", "settled": "تسویهٔ قبلی",
                    "manual": "ثبت دستی"}
 
@@ -195,17 +198,54 @@ class Store:
             (key, str(value)),
         )
 
-    def reset_to_defaults(self) -> None:
+    def reset_to_defaults(self) -> Path:
         """همهٔ داده‌های برنامه را به حالت کارخانه بازمی‌گرداند.
 
-        تمام تنظیمات، کالاها، فاکتورها و حرکات انبار پاک می‌شوند
-        و تنظیمات پیش‌فرض برنامه بازیابی می‌شود.
+        پیش از پاک‌سازی یک پشتیبان کامل گرفته می‌شود؛ بعد همهٔ جدول‌های داده
+        (کالا، فاکتور، طرف حساب، پرداخت، صندوق، انبار و تنظیمات) خالی و
+        ساختار و انبار پیش‌فرض دوباره ساخته می‌شوند. مسیر فایل پشتیبان برگردانده
+        می‌شود تا کاربر بداند در صورت پشیمانی از کجا می‌تواند بازگرداند.
         """
-        self._settings = {}
-        self.db.execute(
-            "DELETE FROM meta",
-        )
-        self._invalidate()
+        stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+        # پشتیبان کنار خود فایل اطلاعات (نه در مسیر پیش‌فرض) تا در تست و در
+        # نصب‌های با مسیر سفارشی همیشه همان داده‌ای باشد که پاک می‌شود.
+        backup_dir = self.db.path.parent / "backups"
+        backup_dir.mkdir(parents=True, exist_ok=True)
+        backup = backup_dir / f"amirhesab-before-reset-{stamp}.db"
+        self.db.backup_to(backup)
+
+        conn = self.db.conn
+        tables = [str(row[0]) for row in conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' "
+            "AND name NOT LIKE 'sqlite_%'")]
+        # خاموش کردن موقت کلیدهای خارجی تا پاک‌سازی همهٔ جدول‌ها مستقل از
+        # ترتیب و بدون خطای ارجاع انجام شود.
+        conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            with self.db.transaction():
+                for table in tables:
+                    safe_table = table.replace('"', '""')
+                    conn.execute(f'DELETE FROM "{safe_table}"')
+                if conn.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' "
+                        "AND name='sqlite_sequence'").fetchone():
+                    conn.execute("DELETE FROM sqlite_sequence")
+                now = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+                for key, value in (("schema_version", SCHEMA_VERSION),
+                                   ("app_version", VERSION),
+                                   ("data_created_at", now)):
+                    conn.execute(
+                        "INSERT INTO meta(key, value) VALUES(?, ?) "
+                        "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                        (key, str(value)))
+                conn.execute(
+                    "INSERT INTO warehouses(name, norm, is_default) VALUES(?, ?, 1)",
+                    (DEFAULT_WAREHOUSE_NAME, normalize_key(DEFAULT_WAREHOUSE_NAME)))
+        finally:
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._settings = {}
+            self._invalidate()
+        return backup
 
     def shop_name(self) -> str:
         return self.setting("shop_name") or ""
@@ -436,12 +476,14 @@ class Store:
     # ------------------------------------------------------------ مغایرت‌گیری
     def reconcile_preview(self, warehouse_id: int) -> List[Dict[str, Any]]:
         """موجودی دفتری هر کالا در یک انبار — برای شمارش فیزیکی."""
+        # کالاهای با موجودی صفر هم می‌آیند تا اگر در شمارش پیدا شدند، بتوان
+        # موجودی‌شان را از صفر اضافه کرد.
         rows = self.db.query(
             "SELECT p.id AS product_id, p.name AS name, p.unit AS unit, "
             "       COALESCE(w.qty, 0) AS ledger_qty, COALESCE(w.avg_cost, 0) AS unit_cost "
             "FROM products p LEFT JOIN warehouse_stock w "
             "  ON w.product_id=p.id AND w.warehouse_id=? "
-            "WHERE p.archived=0 AND COALESCE(w.qty, 0) > 0 ORDER BY p.name",
+            "WHERE p.archived=0 ORDER BY p.name",
             (int(warehouse_id),))
         return [dict(r) for r in rows]
 
@@ -472,10 +514,11 @@ class Store:
             diff = counted - ledger
             if diff == 0:
                 continue
+            wh_cost = int(self.stock_in_warehouse(pid, wid)["avg_cost"] or 0)
             prepared.append({"product_id": pid, "name": prod["name"],
                              "ledger_qty": ledger, "counted_qty": counted,
                              "diff": diff,
-                             "unit_cost": int(prod["avg_cost"] or 0)})
+                             "unit_cost": wh_cost or int(prod["avg_cost"] or 0)})
         if not prepared:
             return {"changed": False, "lines": 0, "warehouse_id": wid,
                     "jdate": jdate, "total_diff_value": 0}
@@ -995,6 +1038,13 @@ class Store:
             prior += int(self.db.value(
                 "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN -amount ELSE amount END), 0) "
                 "FROM payments WHERE party_norm=? AND gdate<?", (norm, from_iso), 0))
+            # باقی‌ماندهٔ خدمت‌های نسیهٔ قبل از بازه هم باید در ماندهٔ ابتدای
+            # صورت‌حساب بیاید؛ قبلاً فقط فاکتور و پرداخت حساب می‌شد و مانده
+            # ابتدای بازه کمتر از واقعیت بود.
+            prior += int(self.db.value(
+                "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
+                "WHERE kind='service' AND party_norm=? AND gdate<?",
+                (norm, from_iso), 0))
 
         entries: List[Dict[str, Any]] = []
         invoice_sql = ("SELECT id, kind, total, discount, shipping, paid, gdate, jdate, "
@@ -1042,6 +1092,9 @@ class Store:
             label = PAYMENT_SOURCES.get(source, "پرداخت")
             if source == "settled":
                 label = "تسویهٔ قبلی"
+            elif source == "pay" and str(party_row.get("kind") or "") == "customer":
+                # سندهای قدیمیِ پرداخت به مشتری با عنوان تأمین‌کننده چاپ نشوند.
+                label = PAYMENT_SOURCES["pay_customer"]
             is_in = row["direction"] == "in"
             entries.append({
                 "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
@@ -1214,13 +1267,25 @@ class Store:
             if not party:
                 party = str(inv.get("party") or "")
         party = self._clean_party_name(party)
-        if not party and source in ("receive", "pay"):
+        if not party and source in ("receive", "pay", "pay_customer"):
             raise StoreError("نام طرف حساب را وارد کنید.")
+        if inv:
+            invoice_party = self._clean_party_name(inv.get("party") or "")
+            if invoice_party and normalize_key(party) != normalize_key(invoice_party):
+                raise StoreError(
+                    "این پرداخت باید به حساب همان طرف حساب فاکتور «"
+                    f"{invoice_party}» ثبت شود.")
+            party_kind = "customer" if inv["kind"] == "sell" else "supplier"
+        else:
+            if party_kind not in ("customer", "supplier"):
+                party_kind = "customer" if direction == "in" else "supplier"
+        # پرداخت به مشتری و پرداخت به تأمین‌کننده در دفتر و صورت‌حساب باید
+        # عنوان درست داشته باشند، حتی اگر فراخواننده فقط «pay» بفرستد.
+        if source == "pay" and party_kind == "customer":
+            source = "pay_customer"
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         norm = normalize_key(party)
-        if party_kind not in ("customer", "supplier"):
-            party_kind = "customer" if direction == "in" else "supplier"
         with self._tx():
             if party:
                 self._ensure_party(party, party_kind)
@@ -1292,7 +1357,7 @@ class Store:
         if method not in PAYMENT_METHODS:
             method = "cash"
         name = self._clean_party_name(party if party is not None else row.get("party") or "")
-        if not name and row["source"] in ("receive", "pay"):
+        if not name and row["source"] in ("receive", "pay", "pay_customer"):
             raise StoreError("نام طرف حساب را وارد کنید.")
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
@@ -1300,6 +1365,32 @@ class Store:
         new_note = (str(row.get("note") or "") if note is None else str(note).strip())
         if party_kind not in ("customer", "supplier"):
             party_kind = "customer" if row["direction"] == "in" else "supplier"
+
+        invoice_id = row.get("invoice_id")
+        invoice = self.invoice(int(invoice_id)) if invoice_id else None
+        if invoice_id and not invoice:
+            raise StoreError("فاکتور مرتبط با این پرداخت پیدا نشد.")
+        if invoice:
+            expected = "in" if invoice["kind"] == "sell" else "out"
+            if row["direction"] != expected:
+                raise StoreError("جهت این پرداخت با نوع فاکتور هم‌خوان نیست.")
+            invoice_party = self._clean_party_name(invoice.get("party") or "")
+            if invoice_party and norm != normalize_key(invoice_party):
+                raise StoreError(
+                    "این پرداخت به فاکتور «" + invoice_party + "» گره خورده است؛ "
+                    "طرف حسابش را نمی‌توان به نام دیگری عوض کرد.")
+            if not name:
+                name = invoice_party
+                norm = normalize_key(name)
+            other_paid = int(self.db.value(
+                "SELECT COALESCE(SUM(amount), 0) FROM payments "
+                "WHERE invoice_id=? AND id<>?", (int(invoice_id), int(payment_id)), 0))
+            allowed = max(int(invoice["total"]) - other_paid, 0)
+            if value > allowed:
+                raise StoreError(
+                    f"ماندهٔ این فاکتور {format_num(allowed, fa=False)} تومان است؛ "
+                    "مبلغ بیشتری نمی‌توان به همین فاکتور نسبت داد.")
+            party_kind = "customer" if invoice["kind"] == "sell" else "supplier"
         with self._tx():
             if name and norm != str(row.get("party_norm") or ""):
                 self._ensure_party(name, party_kind)
@@ -1308,6 +1399,9 @@ class Store:
                 "party=?, party_norm=?, method=?, note=? WHERE id=?",
                 (value, gdate, jdate, int(jy), int(jm), name, norm, method, new_note,
                  int(payment_id)))
+            if invoice_id:
+                # مبلغ/ماندهٔ فاکتور هم باید با تغییر همین دریافت/پرداخت هماهنگ بماند
+                self._sync_invoice_paid(int(invoice_id))
         return self.payment(int(payment_id)) or {}
 
     def list_payments(self, party_norm: Optional[str] = None,
@@ -1412,22 +1506,29 @@ class Store:
                        limit: int = 2000) -> List[Dict[str, Any]]:
         """دفتر صندوق: دریافت‌ها، پرداخت‌ها، خدمات، هزینه و واریز/برداشت."""
         entries: List[Dict[str, Any]] = []
-        pay_sql = ("SELECT id, direction, amount, gdate, jdate, party, source, method, "
-                   "invoice_no, note, invoice_id FROM payments WHERE cash_effect=1")
+        pay_sql = ("SELECT p.id, p.direction, p.amount, p.gdate, p.jdate, p.party, "
+                   "p.source, p.method, p.invoice_no, p.note, p.invoice_id, "
+                   "pt.kind AS party_kind FROM payments p "
+                   "LEFT JOIN parties pt ON pt.norm=p.party_norm "
+                   "WHERE p.cash_effect=1")
         pay_params: List[Any] = []
         if from_iso:
-            pay_sql += " AND gdate>=?"
+            pay_sql += " AND p.gdate>=?"
             pay_params.append(from_iso)
         if to_iso:
-            pay_sql += " AND gdate<=?"
+            pay_sql += " AND p.gdate<=?"
             pay_params.append(to_iso)
         for row in self.db.query(pay_sql, tuple(pay_params)):
             source = str(row["source"] or "manual")
             is_in = row["direction"] == "in"
             if source == "invoice":
                 label = "دریافت فاکتور" if is_in else "پرداخت فاکتور"
-            elif source in ("receive", "pay", "deposit", "withdraw"):
+            elif source in ("receive", "pay", "pay_customer", "deposit", "withdraw"):
                 label = PAYMENT_SOURCES[source]
+                # سندهای قدیمیِ «پرداخت» که برای مشتری ثبت شده‌اند، نباید با
+                # عنوان تأمین‌کننده نمایش داده شوند.
+                if source == "pay" and str(row["party_kind"] or "") == "customer":
+                    label = PAYMENT_SOURCES["pay_customer"]
             else:
                 label = "دریافت" if is_in else "پرداخت"
             desc = label
@@ -1537,10 +1638,13 @@ class Store:
                 w.writerow([r.get("jdate", ""), r.get("title", ""), r.get("debit", 0),
                             r.get("credit", 0), r.get("balance", 0), note])
             w.writerow([])
+            is_supplier = str(party.get("kind") or "") == "supplier"
+            credit_label = "جمع پرداختی‌ها" if is_supplier else "جمع دریافتی‌ها"
+            debit_label = "جمع دریافتی‌ها" if is_supplier else "جمع پرداختی‌ها"
             w.writerow(["جمع فاکتورها", statement.get("invoice_total", 0)])
             w.writerow(["جمع خدمات", statement.get("service_total", 0)])
-            w.writerow(["جمع دریافتی‌ها", statement.get("receipt_total", 0)])
-            w.writerow(["جمع پرداختی‌ها", statement.get("payment_total", 0)])
+            w.writerow([credit_label, statement.get("receipt_total", 0)])
+            w.writerow([debit_label, statement.get("payment_total", 0)])
             w.writerow(["جمع بدهکار", statement.get("debit_total", 0)])
             w.writerow(["جمع بستانکار", statement.get("credit_total", 0)])
             w.writerow(["ماندهٔ پایانی", statement.get("closing", 0)])
@@ -1883,6 +1987,34 @@ class Store:
                 "warehouse_id": wh_id}
 
     # -------------------------------------------------- فاکتور فروش
+    def _sale_unit_costs(self, rows: Sequence[Dict[str, Any]],
+                         warehouse_id: int) -> List[int]:
+        """بهای تمام‌شدهٔ هر سطر فروش، با احتساب ترتیب سطرهای هم‌نام.
+
+        برای FIFO، مصرفِ هر سطر از لایه‌های باقی‌ماندهٔ سطرهای قبلی ادامه می‌یابد؛
+        وگرنه دو سطر هم‌نام هر دو از اولین لایه قیمت می‌گرفتند و سود بیش از واقع
+        می‌شد. برای میانگین متحرک، میانگین یک بار خوانده می‌شود.
+        """
+        moving: Dict[int, int] = {}
+        layers: Dict[int, List[List[int]]] = {}
+        costs: List[int] = []
+        for row in rows:
+            pid = int(row["product_id"])
+            qty = int(row["qty"])
+            product = self.product(pid) or {}
+            method = str(product.get("valuation_method") or DEFAULT_VALUATION)
+            if method == "fifo":
+                if pid not in layers:
+                    layers[pid] = self._fifo_remaining_layers(pid, warehouse_id)
+                consumed, remaining = self._consume_fifo(layers[pid], qty)
+                layers[pid] = remaining
+                costs.append(int(round(consumed / qty)) if qty else 0)
+            else:
+                if pid not in moving:
+                    moving[pid] = int(self.unit_cost_for_sale(pid, warehouse_id, qty))
+                costs.append(moving[pid])
+        return costs
+
     def add_sale(self, items: Sequence[Dict[str, Any]], jy: int, jm: int, jd: int,
                  party: str = "", invoice_no: str = "", note: str = "",
                  allow_negative: bool = False,
@@ -1933,9 +2065,8 @@ class Store:
         total_cost = 0
         profit_total = 0
         # عکس‌برداری از قیمت خرید قبل از هر تغییر (برای همان انبار)
-        for row in prepared:
+        for row, unit_cost in zip(prepared, self._sale_unit_costs(prepared, wh_id)):
             prod = self.product(row["product_id"])
-            unit_cost = self.unit_cost_for_sale(int(row["product_id"]), wh_id, row["qty"])
             row["unit_cost"] = unit_cost
             row["total"] = row["qty"] * row["unit_price"]
             row["profit"] = (row["unit_price"] - unit_cost) * row["qty"]
@@ -2011,11 +2142,19 @@ class Store:
             raise StoreError("فاکتور هیچ سطری ندارد.")
         kind = inv["kind"]
         is_sell = kind == "sell"
-        old_payments = self.db.query(
-            "SELECT cash_effect FROM payments WHERE invoice_id=? ORDER BY id",
-            (int(invoice_id),))
+        old_payments = [dict(r) for r in self.db.query(
+            "SELECT * FROM payments WHERE invoice_id=? ORDER BY id",
+            (int(invoice_id),))]
+        # پرداختِ خودکار همراه فاکتور (یا تسویهٔ مهاجرت) با تغییر جمع فاکتور
+        # بازنویسی می‌شود؛ اما دریافت/پرداخت‌های بعدی سند مستقل دارند و نباید
+        # با ویرایش فاکتور تاریخ، شماره سند و توضیحشان از بین برود.
+        auto_rows = [p for p in old_payments
+                     if str(p.get("source")) in ("invoice", "settled")]
+        other_rows = [p for p in old_payments
+                      if str(p.get("source")) not in ("invoice", "settled")]
         old_cash_effect = int(old_payments[0]["cash_effect"]) if old_payments else 1
-        paid_before = self.invoice_paid(int(invoice_id))
+        paid_before = sum(int(p["amount"] or 0) for p in old_payments)
+        other_paid = sum(int(p["amount"] or 0) for p in other_rows)
         wh_id = self.resolve_warehouse_id(
             warehouse_id if warehouse_id is not None else inv.get("warehouse_id"))
         gdate = jalali.gregorian_str_of(jy, jm, jd)
@@ -2050,8 +2189,6 @@ class Store:
             # اثر فاکتور قبلی برداشته می‌شود تا موجودی واقعی (بدون این فاکتور) دیده شود
             self._x("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
             self._x("DELETE FROM invoice_lines WHERE invoice_id=?", (int(invoice_id),))
-            # پرداخت‌های گره‌خورده به این فاکتور هم با مبلغ تازه بازنویسی می‌شوند.
-            self._x("DELETE FROM payments WHERE invoice_id=?", (int(invoice_id),))
             for pid in set(old_products) | {int(r["product_id"]) for r in prepared}:
                 self._recalc_with(pid)
 
@@ -2068,9 +2205,12 @@ class Store:
                 if problems and not allow_negative:
                     raise InsufficientStock(problems)
 
-            for row in prepared:
+            # بهای تمام‌شده باید مثل ثبت فاکتور تازه، بین سطرهای هم‌نام و
+            # به‌ترتیب مصرف لایه‌های FIFO تقسیم شود؛ نه یک قیمت برای همه.
+            unit_costs = (self._sale_unit_costs(prepared, wh_id) if is_sell
+                          else [0] * len(prepared))
+            for row, unit_cost in zip(prepared, unit_costs):
                 if is_sell:
-                    unit_cost = self.unit_cost_for_sale(int(row["product_id"]), wh_id, row["qty"])
                     row["unit_cost"] = unit_cost
                     row["total"] = row["qty"] * row["unit_price"]
                     row["profit"] = (row["unit_price"] - unit_cost) * row["qty"]
@@ -2119,17 +2259,58 @@ class Store:
             total = extras["total"]
             if is_sell:
                 profit_total = profit_total - discount + shipping
+            if other_paid > int(total):
+                raise StoreError(
+                    f"این فاکتور {format_num(other_paid, fa=False)} تومان دریافت/پرداخت "
+                    "جداگانه دارد؛ جمع فاکتور نمی‌تواند کمتر از آن باشد. اول آن اسناد را "
+                    "از صندوق اصلاح یا حذف کن.")
+            if paid is not None and int(paid) > int(total):
+                raise StoreError(
+                    f"مبلغ دریافتی ({format_num(int(paid), fa=False)} تومان) از جمع فاکتور "
+                    f"({format_num(int(total), fa=False)} تومان) بیشتر است.")
             self._x(
                 "UPDATE invoices SET gdate=?, jdate=?, jyear=?, jmonth=?, party=?, "
                 "party_norm=?, invoice_no=?, note=?, total=?, total_cost=?, profit=?, "
                 "discount=?, shipping=?, warehouse_id=? WHERE id=?",
                 (gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(), total,
                  total_cost, profit_total, discount, shipping, wh_id, int(invoice_id)))
+            if not party_clean and other_rows:
+                raise StoreError(
+                    "این فاکتور دریافت/پرداخت جداگانه دارد؛ برای خالی‌کردن طرف حساب "
+                    "اول آن اسناد را از صندوق حذف یا جابه‌جا کن.")
             paid_target = (min(int(paid), int(total)) if paid is not None
                            else min(paid_before, int(total)))
-            paid_amount = self._record_invoice_payment(
-                int(invoice_id), kind, int(total), paid_target, party_clean, gdate, jdate,
-                jy, jm, cash_effect=old_cash_effect)
+            # سهم پرداختِ خودکار = کل دریافتی خواسته‌شده منهای اسناد جداگانه.
+            # اسناد جداگانه هرگز کم نمی‌شوند تا پول/سند کسی از بین نرود.
+            auto_target = max(paid_target - other_paid, 0)
+            if auto_rows:
+                first = auto_rows[0]
+                if auto_target > 0:
+                    self._x(
+                        "UPDATE payments SET amount=?, gdate=?, jdate=?, jyear=?, jmonth=?, "
+                        "party=?, party_norm=? WHERE id=?",
+                        (auto_target, gdate, jdate, int(jy), int(jm), party_clean,
+                         party_norm, int(first["id"])))
+                for extra in auto_rows[1:] + ([first] if auto_target <= 0 else []):
+                    self._x("DELETE FROM payments WHERE id=?", (int(extra["id"]),))
+            elif auto_target > 0:
+                direction = "in" if is_sell else "out"
+                pay_number = self._allocate_payment_no(direction, int(jy))
+                self._x(
+                    "INSERT INTO payments(direction, amount, gdate, jdate, jyear, jmonth, "
+                    "party, party_norm, invoice_id, source, method, cash_effect, "
+                    "invoice_no, note) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, 'invoice', "
+                    "'cash', ?, ?, ?)",
+                    (direction, auto_target, gdate, jdate, int(jy), int(jm), party_clean,
+                     party_norm, int(invoice_id), 1 if old_cash_effect else 0, pay_number,
+                     "دریافت همراه فاکتور" if direction == "in"
+                     else "پرداخت همراه فاکتور"))
+            # طرف حسابِ اسناد بعدی هم با فاکتور یکی می‌ماند تا گردش حسابِ
+            # مشتری/تأمین‌کننده از هم جدا نشود.
+            self._x("UPDATE payments SET party=?, party_norm=? WHERE invoice_id=?",
+                    (party_clean, party_norm, int(invoice_id)))
+            self._sync_invoice_paid(int(invoice_id))
+            paid_amount = self.invoice_paid(int(invoice_id))
             self._invalidate()
         return {"invoice_id": int(invoice_id), "invoice_no": number, "kind": kind,
                 "total": total, "subtotal": extras["subtotal"],
@@ -2701,6 +2882,14 @@ class Store:
         inv = self.invoice(invoice_id)
         if not inv:
             raise StoreError("فاکتور پیدا نشد.")
+        separate = int(self.db.value(
+            "SELECT COUNT(*) FROM payments WHERE invoice_id=? "
+            "AND source NOT IN ('invoice', 'settled')", (int(invoice_id),), 0))
+        if separate:
+            raise StoreError(
+                f"این فاکتور {separate} دریافت/پرداخت جداگانه در صندوق دارد.\n\n"
+                "اگر همان اسناد را هم می‌خواهی حذف کنی، اول از صفحهٔ «صندوق» "
+                "تک‌تک حذفشان کن تا شماره سند و توضیحاتشان ناخواسته از بین نرود.")
         with self._tx():
             affected = [int(r["product_id"]) for r in self._x(
                 "SELECT DISTINCT product_id FROM movements WHERE invoice_id=?",

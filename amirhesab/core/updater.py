@@ -415,13 +415,18 @@ $process = Start-Process -FilePath $powershell -ArgumentList @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$installer`"", '-Silent'
 ) -Wait -PassThru -WindowStyle Hidden
 Log "نصب‌کننده با کد $($process.ExitCode) تمام شد"
+if ($process.ExitCode -ne 0) {
+    Log "به‌روزرسانی ناموفق بود؛ برنامهٔ فعلی دست‌نخورده است."
+    # کاربر نباید بعد از شکست نصب، بدون برنامه بماند؛ نسخهٔ قبلی را باز کن.
+    if (Test-Path $ExePath) {
+        Log "اجرای دوبارهٔ نسخهٔ قبلی"
+        Start-Process -FilePath $ExePath
+    }
+    exit $process.ExitCode
+}
 if (-not (Test-Path $ExePath)) {
     Log "فایل اجرایی در مقصد نیست: $ExePath"
     exit 1
-}
-if ($process.ExitCode -ne 0) {
-    Log "به‌روزرسانی ناموفق بود؛ برنامهٔ فعلی دست‌نخورده است."
-    exit $process.ExitCode
 }
 Log "اجرای دوبارهٔ برنامه"
 Start-Process -FilePath $ExePath

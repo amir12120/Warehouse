@@ -165,6 +165,78 @@ class TestInvoiceEditing(InvoiceTestBase):
             self.store.update_invoice(9999, [{"name": "چیزی", "qty": 1,
                                               "unit_price": 100}], 1405, 1, 1)
 
+    def test_edit_keeps_separate_payments_and_their_documents(self):
+        """ویرایش فاکتور نباید دریافت‌های بعدیِ صندوق را با تاریخ/سند تازه بازنویسی کند."""
+        self.buy([{"name": "کالای اقساط", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کالای اقساط")
+        sale = self.store.add_sale(
+            [{"product_id": pid, "qty": 2, "unit_price": 2000}],
+            1405, 1, 20, party="مشتری اقساط", paid=500)
+        first = self.store.add_payment(
+            "in", 300, 1405, 1, 21, party="مشتری اقساط",
+            invoice_id=int(sale["invoice_id"]), source="receive", note="قسط اول")
+        second = self.store.add_payment(
+            "in", 200, 1405, 1, 22, party="مشتری اقساط",
+            invoice_id=int(sale["invoice_id"]), source="receive", note="قسط دوم")
+        self.store.update_invoice(
+            int(sale["invoice_id"]),
+            [{"product_id": pid, "qty": 3, "unit_price": 2000}],
+            1405, 2, 2, party="مشتری اقساط", paid=1200)
+        invoice_id = int(sale["invoice_id"])
+        self.assertEqual(self.store.invoice_paid(invoice_id), 1200)
+        self.assertEqual(self.store.party_balance("مشتری اقساط"), 4800)
+        mine = [p for p in self.store.list_payments()
+                if int(p.get("invoice_id") or 0) == invoice_id]
+        separate = [p for p in mine if p["source"] == "receive"]
+        self.assertEqual(len(separate), 2)
+        self.assertEqual({p["id"] for p in separate}, {first["id"], second["id"]})
+        self.assertEqual({p["note"] for p in separate}, {"قسط اول", "قسط دوم"})
+        self.assertEqual({p["jdate"] for p in separate}, {"1405/01/21", "1405/01/22"})
+        # سهم پرداخت همراه فاکتور با جمع تازه هماهنگ می‌شود، نه اسناد بعدی.
+        auto = [p for p in mine if p["source"] == "invoice"]
+        self.assertEqual(len(auto), 1)
+        self.assertEqual(int(auto[0]["amount"]), 700)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_delete_invoice_with_separate_payment_is_blocked(self):
+        self.buy([{"name": "کالای حذف", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کالای حذف")
+        sale = self.store.add_sale(
+            [{"product_id": pid, "qty": 2, "unit_price": 2000}],
+            1405, 1, 20, party="مشتری حذف", paid=0)
+        payment = self.store.add_payment(
+            "in", 1000, 1405, 1, 21, party="مشتری حذف",
+            invoice_id=int(sale["invoice_id"]), source="receive", note="دریافت جدا")
+        with self.assertRaises(StoreError):
+            self.store.delete_invoice(int(sale["invoice_id"]))
+        # خود فاکتور و سند دریافتی باید دست‌نخورده بمانند
+        self.assertIsNotNone(self.store.invoice(int(sale["invoice_id"])))
+        self.assertIsNotNone(self.store.payment(int(payment["id"])))
+        self.store.delete_payment(int(payment["id"]))
+        self.store.delete_invoice(int(sale["invoice_id"]))
+        self.assertIsNone(self.store.invoice(int(sale["invoice_id"])))
+
+    def test_edit_cannot_lower_total_below_separate_payments(self):
+        self.buy([{"name": "کالای کفایت", "qty": 10, "unit_price": 1000}])
+        pid = self.pid_of("کالای کفایت")
+        sale = self.store.add_sale(
+            [{"product_id": pid, "qty": 2, "unit_price": 2000}],
+            1405, 1, 20, party="مشتری کفایت", paid=0)
+        invoice_id = int(sale["invoice_id"])
+        self.store.add_payment(
+            "in", 3000, 1405, 1, 21, party="مشتری کفایت",
+            invoice_id=invoice_id, source="receive", note="دریافت بزرگ")
+        with self.assertRaises(StoreError):
+            self.store.update_invoice(
+                invoice_id, [{"product_id": pid, "qty": 1, "unit_price": 2000}],
+                1405, 1, 22, party="مشتری کفایت", paid=2000)
+        # ویرایش ناموفق نباید فاکتور، موجودی یا اسناد را تغییر دهد.
+        invoice = self.store.invoice(invoice_id)
+        self.assertEqual(int(invoice["total"]), 4000)
+        self.assertEqual(int(self.store.product(pid)["stock"]), 8)
+        self.assertEqual(self.store.invoice_paid(invoice_id), 3000)
+        self.assertEqual(self.store.consistency_check(), [])
+
 
 # ---------------------------------------------------------------- حذف فاکتور
 
@@ -449,6 +521,45 @@ class TestSaleExtras(InvoiceTestBase):
         self.assertEqual(int(invoice["discount"]), 0)
         self.assertEqual(int(invoice["shipping"]), 0)
         self.assertEqual(int(invoice["total"]), 10000)
+
+
+class TestFifoSaleCost(InvoiceTestBase):
+    def test_duplicate_product_lines_consume_fifo_layers_in_order(self):
+        self.buy([{"name": "کالای لایه‌ای", "qty": 10, "unit_price": 100}])
+        self.buy([{"name": "کالای لایه‌ای", "qty": 10, "unit_price": 200}])
+        pid = self.pid_of("کالای لایه‌ای")
+        self.store.set_valuation_method(pid, "fifo")
+        sale = self.store.add_sale(
+            [{"product_id": pid, "qty": 10, "unit_price": 1000},
+             {"product_id": pid, "qty": 5, "unit_price": 1000}],
+            1405, 1, 20, party="مشتری لایه‌ای")
+        lines = self.store.invoice_lines(int(sale["invoice_id"]))
+        # سطر اول لایهٔ ۱۰۰ را تمام می‌کند؛ سطر دوم باید از لایهٔ ۲۰۰ بردارد.
+        self.assertEqual([int(line["unit_cost"]) for line in lines], [100, 200])
+        self.assertEqual(int(sale["profit"]), (1000 - 100) * 10 + (1000 - 200) * 5)
+        self.assertEqual(int(self.store.product(pid)["stock"]), 5)
+        self.assertEqual(self.store.consistency_check(), [])
+
+    def test_editing_duplicate_lines_recalculates_fifo_costs(self):
+        self.buy([{"name": "کالای ویرایشی", "qty": 10, "unit_price": 100}])
+        self.buy([{"name": "کالای ویرایشی", "qty": 10, "unit_price": 200}])
+        self.buy([{"name": "کالای ویرایشی", "qty": 10, "unit_price": 300}])
+        pid = self.pid_of("کالای ویرایشی")
+        self.store.set_valuation_method(pid, "fifo")
+        sale = self.store.add_sale(
+            [{"product_id": pid, "qty": 5, "unit_price": 1000}],
+            1405, 1, 20, party="مشتری ویرایشی", paid=0)
+        invoice_id = int(sale["invoice_id"])
+        self.store.update_invoice(
+            invoice_id,
+            [{"product_id": pid, "qty": 10, "unit_price": 1000},
+             {"product_id": pid, "qty": 5, "unit_price": 1000}],
+            1405, 1, 20, party="مشتری ویرایشی", paid=0)
+        lines = self.store.invoice_lines(invoice_id)
+        self.assertEqual([int(line["unit_cost"]) for line in lines], [100, 200])
+        self.assertEqual(int(self.store.invoice(invoice_id)["profit"]),
+                         (1000 - 100) * 10 + (1000 - 200) * 5)
+        self.assertEqual(self.store.consistency_check(), [])
 
 
 class TestPrintedInvoice(InvoiceTestBase):

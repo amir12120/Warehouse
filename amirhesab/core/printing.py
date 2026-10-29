@@ -84,7 +84,9 @@ def _open_html(html: str, filename: str) -> Path:
     path = tmp / filename
     path.write_text(html, encoding="utf-8")
     try:
-        webbrowser.open(f"file://{path.resolve()}")
+        # as_uri() مسیر ویندوز را درست به file:///C:/... تبدیل می‌کند؛
+        # file://C:\... قبلی در بعضی مرورگرها مسیر را نمی‌شناخت.
+        webbrowser.open(path.resolve().as_uri())
     except Exception:
         pass
     return path
@@ -191,6 +193,17 @@ def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4") -> N
     _open_html(_page("فهرست موجودی انبار", body, paper), "inventory_list.html")
 
 
+def statement_flow_labels(party_kind: str) -> tuple[str, str]:
+    """برچسب «جمع دریافتی/پرداختی» بر اساس نقش طرف حساب.
+
+    خروجی: (برچسب جمع بستانکار، برچسب جمع بدهکار). برای مشتری، بستانکار یعنی
+    دریافتی از او؛ برای تأمین‌کننده، بستانکار یعنی پرداختی به او.
+    """
+    if str(party_kind or "") == "supplier":
+        return "جمع پرداختی‌ها", "جمع دریافتی‌ها"
+    return "جمع دریافتی‌ها", "جمع پرداختی‌ها"
+
+
 def statement_status_text(party: str, closing: int, fmt=None) -> str:
     """جملهٔ وضعیت حساب: «... تومان بدهکار است / طلبکار است / تسویه است»."""
     name = str(party or "").strip() or "این طرف حساب"
@@ -289,10 +302,11 @@ def statement_html(statement: Dict[str, Any], store, fmt,
     closing = int(statement.get("closing") or 0)
     status = statement_status_text(str(party.get("name") or ""), closing, fmt)
     status_class = "debtor" if closing > 0 else ("creditor" if closing < 0 else "")
+    credit_label, debit_label = statement_flow_labels(party.get("kind") or "")
     totals = (("جمع فاکتورها", statement.get("invoice_total", 0)),
               ("جمع خدمات", statement.get("service_total", 0)),
-              ("جمع دریافتی‌ها", statement.get("receipt_total", 0)),
-              ("جمع پرداختی‌ها", statement.get("payment_total", 0)))
+              (credit_label, statement.get("receipt_total", 0)),
+              (debit_label, statement.get("payment_total", 0)))
     # هر چهار جمع همیشه چاپ می‌شوند (حتی صفر) تا صورت‌حساب کامل باشد
     total_rows = "".join(f"<tr><td>{label}</td><td class='num'>{_money_t(fmt, value)}</td></tr>"
                          for label, value in totals)
@@ -384,6 +398,7 @@ def print_till(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
         body_rows.append(
             "<tr>"
             f"<td class='num'>{_safe(fmt.date(r.get('jdate') or ''))}</td>"
+            f"<td class='num'>{_safe(r.get('ref') or '—')}</td>"
             f"<td>{_safe(r.get('label'))}</td>"
             f"<td>{_safe(r.get('description') or '')}"
             + (f"<div class='muted'>{_safe(r.get('party'))}</div>" if r.get("party") else "")
@@ -399,9 +414,9 @@ def print_till(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
 <div>دریافت‌های بازه: <b>{_money_t(fmt, summary.get('in_total'))}</b></div>
 <div>پرداخت‌های بازه: <b>{_money_t(fmt, summary.get('out_total'))}</b></div>
 </div>
-<table><thead><tr><th>تاریخ</th><th>نوع</th><th>شرح / طرف حساب</th><th>دریافت</th>
-<th>پرداخت</th><th>ماندهٔ صندوق</th></tr></thead>
-<tbody>{''.join(body_rows) or '<tr><td colspan="6">گردشی ثبت نشده است.</td></tr>'}</tbody></table>
+<table><thead><tr><th>تاریخ</th><th>شمارهٔ سند</th><th>نوع</th>
+<th>شرح / طرف حساب</th><th>دریافت</th><th>پرداخت</th><th>ماندهٔ صندوق</th></tr></thead>
+<tbody>{''.join(body_rows) or '<tr><td colspan="7">گردشی ثبت نشده است.</td></tr>'}</tbody></table>
 <div class="note">ماندهٔ صندوق از موجودی اولیه + دریافت‌ها − پرداخت‌ها به‌دست می‌آید.</div>
 """
     _open_html(_page("دفتر صندوق", body, paper), "till_book.html")

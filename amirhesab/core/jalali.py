@@ -232,6 +232,10 @@ def parse_j(text: str) -> Optional[Tuple[int, int, int]]:
         jy, jm, jd = (int(p) for p in parts)
     if jm < 1 or jm > 12:
         return None
+    # سال‌های خارج از محدودهٔ تقویم (مثلاً وقتی کاربر «9999» می‌نویسد) نباید
+    # از month_length خطا بدهند؛ برای فیلتر و تاریخ‌سنجی فقط «نامعتبر» است.
+    if not 1 <= jy < 3178:
+        return None
     if jd < 1 or jd > month_length(jy, jm):
         return None
     return jy, jm, jd

@@ -419,8 +419,14 @@ class CashTab(ttk.Frame):
         self.amount.set_value(int(entry["amount"]))
         self._set_received_enabled(entry["kind"] == "service")
         self._received_touched = entry["kind"] == "service"
-        self._set_received_value(int(entry.get("cash_amount") or entry["amount"])
-                                 if entry["kind"] == "service" else int(entry["amount"]))
+        if entry["kind"] == "service":
+            # صفر هم یک مقدار معتبر است (خدمت تمام‌نسیه)؛ نباید با «or»
+            # به مبلغ کامل تبدیل شود.
+            raw_received = entry.get("cash_amount")
+            received = int(raw_received) if raw_received is not None else int(entry["amount"])
+            self._set_received_value(received)
+        else:
+            self._set_received_value(int(entry["amount"]))
         for widget, value in ((self.title_entry, entry["title"]),
                               (self.category, entry["category"]),
                               (self.party_entry, entry["party"]),
@@ -571,7 +577,11 @@ class CashTab(ttk.Frame):
                           COLORS["ok"] if net >= 0 else COLORS["bad"])
         received_cash = sum(int(e.get("received") or 0) for e in entries
                             if e["kind"] == "service")
-        on_account = service - received_cash
+        # فقط خدمت‌هایی که طرف حساب دارند به حساب کسی اضافه می‌شوند؛ خدمتِ
+        # بدون طرف حساب نباید در «مانده به حساب مشتریان» شمرده شود.
+        on_account = sum(int(e["amount"]) - int(e.get("received") or 0)
+                         for e in entries
+                         if e["kind"] == "service" and str(e.get("party") or "").strip())
         self.summary.configure(
             text=f"{self.fmt.qty(len(entries))} ثبت در {period}   •   "
                  f"درآمد خدمات: {self.fmt.money_t(service)}   •   "

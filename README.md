@@ -183,13 +183,14 @@ an invoice immediately corrects the account.
 The cash box page is the single place for money movements:
 
 - **Pick a customer** by typing part of the name, then:
-  - **Receive from this customer** — any amount,
+  - **Receive from this customer** — any amount; receiving more than the
+    balance leaves a credit on the account,
   - **Settle the whole account** — fills in the full balance,
-  - **Add credit to the account** — an amount above the balance becomes a
-    credit (you owe the customer).
-- **Pay to a customer** — money leaves the cash box and lands on the customer
-  account (part of a debt, a refund or store credit), with a note explaining why.
-- **Pay a supplier**, **deposit** to or **withdraw** from the cash box manually.
+  - **Add amount to the account** — this is a **payment to the customer**:
+    money leaves the cash box and is recorded on their account (refund,
+    store credit or settling what you owe them), with a note explaining why.
+- **Pay to a supplier** — money leaves the cash box and reduces what you owe.
+- **Deposit** to or **withdraw** from the cash box manually.
 - Every receipt and payment gets a **document number** (`دریافت-1405-0003`,
   `پرداخت-1405-0001`); the cash-box search box finds rows by that number, by
   name or by note.
@@ -323,7 +324,7 @@ tools/                       development helpers (icon, screenshots)
 
 ---
 
-Version 1.7.3 — see [docs/RELEASE-1.7.3.md](docs/RELEASE-1.7.3.md) for what changed.
+Version 1.7.4 — see [docs/RELEASE-1.7.4.md](docs/RELEASE-1.7.4.md) for what changed.
 (The invoice print with discount, shipping and remainder:)
 
 ![Printed sales invoice](docs/shot-12-invoice-print.png)

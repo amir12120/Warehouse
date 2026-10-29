@@ -506,14 +506,26 @@ class SettingsTab(ttk.Frame):
                        ok_text="بله، بازگردان", danger=True):
             return
         try:
-            self.store.reset_to_defaults()
+            backup = self.store.reset_to_defaults()
         except Exception as exc:
             error(self, "بازگرداندگی نشد", str(exc))
             return
-        self.refresh()
+        # فرم‌های باز ممکن است به کالا/طرف حساب‌های حذف‌شده اشاره کنند؛ پاک شوند.
+        for key, method in (("sale", "clear_all"), ("purchase", "clear_all"),
+                            ("cash", "clear_form")):
+            tab = self.app.tabs.get(key)
+            clear = getattr(tab, method, None) if tab is not None else None
+            if callable(clear):
+                try:
+                    clear()
+                except Exception:
+                    pass
+        self.app.refresh_all()
         info(self, "بازگرداندگی انجام شد",
-             "همهٔ داده‌ها به تنظیمات پیش‌فرض برنامه بازگردانده شد.\n"
-             "برای دیدن تغییرات، برنامه باید بسته و دوباره باز شود.")
+             "همهٔ داده‌ها به تنظیمات پیش‌فرض برنامه بازگردانده شد.\n\n"
+             f"پشتیبان وضعیت قبلی: {backup}\n\n"
+             "برنامه برای شروع تازه بسته و دوباره باز می‌شود.")
+        self.after(400, self._relaunch_app)
 
     def export_inventory(self):
         path = filedialog.asksaveasfilename(

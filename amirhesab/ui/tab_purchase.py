@@ -31,6 +31,9 @@ class PurchaseTab(ttk.Frame):
         self.fmt = app.fmt
         self.lines: List[Dict[str, Any]] = []
         self.editing_id: Optional[int] = None
+        # مقدارهای فاکتور در حال ویرایش تا موجودی پس از ثبت درست نمایش داده شود
+        self._edit_base: Dict[int, int] = {}
+        self._edit_original_wh: Optional[int] = None
 
         self._build_header()
         self._build_editor()
@@ -227,11 +230,12 @@ class PurchaseTab(ttk.Frame):
     def _changed(self, product: Optional[Dict[str, Any]]):
         """هنگام تایپ: نمایش وضعیت کالا (موجود یا جدید)."""
         if product:
-            stock = int(product["stock"])
+            stock = self._stock_before_purchase(int(product["id"]))
             added = self._pending_qty(int(product["id"]))
+            wh = self._warehouse_stock(int(product["id"]))
             self.info_label.configure(
                 text=(f"این کالا در انبار هست ← موجودی: {self.fmt.qty(stock)} "
-                      f"{product['unit']} • میانگین قیمت خرید: {self.fmt.money(product['avg_cost'])} • "
+                      f"{product['unit']} • میانگین قیمت خرید: {self.fmt.money(wh['avg_cost'])} • "
                       f"آخرین خرید: {self.fmt.money(product['last_buy_price'])}"
                       + (f" • با این فاکتور می‌شود: {self.fmt.qty(stock + added)}"
                          if added else "")),
@@ -259,6 +263,8 @@ class PurchaseTab(ttk.Frame):
         self._changed(product)
         price = int(product["last_buy_price"] or product["avg_cost"] or 0)
         self.price.set_value(price)
+        # قیمت فروش پیشنهادیِ خود کالا؛ وگرنه مقدار کالای قبلی روی کالای تازه می‌ماند.
+        self.sell_price.set_value(int(product.get("sell_price") or 0))
         self.qty.focus_set()
 
     def _typed_new(self, text: str):
@@ -342,6 +348,7 @@ class PurchaseTab(ttk.Frame):
         self.picker.clear(keep_focus=False)
         self.qty.set_value(1)
         self.price.set_value(0)
+        self.sell_price.set_value(0)
         self.brand_entry.delete(0, "end")
         self.category_entry.delete(0, "end")
         self._changed(None)
@@ -366,6 +373,8 @@ class PurchaseTab(ttk.Frame):
     def _render_lines(self):
         rows = []
         total = 0
+        base_cache: Dict[Any, int] = {}
+        running: Dict[Any, int] = {}
         for index, line in enumerate(self.lines):
             line_total = line["qty"] * line["unit_price"]
             total += line_total
@@ -373,15 +382,15 @@ class PurchaseTab(ttk.Frame):
             if line["is_new"] and line["category"]:
                 brand = f"{line['brand']} / {line['category']}".strip(" /")
             product = self.store.product(int(line["product_id"])) if line.get("product_id") else None
-            if product:
-                stock = int(product["stock"])
-                after = stock + self._pending_qty(int(line["product_id"]))
-                stock_text = self.fmt.qty(stock)
-                after_text = self.fmt.qty(after)
-            else:
-                stock, after = 0, int(line["qty"])
-                stock_text = "کالای جدید"
-                after_text = self.fmt.qty(after)
+            pid = int(line["product_id"]) if line.get("product_id") else 0
+            key: Any = pid if pid else ("new", str(line.get("name") or index))
+            if key not in base_cache:
+                base_cache[key] = self._stock_before_purchase(pid) if pid else 0
+            running[key] = running.get(key, 0) + int(line["qty"])
+            stock = base_cache[key]
+            after = stock + running[key]
+            stock_text = self.fmt.qty(stock) if product else "کالای جدید"
+            after_text = self.fmt.qty(after)
             tags = []
             if line["is_new"]:
                 tags.append("new")
@@ -411,6 +420,8 @@ class PurchaseTab(ttk.Frame):
         """پس از ثبت موفق فاکتور."""
         self.lines = []
         self.editing_id = None
+        self._edit_base = {}
+        self._edit_original_wh = None
         self._paid_touched = False
         self.paid_entry.set_value(0)
         self._render_lines()
@@ -433,9 +444,13 @@ class PurchaseTab(ttk.Frame):
         self.note_entry.delete(0, "end")
         self.note_entry.insert(0, invoice["note"] or "")
         self.lines = []
+        self._edit_base = {}
+        self._edit_original_wh = int(invoice.get("warehouse_id") or 0) or None
         for line in self.store.invoice_lines(invoice_id):
+            pid = int(line["product_id"])
+            self._edit_base[pid] = self._edit_base.get(pid, 0) + int(line["qty"])
             self.lines.append({
-                "product_id": int(line["product_id"]),
+                "product_id": pid,
                 "name": line["product_name"],
                 "brand": line["brand"] or "",
                 "category": line["category"] or "",
@@ -558,6 +573,23 @@ class PurchaseTab(ttk.Frame):
 
     def _selected_warehouse_id(self) -> Optional[int]:
         return self._warehouse_by_name.get(self.warehouse_var.get())
+
+    def _warehouse_stock(self, product_id: int) -> Dict[str, Any]:
+        wid = self._selected_warehouse_id()
+        if wid:
+            return self.store.stock_in_warehouse(int(product_id), int(wid))
+        product = self.store.product(int(product_id)) or {}
+        return {"qty": int(product.get("stock") or 0),
+                "avg_cost": int(product.get("avg_cost") or 0),
+                "value": 0}
+
+    def _stock_before_purchase(self, product_id: int) -> int:
+        """موجودی پیش از این فاکتور؛ هنگام ویرایش، خرید قبلی از موجودی کم می‌شود."""
+        base = int(self._warehouse_stock(int(product_id))["qty"])
+        if (self.editing_id and self._edit_original_wh
+                and self._edit_original_wh == self._selected_warehouse_id()):
+            base -= int(self._edit_base.get(int(product_id), 0))
+        return base
 
     def preset_warehouse(self, warehouse_id: int):
         """انتخاب انبار هنگام ویرایش فاکتور."""

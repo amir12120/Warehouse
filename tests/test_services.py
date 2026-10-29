@@ -479,6 +479,30 @@ class TestEmptyStore(StoreTestBase):
         self.assertIsNone(self.store.find_product("چیزی که نیست"))
 
 
+class TestResetToDefaults(StoreTestBase):
+    """بازگرداندن کامل باید پشتیبان بگیرد و هیچ ردیفی از داده‌های قبلی باقی نگذارد."""
+
+    def test_reset_backs_up_and_clears_everything(self):
+        pid = self.store.save_product("کالای بازگردانی")
+        self.buy([{"product_id": pid, "qty": 4, "unit_price": 1000}], party="تأمین‌کننده")
+        self.sell([{"product_id": pid, "qty": 1, "unit_price": 2000}],
+                  party="مشتری", allow_negative=True)
+        self.store.save_party("مشتری بازگردانی", kind="customer")
+        backup = self.store.reset_to_defaults()
+
+        self.assertTrue(backup.exists(), "پشتیبان قبل از بازگردانی ساخته نشد")
+        self.assertGreater(backup.stat().st_size, 0)
+        for table in ("products", "invoices", "parties", "payments", "cash_entries",
+                      "movements", "warehouse_stock"):
+            self.assertEqual(
+                int(self.store.db.value(f"SELECT COUNT(*) FROM {table}", (), 0)), 0,
+                f"{table} پس از بازگردانی خالی نشد")
+        self.assertEqual(self.store.cash_balance(), 0)
+        self.assertEqual([w["name"] for w in self.store.warehouses()], ["انبار اصلی"])
+        self.assertEqual(self.store.default_warehouse()["name"], "انبار اصلی")
+        self.assertEqual(self.store.consistency_check(), [])
+
+
 class TestJalaliInStore(StoreTestBase):
     def test_dates_are_stored_consistently(self):
         self.buy([{"name": "کلگی 25 وات", "qty": 1, "unit_price": 1000}],

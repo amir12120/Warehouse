@@ -285,7 +285,7 @@ class TillTab(ttk.Frame):
                    command=self.pay_selected).pack(side="right", padx=(0, 6))
         ttk.Button(row, text="✅ تسویهٔ کامل حساب",
                    command=self.settle_selected).pack(side="right", padx=(0, 6))
-        ttk.Button(row, text="➕ افزودن اعتبار به حساب",
+        ttk.Button(row, text="➕ افزودن مبلغ به حساب",
                    command=self.add_credit).pack(side="right")
 
         self.customer_hint = ttk.Label(body, text="", style="CardMuted.TLabel",
@@ -448,23 +448,24 @@ class TillTab(ttk.Frame):
             info(self, "حسابی برای تسویه نیست",
                  f"حساب «{name}» " + ("تسویه است." if balance == 0 else
                                       "بستانکار است (ما به او بدهکاریم).") +
-                 "\n\nبرای اضافه کردن مبلغ به حسابش از «افزودن اعتبار به حساب» "
-                 "استفاده کن.")
+                 "\n\nبرای ثبت پرداخت به او از «افزودن مبلغ به حساب» استفاده کن.")
             return
         self.payment("in", party=name, amount=balance)
 
     def add_credit(self):
+        """پرداخت به مشتری: پول از صندوق خارج و در حساب او ثبت می‌شود."""
         name = self._selected_customer()
         if not name:
             return
-        dialog = PaymentDialog(self, self.store, self.fmt, direction="in", party=name,
-                               note="افزودن اعتبار به حساب مشتری")
+        dialog = PaymentDialog(self, self.store, self.fmt, direction="out", party=name,
+                               party_kind="customer",
+                               note="پرداخت به مشتری")
         if dialog.show():
             self.refresh()
             self.app.refresh_all()
             info(self, "ثبت شد",
-                 f"مبلغ {self.fmt.money_t(dialog.result['amount'])} به حساب "
-                 f"«{dialog.result['party']}» اضافه شد.\n"
+                 f"مبلغ {self.fmt.money_t(dialog.result['amount'])} از صندوق پرداخت و "
+                 f"به حساب «{dialog.result['party']}» اضافه شد.\n"
                  f"شمارهٔ سند: {dialog.result['invoice_no']}")
 
     # ------------------------------------------------------------------ کمکی
