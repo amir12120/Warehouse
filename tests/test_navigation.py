@@ -130,6 +130,45 @@ class NavigationTest(unittest.TestCase):
         self.assertEqual(self.app._nav_var.get(), "settings")
         start.assert_called_once()
 
+    def test_open_party_suggestion_closes_when_page_changes(self):
+        """فهرست مشتریان/کالاها نباید بعد از عوض‌کردن صفحه روی صفحه بماند."""
+        self.app.root.deiconify()
+        self.app.store.save_party("مشتری فهرست آزمون", kind="customer",
+                                  phone="09120000000")
+        self.app.select_tab("cash")
+        picker = self.app.tabs["cash"].party_picker
+        picker.entry.delete(0, "end")
+        picker.entry.insert(0, "مشتری فهرست")
+        picker._run_search()
+        self.app.root.update()
+        popup = picker._popup
+        self.assertIsNotNone(popup)
+        self.assertTrue(popup.winfo_exists())
+        # فوکوس داخل خود فهرست باشد تا حالت خطای گزارش‌شده بازسازی شود.
+        picker._tree.focus_set()
+        self.app.select_tab("dashboard")
+        self.app.root.update()
+        self.assertEqual(popup.state(), "withdrawn")
+
+    def test_open_product_suggestion_closes_when_page_changes(self):
+        self.app.root.deiconify()
+        self.app.store.save_product("کالای فهرست آزمون")
+        self.app.select_tab("purchase")
+        purchase = self.app.tabs["purchase"]
+        purchase.refresh()
+        picker = purchase.picker
+        picker.entry.delete(0, "end")
+        picker.entry.insert(0, "کالای فهرست")
+        picker._run_search()
+        self.app.root.update()
+        popup = picker._popup
+        self.assertIsNotNone(popup)
+        self.assertTrue(popup.winfo_exists())
+        picker._tree.focus_set()
+        self.app.select_tab("dashboard")
+        self.app.root.update()
+        self.assertEqual(popup.state(), "withdrawn")
+
     def test_download_database_writes_valid_copy(self):
         from amirhesab.ui import tab_settings
 

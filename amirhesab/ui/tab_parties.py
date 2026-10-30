@@ -98,7 +98,7 @@ class PartyFormDialog(Dialog):
         self.note_entry.insert(0, self.party.get("note") or "")
         self.kind_combo.set(_kind_label(self.party.get("kind") or "both"))
         self.add_buttons(ok_text="💾 ذخیره", on_ok=self._save)
-        self.after(80, self.name_entry.focus_set)
+        self.focus_after(self.name_entry)
 
     def _save(self):
         name = self.name_entry.get().strip()
@@ -211,7 +211,7 @@ class PaymentDialog(Dialog):
                               justify="right", wraplength=560)
         self.hint.pack(anchor="e", fill="x", pady=(8, 0))
         self.add_buttons(ok_text="💾 ثبت", on_ok=self._save)
-        self.after(80, self.amount.focus_set)
+        self.focus_after(self.amount)
         self._party_changed()
 
     # ------------------------------------------------------------------ کمکی

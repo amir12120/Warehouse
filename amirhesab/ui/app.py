@@ -16,7 +16,8 @@ from ..core import printing, sounds
 from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
-from .widgets import Dialog, ScrollPage, confirm, error, info, make_scroll_tree, warn
+from .widgets import (Dialog, ScrollPage, confirm, error, hide_suggestion_popups,
+                      info, make_scroll_tree, warn)
 
 from .tab_cash import CashTab
 from .tab_cheques import ChequesTab
@@ -283,6 +284,8 @@ class AmirApp:
         """فقط صفحهٔ انتخاب‌شده را نشان بده (بقیه پنهان می‌شوند)."""
         if key not in self.hosts:
             return
+        # فهرست بازشوی کالا/طرف حساب نباید روی صفحهٔ تازه بماند.
+        hide_suggestion_popups()
         for other, host in self.hosts.items():
             if other == key:
                 host.pack(fill="both", expand=True)

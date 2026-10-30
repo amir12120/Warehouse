@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import tkinter as tk
+import weakref
 from tkinter import ttk
 from typing import Any, Callable, Dict, List, Optional
 
@@ -17,6 +18,29 @@ from .theme import COLORS, fonts
 
 
 POPUP_MAX_ROWS = 10
+
+# فهرست‌های بازشوی انتخاب کالا/طرف حساب پنجرهٔ Toplevel جدا هستند و اگر با
+# فوکوس روی خود فهرست صفحه عوض شود، ممکن است روی صفحهٔ تازه بمانند. هر
+# انتخابگر خودش را اینجا ثبت می‌کند تا هنگام تغییر صفحه همه با هم بسته شوند.
+_SUGGESTION_PICKERS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def hide_suggestion_popups() -> None:
+    """همهٔ فهرست‌های بازشوی کالا و طرف حساب را ببند."""
+    for picker in list(_SUGGESTION_PICKERS):
+        try:
+            picker._hide()
+        except (tk.TclError, AttributeError):
+            pass
+
+
+def safe_focus(widget) -> None:
+    """فوکوس روی ویجت، حتی اگر پنجره پیش از اجرای کارِ زمان‌بندی‌شده بسته شود."""
+    try:
+        if widget.winfo_exists():
+            widget.focus_set()
+    except (tk.TclError, AttributeError):
+        pass
 
 
 # ------------------------------------------------------------------ صفحهٔ اسکرول‌دار
@@ -571,6 +595,7 @@ class ProductPicker(ttk.Frame):
         self._tree = None
         self._timer = None
         self._new_iid = "__new__"
+        _SUGGESTION_PICKERS.add(self)
 
         self.entry = tk.Entry(self, width=width, justify="right", font=fonts()["base"],
                               bd=1, relief="solid", highlightthickness=1,
@@ -585,6 +610,8 @@ class ProductPicker(ttk.Frame):
         self.entry.bind("<FocusIn>", lambda e: self._schedule())
         self.entry.bind("<FocusOut>", lambda e: self.after(150, self._hide_if_unfocused))
         self.bind("<Destroy>", self._on_destroy)
+        # وقتی صفحه پنهان می‌شود، فهرست باز هم باید بسته شود.
+        self.bind("<Unmap>", lambda e: self._hide(), add="+")
 
     # ---------------------------------------------------------- API عمومی
     def text(self) -> str:
@@ -859,6 +886,7 @@ class PartyPicker(ttk.Frame):
         self._popup = None
         self._tree = None
         self._timer = None
+        _SUGGESTION_PICKERS.add(self)
 
         self.entry = tk.Entry(self, width=width, justify="right", font=fonts()["base"],
                               bd=1, relief="solid", highlightthickness=1,
@@ -873,6 +901,8 @@ class PartyPicker(ttk.Frame):
         self.entry.bind("<FocusIn>", lambda e: self._schedule())
         self.entry.bind("<FocusOut>", lambda e: self.after(150, self._hide_if_unfocused))
         self.bind("<Destroy>", self._on_destroy)
+        # وقتی صفحه پنهان می‌شود، فهرست باز هم باید بسته شود.
+        self.bind("<Unmap>", lambda e: self._hide(), add="+")
 
     # ---------------------------------------------------------- API عمومی
     def text(self) -> str:
@@ -1256,7 +1286,21 @@ class Dialog(tk.Toplevel):
         # و پنجره‌های ویرایش/اصلاح باز نمی‌شدند.)
         self._fixed_width = int(width) if width else 0
         self._fixed_height = int(height) if height else 0
+        self._focus_jobs: List[str] = []
         self.bind("<Escape>", lambda e: self.on_cancel())
+
+    def focus_after(self, widget, delay: int = 80) -> None:
+        """فوکوس با تأخیر؛ اگر پنجره زودتر بسته شود، کار زمان‌بندی‌شده لغو می‌شود."""
+        self._focus_jobs.append(self.after(delay, lambda: safe_focus(widget)))
+
+    def destroy(self):
+        for job in self._focus_jobs:
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._focus_jobs = []
+        super().destroy()
 
     def add_buttons(self, ok_text: str = "ثبت", cancel_text: Optional[str] = "انصراف",
                     danger: bool = False, on_ok=None):
