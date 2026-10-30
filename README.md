@@ -324,7 +324,7 @@ tools/                       development helpers (icon, screenshots)
 
 ---
 
-Version 1.7.4 — see [docs/RELEASE-1.7.4.md](docs/RELEASE-1.7.4.md) for what changed.
+Version 1.7.5 — see [docs/RELEASE-1.7.5.md](docs/RELEASE-1.7.5.md) for what changed.
 (The invoice print with discount, shipping and remainder:)
 
 ![Printed sales invoice](docs/shot-12-invoice-print.png)
