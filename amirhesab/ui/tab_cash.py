@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..core import jalali
 from ..core.services import StoreError, categories_for
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, MoneyEntry, SortableTree, StatCard, confirm,
-                      error, info, warn)
+from .widgets import (Card, DateEntry, MoneyEntry, SortableTree, SplitFooter, StatCard,
+                      confirm, error, info, warn)
 
 KIND_OPTIONS = ("هزینه (پول خارج‌شده، از سود ماه کم می‌شود)",
                 "خدمت (درآمد بدون کالا، به سود ماه اضافه می‌شود)")
@@ -188,14 +188,14 @@ class CashTab(ttk.Frame):
             {"key": "no", "title": "شماره سند", "width": 90, "anchor": "center"},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
-        # دکمه‌های پایین جدول اول چیده می‌شوند (در پنجرهٔ کوچک گم نشوند)
-        footer = ttk.Frame(body, style="Card.TFrame")
+        footer = SplitFooter(body)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        self.summary = ttk.Label(footer, text="", style="CardMuted.TLabel")
-        self.summary.pack(side="right")
-        ttk.Button(footer, text="⬇️ خروجی CSV همین بازه", command=self.export_csv
+        self.summary = ttk.Label(footer.meta, text="", style="CardMuted.TLabel",
+                                 wraplength=980, justify="right")
+        self.summary.pack(side="right", fill="x", expand=True)
+        ttk.Button(footer.actions, text="⬇️ خروجی CSV همین بازه", command=self.export_csv
                    ).pack(side="left")
-        ttk.Button(footer, text="🔄 بروزرسانی", command=self.refresh).pack(side="left", padx=6)
+        ttk.Button(footer.actions, text="🔄 بروزرسانی", command=self.refresh).pack(side="left", padx=6)
 
         self.tree = SortableTree(body, columns, height=8, on_double=self._load_entry)
         self.tree.pack(fill="both", expand=True)

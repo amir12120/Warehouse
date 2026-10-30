@@ -18,7 +18,8 @@ from ..core import jalali
 from ..core.services import InsufficientStock, StoreError
 from .theme import COLORS, fonts
 from .widgets import (Card, DateEntry, Dialog, LineEditDialog, MoneyEntry, PartyPicker,
-                      ProductPicker, QtyEntry, SortableTree, confirm, error, info, warn)
+                      ProductPicker, QtyEntry, SortableTree, SplitFooter, confirm, error,
+                      info, warn)
 
 
 class SaleTab(ttk.Frame):
@@ -194,19 +195,20 @@ class SaleTab(ttk.Frame):
         card = Card(self, "سطرهای فاکتور فروش")
         card.pack(fill="both", expand=True, pady=(10, 0))
 
-        footer = ttk.Frame(card.body, style="Card.TFrame")
+        footer = SplitFooter(card.body)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        self.totals_label = ttk.Label(footer, text="جمع فاکتور: 0", style="Money.TLabel")
-        self.totals_label.pack(side="right", padx=(0, 12))
-        ttk.Button(footer, text="🗑 حذف سطر انتخاب‌شده",
-                   command=self.remove_line).pack(side="left")
-        ttk.Button(footer, text="✏️ ویرایش سطر انتخاب‌شده",
-                   command=self.edit_line).pack(side="left", padx=6)
-        ttk.Button(footer, text="پاک کردن همه سطرها",
-                   command=self.clear_lines).pack(side="left", padx=6)
-        self.save_button = ttk.Button(footer, text="✅ ثبت فاکتور فروش",
+        self.totals_label = ttk.Label(footer.meta, text="جمع فاکتور: 0",
+                                      style="Money.TLabel", wraplength=980, justify="right")
+        self.totals_label.pack(side="right", fill="x", expand=True)
+        self.save_button = ttk.Button(footer.actions, text="✅ ثبت فاکتور فروش",
                                       style="Primary.TButton", command=self.save)
-        self.save_button.pack(side="left", padx=6)
+        self.save_button.pack(side="right")
+        ttk.Button(footer.actions, text="🗑 حذف سطر انتخاب‌شده",
+                   command=self.remove_line).pack(side="left")
+        ttk.Button(footer.actions, text="✏️ ویرایش سطر انتخاب‌شده",
+                   command=self.edit_line).pack(side="left", padx=6)
+        ttk.Button(footer.actions, text="پاک کردن همه سطرها",
+                   command=self.clear_lines).pack(side="left", padx=6)
 
         columns = [
             {"key": "row", "title": "#", "width": 38, "anchor": "center", "numeric": True},

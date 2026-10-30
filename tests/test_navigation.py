@@ -77,6 +77,15 @@ class NavigationTest(unittest.TestCase):
         self.assertEqual(self.app.hosts["sale"].winfo_manager(), "")
         self.assertEqual(self.app._nav_var.get(), "purchase")
 
+    def test_invoice_save_button_is_not_under_totals_text(self):
+        """دکمهٔ ثبت فروش/خرید نباید در همان ردیف متن جمع فاکتور باشد."""
+        sale = self.app.tabs["sale"]
+        purchase = self.app.tabs["purchase"]
+        self.assertNotEqual(sale.save_button.master, sale.totals_label.master)
+        self.assertNotEqual(purchase.save_button.master, purchase.total_label.master)
+        self.assertEqual(sale.save_button.pack_info().get("side"), "right")
+        self.assertEqual(purchase.save_button.pack_info().get("side"), "right")
+
     def test_long_page_scrolls_to_reach_bottom_buttons(self):
         """تنظیمات از پنجره بلندتر است؛ با اسکرول باید دکمه‌های پایین در دسترس باشند."""
         self.app.root.deiconify()

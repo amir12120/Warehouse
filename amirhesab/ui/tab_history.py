@@ -9,7 +9,7 @@ from typing import Any, Dict, Optional
 from ..core.services import StoreError
 from ..core import printing
 from .theme import COLORS, fonts
-from .widgets import Card, DateEntry, SortableTree, confirm, error, info, warn
+from .widgets import Card, DateEntry, SortableTree, SplitFooter, confirm, error, info, warn
 
 KINDS = [("همه", ""), ("فروش", "sell"), ("خرید", "buy")]
 
@@ -57,21 +57,20 @@ class HistoryTab(ttk.Frame):
                    command=self.refresh).pack(side="right", padx=(0, 6))
         ttk.Button(row, text="پاک کردن فیلترها", command=self.clear_filters).pack(side="right")
 
-        # دکمه‌ها بالای جدول می‌نشینند، نه پایین آن. صفحه‌های برنامه داخل یک قاب
-        # اسکرول‌دار هستند؛ وقتی ارتفاع محتوا از دید بیشتر می‌شد، نوارد دکمه‌های
-        # پایین زیر خط دید می‌رفت و کاربر فکر می‌کرد چاپ/جزئیات وجود ندارد.
-        footer = ttk.Frame(self, style="TFrame")
+        # دکمه‌ها بالای جدول می‌نشینند. خلاصه و دکمه‌ها دو ردیف جدا تا روی هم نیفتند.
+        footer = SplitFooter(self, style="TFrame")
         footer.pack(fill="x", pady=(8, 0))
-        ttk.Button(footer, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
+        self.summary = ttk.Label(footer.meta, text="", style="Muted.TLabel",
+                                 wraplength=980, justify="right")
+        self.summary.pack(side="right", fill="x", expand=True)
+        ttk.Button(footer.actions, text="👁 مشاهدهٔ جزئیات", command=self._open_selected
                    ).pack(side="right")
-        ttk.Button(footer, text="🖶 چاپ فاکتور", command=self.print_invoice
+        ttk.Button(footer.actions, text="🖶 چاپ فاکتور", command=self.print_invoice
                    ).pack(side="right", padx=6)
-        ttk.Button(footer, text="✏️ ویرایش فاکتور", style="Primary.TButton",
+        ttk.Button(footer.actions, text="✏️ ویرایش فاکتور", style="Primary.TButton",
                    command=self.edit_invoice).pack(side="right", padx=6)
-        ttk.Button(footer, text="🗑 حذف فاکتور", style="Danger.TButton",
+        ttk.Button(footer.actions, text="🗑 حذف فاکتور", style="Danger.TButton",
                    command=self.delete_invoice).pack(side="right")
-        self.summary = ttk.Label(footer, text="", style="Muted.TLabel")
-        self.summary.pack(side="left")
 
         # خلاصهٔ اقلام فاکتورِ انتخاب‌شده، همیشه بالای جدول و در دید.
         # باید کوتاه باشد: صفحه داخل قاب اسکرول‌دار است و هر سطر اضافه،

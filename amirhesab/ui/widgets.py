@@ -86,6 +86,21 @@ class Card(ttk.Frame):
             self._title.pack(anchor="e", pady=(0, 8), before=self.body)
 
 
+class SplitFooter(ttk.Frame):
+    """فوتر دوخطی: جمع/خلاصه بالا، دکمه‌ها پایین.
+
+    اگر متن جمع و دکمه‌ها در یک ردیف باشند، در عرض معمولی پنجره متن روی دکمهٔ
+    ثبت می‌افتد و کاربر آن را نمی‌بیند.
+    """
+
+    def __init__(self, parent, style: str = "Card.TFrame"):
+        super().__init__(parent, style=style)
+        self.meta = ttk.Frame(self, style=style)
+        self.meta.pack(fill="x")
+        self.actions = ttk.Frame(self, style=style)
+        self.actions.pack(fill="x", pady=(6, 0))
+
+
 class StatCard(ttk.Frame):
     """کارت آمار داشبورد."""
 

@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Optional
 
 from ..core.services import (DuplicateWarehouse, StoreError, WarehouseInUse)
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, Dialog, QtyEntry, SortableTree,
+from .widgets import (Card, DateEntry, Dialog, QtyEntry, SortableTree, SplitFooter,
                       confirm, error, info, make_scroll_tree, warn)
 
 
@@ -101,15 +101,16 @@ class WarehouseTab(ttk.Frame):
         self.tree.tree.tag_configure("zero", foreground=COLORS["bad"])
 
     def _build_footer(self):
-        footer = ttk.Frame(self, style="TFrame")
+        footer = SplitFooter(self, style="TFrame")
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        self.totals = ttk.Label(footer, text="", style="Muted.TLabel")
-        self.totals.pack(side="right")
-        ttk.Button(footer, text="✏️ حد سفارش کالای انتخاب‌شده",
+        self.totals = ttk.Label(footer.meta, text="", style="Muted.TLabel",
+                                wraplength=980, justify="right")
+        self.totals.pack(side="right", fill="x", expand=True)
+        ttk.Button(footer.actions, text="✏️ حد سفارش کالای انتخاب‌شده",
                    command=self.set_reorder).pack(side="left")
-        ttk.Button(footer, text="💱 روش ارزش‌گذاری کالا",
+        ttk.Button(footer.actions, text="💱 روش ارزش‌گذاری کالا",
                    command=self.set_method).pack(side="left", padx=6)
-        ttk.Button(footer, text="📦 واحدهای کالا (کارتن/بسته)",
+        ttk.Button(footer.actions, text="📦 واحدهای کالا (کارتن/بسته)",
                    command=self.manage_uoms).pack(side="left", padx=6)
 
     # ------------------------------------------------------------------ کمکی
