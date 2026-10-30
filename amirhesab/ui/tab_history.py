@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import tkinter as tk
-from tkinter import ttk
+import webbrowser
+from tkinter import filedialog, ttk
 from typing import Any, Dict, Optional
 
 from ..core.services import StoreError
 from ..core import printing
 from .theme import COLORS, fonts
-from .widgets import Card, DateEntry, SortableTree, confirm, error, info, warn
+from .widgets import (Card, DateEntry, Dialog, SortableTree, confirm, error, info, warn)
 
 KINDS = [("همه", ""), ("فروش", "sell"), ("خرید", "buy")]
 
@@ -66,6 +67,8 @@ class HistoryTab(ttk.Frame):
                    ).pack(side="right")
         ttk.Button(footer, text="🖶 چاپ فاکتور", command=self.print_invoice
                    ).pack(side="right", padx=6)
+        ttk.Button(footer, text="📤 خروجی و ارسال…",
+                   command=self.open_export_dialog).pack(side="right", padx=6)
         ttk.Button(footer, text="✏️ ویرایش فاکتور", style="Primary.TButton",
                    command=self.edit_invoice).pack(side="right", padx=6)
         ttk.Button(footer, text="🗑 حذف فاکتور", style="Danger.TButton",
@@ -96,7 +99,8 @@ class HistoryTab(ttk.Frame):
              "sort": "profit_raw", "numeric": True},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
-        self.tree = SortableTree(card.body, columns, height=9, on_double=self._open,
+        # ارتفاع ۶ سطر تا دکمه‌های چاپ/ارسال و خلاصهٔ اقلام همیشه در قاب دید بمانند.
+        self.tree = SortableTree(card.body, columns, height=6, on_double=self._open,
                                  on_select=self._show_details)
         self.tree.pack(fill="both", expand=True)
         self.tree.tree.tag_configure("sell", foreground=COLORS["ok"])
@@ -279,6 +283,111 @@ class HistoryTab(ttk.Frame):
         if int(invoice.get("paid") or 0):
             bits.append(f"دریافتی نقدی: {self.fmt.money_t(invoice['paid'])}")
         self.detail_label.configure(text="   •   ".join(bits))
+
+    def open_export_dialog(self):
+        """پنجرهٔ خروجی/ارسال؛ بدون منوهای اضافی Tk تا در آزمون‌ها محدود نشود."""
+        invoice, lines = self._selected_invoice()
+        if not invoice:
+            return
+        dlg = Dialog(self, "خروجی و ارسال فاکتور", width=560)
+        ttk.Label(dlg.body,
+                  text=(f"فاکتور {invoice.get('invoice_no') or '—'} — "
+                        f"{invoice.get('party') or 'بدون طرف حساب'}\n"
+                        f"جمع: {self.fmt.money_t(invoice.get('total'))}"),
+                  style="Card.TLabel", justify="right").pack(anchor="e", pady=(0, 10))
+        ttk.Button(dlg.body, text="📄 ذخیره به PDF", style="Primary.TButton",
+                   command=lambda: (dlg.destroy(), self.export_pdf())).pack(
+            fill="x", pady=3)
+        ttk.Button(dlg.body, text="🧾 چاپ روی چاپگر حرارتی ۸۰ میلی‌متری",
+                   command=lambda: (dlg.destroy(), self.print_thermal())).pack(
+            fill="x", pady=3)
+        ttk.Button(dlg.body, text="💬 ارسال با واتساپ",
+                   command=lambda: (dlg.destroy(), self.send_whatsapp())).pack(
+            fill="x", pady=3)
+        ttk.Button(dlg.body, text="✉️ ارسال با پیامک",
+                   command=lambda: (dlg.destroy(), self.send_sms())).pack(
+            fill="x", pady=3)
+        dlg.add_buttons(ok_text="بستن", cancel_text=None)
+        dlg.show()
+
+    def _selected_invoice(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "فاکتور انتخاب نشده", "اول یک فاکتور را از فهرست انتخاب کنید.")
+            return None, None
+        invoice = self.store.invoice(int(row["__invoice_id"]))
+        if not invoice:
+            return None, None
+        return invoice, self.store.invoice_lines(int(invoice["id"]))
+
+    def export_pdf(self):
+        invoice, lines = self._selected_invoice()
+        if not invoice:
+            return
+        default = f"فاکتور-{invoice.get('invoice_no') or invoice['id']}.pdf"
+        path = filedialog.asksaveasfilename(
+            parent=self, title="ذخیرهٔ فاکتور به PDF", defaultextension=".pdf",
+            initialfile=default.replace("/", "-"),
+            filetypes=[("PDF", "*.pdf"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        try:
+            target = printing.invoice_pdf(invoice, lines, self.store, self.fmt,
+                                          path=path)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "ساخت PDF ممکن نشد", str(exc))
+            return
+        info(self, "PDF آماده شد", f"فایل ذخیره شد:\n{target}")
+
+    def print_thermal(self):
+        invoice, lines = self._selected_invoice()
+        if not invoice:
+            return
+        try:
+            printing.print_thermal(invoice, lines, self.store, self.fmt)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "چاپ حرارتی ممکن نشد", str(exc))
+
+    def send_whatsapp(self):
+        invoice, lines = self._selected_invoice()
+        if not invoice:
+            return
+        link = printing.whatsapp_link(invoice, lines, self.store, self.fmt)
+        if not link:
+            warn(self, "شمارهٔ واتساپ ثبت نشده",
+                 "برای این طرف حساب شماره‌ای در صفحهٔ «مشتریان و تأمین‌کنندگان» "
+                 "ثبت نشده است. اول شماره‌اش را در همان صفحه وارد کن.")
+            return
+        try:
+            webbrowser.open(link)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "واتساپ باز نشد", str(exc))
+
+    def send_sms(self):
+        invoice, lines = self._selected_invoice()
+        if not invoice:
+            return
+        link = printing.sms_link(invoice, lines, self.store, self.fmt)
+        if not link:
+            warn(self, "شمارهٔ طرف حساب ثبت نشده",
+                 "اول شمارهٔ او را در صفحهٔ «مشتریان و تأمین‌کنندگان» ثبت کن.")
+            return
+        message = printing.invoice_message(invoice, lines, self.store, self.fmt)
+        try:
+            opened = webbrowser.open(link)
+        except Exception:
+            opened = False
+        # روی بعضی ویندوزها برنامهٔ پیامک پیش‌فرض وجود ندارد؛ متن آماده در
+        # حافظه کپی می‌شود تا کاربر در واتساپ/پیامک بچسباند.
+        if not opened:
+            try:
+                self.clipboard_clear()
+                self.clipboard_append(message)
+            except tk.TclError:
+                pass
+            info(self, "متن فاکتور آماده است",
+                 "برنامهٔ پیامک پیش‌فرض باز نشد؛ متن فاکتور در حافظه کپی شد.\n"
+                 "می‌توانی آن را در پیامک یا واتساپ بچسبانی.\n\n" + message)
 
     def print_invoice(self):
         row = self.tree.selected()

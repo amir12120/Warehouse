@@ -667,6 +667,125 @@ class StatementDialog(Dialog):
             self.refresh()
 
 
+class DebtReminderDialog(Dialog):
+    """یادآوری بدهی مشتریان با پیام آماده (پیامک / واتساپ / کپی)."""
+
+    def __init__(self, parent, store, fmt):
+        super().__init__(parent, "یادآوری بدهی مشتریان", width=900)
+        self.store = store
+        self.fmt = fmt
+        self.rows = store.debt_reminders()
+        ttk.Label(self.body,
+                  text=("مشتریان بدهکار بر اساس قدیمی‌ترین گردش. یک سطر را انتخاب کن و "
+                        "پیام آماده را بفرست. متن پیام شامل نام فروشگاه، مبلغ و درخواست "
+                        "تسویه است."),
+                  style="CardMuted.TLabel", justify="right", wraplength=820).pack(
+            anchor="e", fill="x")
+        ttk.Label(self.body,
+                  text=(f"{fmt.qty(len(self.rows))} مشتری بدهکار   •   جمع طلب: "
+                        f"{fmt.money_t(sum(int(r['balance']) for r in self.rows))}"),
+                  style="CardTitle.TLabel").pack(anchor="e", pady=(8, 4))
+
+        self.tree = SortableTree(self.body, [
+            {"key": "name", "title": "مشتری", "width": 190, "anchor": "e"},
+            {"key": "phone", "title": "تلفن", "width": 120, "anchor": "center"},
+            {"key": "balance", "title": "مانده", "width": 130, "anchor": "center",
+             "sort": "balance_raw", "numeric": True},
+            {"key": "last", "title": "آخرین گردش", "width": 105, "anchor": "center"},
+            {"key": "days", "title": "روز از آخرین گردش", "width": 120, "anchor": "center",
+             "sort": "days_raw", "numeric": True},
+        ], height=10)
+        self.tree.pack(fill="both", expand=True, pady=(4, 0))
+        self.tree.set_rows([{
+            "__iid": r["norm"],
+            "name": r["name"],
+            "phone": r.get("phone") or "—",
+            "balance": fmt.money(r["balance"]),
+            "last": fmt.date(r.get("last_jdate") or "") or "—",
+            "days": fmt.qty(r.get("days_since") or 0),
+            "balance_raw": r["balance"], "days_raw": r.get("days_since") or 0,
+        } for r in self.rows])
+        self.tree.tree.tag_configure("old", foreground=COLORS["bad"])
+
+        actions = ttk.Frame(self.body, style="Card.TFrame")
+        actions.pack(fill="x", pady=(8, 0))
+        ttk.Button(actions, text="💬 واتساپ", style="Primary.TButton",
+                   command=self._whatsapp).pack(side="right")
+        ttk.Button(actions, text="✉️ پیامک", command=self._sms).pack(side="right", padx=6)
+        ttk.Button(actions, text="📋 کپی متن پیام", command=self._copy).pack(side="right")
+        ttk.Button(actions, text="📄 صورت‌حساب", command=self._statement).pack(
+            side="left")
+        self.add_buttons(ok_text="بستن", cancel_text=None)
+
+    def _selected_row(self):
+        row = self.tree.selected()
+        if not row:
+            warn(self, "مشتری انتخاب نشده", "اول یک مشتری را از فهرست انتخاب کن.")
+            return None
+        return next((r for r in self.rows if r["norm"] == row["__iid"]), None)
+
+    @staticmethod
+    def _wa(phone: str) -> str:
+        digits = "".join(ch for ch in str(phone) if ch.isdigit())
+        if digits.startswith("0098"):
+            digits = digits[4:]
+            return "98" + digits
+        if digits.startswith("0"):
+            return "98" + digits[1:]
+        if digits.startswith("9") and len(digits) == 10:
+            return "98" + digits
+        return digits
+
+    def _whatsapp(self):
+        import webbrowser
+        from urllib.parse import quote
+        row = self._selected_row()
+        if not row:
+            return
+        if not row.get("phone"):
+            warn(self, "شماره ثبت نشده",
+                 "برای این مشتری شماره‌ای ثبت نشده است؛ اول در فرم ویرایش طرف "
+                 "حساب شماره‌اش را وارد کن.")
+            return
+        webbrowser.open(f"https://wa.me/{self._wa(row['phone'])}?text={quote(row['message'])}")
+
+    def _sms(self):
+        import webbrowser
+        from urllib.parse import quote
+        row = self._selected_row()
+        if not row:
+            return
+        if not row.get("phone"):
+            warn(self, "شماره ثبت نشده", "اول شمارهٔ این مشتری را ثبت کن.")
+            return
+        phone = "".join(ch for ch in str(row["phone"]) if ch.isdigit())
+        opened = webbrowser.open(f"sms:{phone}?body={quote(row['message'])}")
+        if not opened:
+            self._copy()
+            info(self, "متن پیام آماده است",
+                 "برنامهٔ پیامک پیش‌فرض باز نشد؛ متن در حافظه کپی شد.\n\n" + row["message"])
+
+    def _copy(self):
+        row = self._selected_row()
+        if not row:
+            return
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(row["message"])
+        except Exception:
+            pass
+        info(self, "کپی شد", "متن یادآوری در حافظه کپی شد؛ می‌توانی در پیامک یا "
+                            "واتساپ بچسبانی.\n\n" + row["message"])
+
+    def _statement(self):
+        row = self._selected_row()
+        if not row:
+            return
+        parent = self.parent
+        self.destroy()
+        StatementDialog(parent, self.store, self.fmt, row["name"]).show()
+
+
 class PartiesTab(ttk.Frame):
     """فهرست مشتریان/تأمین‌کنندگان با مانده و دسترسی به صورت‌حساب."""
 
@@ -686,6 +805,8 @@ class PartiesTab(ttk.Frame):
         ttk.Button(actions, text="✏️ ویرایش", command=self.edit_party
                    ).pack(side="right", padx=6)
         ttk.Button(actions, text="📄 صورت‌حساب و گردش", command=self.statement
+                   ).pack(side="right", padx=6)
+        ttk.Button(actions, text="🔔 یادآوری بدهی‌ها", command=self.remind_debts
                    ).pack(side="right", padx=6)
         ttk.Button(actions, text="💵 دریافت از مشتری",
                    command=lambda: self.payment("in")).pack(side="right", padx=6)
@@ -821,6 +942,11 @@ class PartiesTab(ttk.Frame):
                  f"{dialog.result['direction_label']} {self.fmt.money_t(dialog.result['amount'])} "
                  f"برای «{dialog.result['party']}» ثبت شد.\n"
                  f"شمارهٔ سند: {dialog.result['invoice_no']}")
+
+    def remind_debts(self):
+        """فهرست بدهکاران با متن آمادهٔ پیامک/واتساپ برای یادآوری."""
+        dialog = DebtReminderDialog(self, self.store, self.fmt)
+        dialog.show()
 
     def export_csv(self):
         path = filedialog.asksaveasfilename(

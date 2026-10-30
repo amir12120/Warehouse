@@ -4,10 +4,14 @@
 from __future__ import annotations
 
 import html as _html
+import os
+import shutil
+import subprocess
 import tempfile
 import webbrowser
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from .. import APP_NAME
 
@@ -18,14 +22,18 @@ def _safe(value: Any) -> str:
     return _html.escape(str(value if value is not None else ""))
 
 
-def _page(title: str, body: str, paper: str = "A4") -> str:
+def _page(title: str, body: str, paper: str = "A4", thermal: bool = False,
+          auto_print: bool = True) -> str:
     margin = "8mm" if str(paper).upper() == "A5" else "15mm"
     font_size = "8.5pt" if str(paper).upper() == "A5" else "10.5pt"
+    if thermal:
+        margin, font_size = "3mm", "8.3pt"
+    page_size = "80mm auto" if thermal else ("A5" if str(paper).upper() == "A5" else "A4")
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <title>{_safe(title)}</title>
 <style>
-@page {{ size: {('A5' if str(paper).upper() == 'A5' else 'A4')}; margin: {margin}; }}
+@page {{ size: {page_size}; margin: {margin}; }}
 * {{ box-sizing: border-box; }}
 body {{ margin: 0; font-family: {_FONT}; font-size: {font_size};
         color: #16232e; direction: rtl; text-align: right; }}
@@ -69,8 +77,9 @@ hr.sep {{ border: 0; border-top: 1px dashed #b9c7d6; margin: 2.5mm 0; }}
 .status {{ margin-top: 1mm; font-size: 1.05em; font-weight: 700; }}
 .status.debtor {{ color: #0f7a4f; }}
 .status.creditor {{ color: #c0392b; }}
+{'/* نسخهٔ چاپگر حرارتی ۸۰ میلی‌متری */ body {{ width: 74mm; font-size: 8.3pt; }} .brand {{ border-bottom: 1px solid #333; padding-bottom: 2mm; margin-bottom: 2mm; }} .brand div:last-child {{ display:none; }} h1 {{ font-size: 1.1em; }} table.zebra th, table.zebra td {{ padding: 1mm 1mm; font-size: 8pt; }} .meta {{ display:block; font-size: 8pt; }} .meta span {{ display:block; margin-bottom: .6mm; }} .totals {{ width: 100%; }} .note {{ font-size: 7.5pt; }}' if thermal else ''}
 </style></head>
-<body onload="window.print()">
+<body{' onload="window.print()"' if auto_print else ''}>
 <div class="brand"><div><strong>{_safe(APP_NAME)}</strong><div class="muted">صورت‌حساب و گزارش رسمی</div></div>
 <div class="muted">{_safe(title)}</div></div>
 {body}
@@ -114,9 +123,12 @@ def print_invoice(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
 
 
 def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
-                 store, fmt, paper: str = "A4") -> str:
-    """HTML فاکتور با اقلام یک‌درمیان رنگی (برای چاپ یا ذخیرهٔ فایل)."""
-    kind = "فروش" if invoice.get("kind") == "sell" else "خرید"
+                 store, fmt, paper: str = "A4", thermal: bool = False,
+                 auto_print: bool = True) -> str:
+    """HTML فاکتور با اقلام یک‌درمیان رنگی (برای چاپ، PDF یا ذخیرهٔ فایل)."""
+    labels = {"sell": "فروش", "buy": "خرید", "sell_return": "برگشت از فروش",
+              "buy_return": "برگشت از خرید"}
+    kind = labels.get(str(invoice.get("kind")), "فروش")
     total = int(invoice.get("total") or 0)
     discount = int(invoice.get("discount") or 0)
     shipping = int(invoice.get("shipping") or 0)
@@ -164,7 +176,177 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
 {f'<div class="note">توضیح: {_safe(invoice.get("note"))}</div>' if invoice.get("note") else ''}
 <div class="note">همهٔ مبلغ‌ها به تومان است.</div>
 """
-    return _page(f"فاکتور {kind}", body, paper)
+    return _page(f"فاکتور {kind}", body, paper, thermal=thermal,
+                 auto_print=auto_print)
+
+
+def thermal_invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
+                         store, fmt) -> str:
+    """نسخهٔ جمع‌وجور فاکتور برای چاپگر حرارتی ۸۰ میلی‌متری."""
+    return invoice_html(invoice, lines, store, fmt, thermal=True)
+
+
+def print_thermal(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
+                  store, fmt) -> None:
+    """باز کردن نسخهٔ ۸۰ میلی‌متری در مرورگر برای چاپ روی چاپگر حرارتی.
+
+    اندازهٔ صفحه در CSS روی 80mm تنظیم شده است؛ در پنجرهٔ چاپ مرورگر، همان
+    چاپگر حرارتی را انتخاب کن تا فاکتور کوتاه و بدون کاغذ هدر چاپ شود.
+    """
+    _open_html(thermal_invoice_html(invoice, lines, store, fmt),
+               f"thermal_invoice_{invoice.get('id') or 'new'}.html")
+
+
+def invoice_pdf(invoice: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt,
+                path: str | Path | None = None) -> Path:
+    """ساخت PDF واقعی از فاکتور با Edge/Chrome نصب‌شده روی ویندوز.
+
+    اگر مرورگری برای تبدیل HTML به PDF پیدا نشود، خطای فارسی با راهنمای
+    روشن داده می‌شود (به‌جای اینکه فایل ناقص ساخته شود).
+    """
+    target = Path(path) if path else (
+        Path(tempfile.gettempdir()) / "AmirHesab" /
+        f"invoice-{invoice.get('invoice_no') or invoice.get('id') or 'new'}.pdf")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    html = invoice_html(invoice, lines, store, fmt, auto_print=False)
+    html_path = target.with_suffix(".html")
+    html_path.write_text(html, encoding="utf-8")
+    browser = _browser_executable()
+    if not browser:
+        raise RuntimeError(
+            "برای ساخت PDF، Microsoft Edge یا Google Chrome لازم است و روی این "
+            "رایانه پیدا نشد. فایل HTML فاکتور ساخته شد؛ می‌تونی آن را در مرورگر "
+            "باز کنی و با «چاپ → ذخیره به PDF» ذخیره کنی.\n\n"
+            f"{html_path}")
+    try:
+        result = subprocess.run(
+            [browser, "--headless=new", "--disable-gpu", "--no-first-run",
+             "--no-pdf-header-footer", f"--print-to-pdf={target}",
+             html_path.resolve().as_uri()],
+            capture_output=True, text=True, timeout=90, check=False)
+    except Exception as exc:  # noqa: BLE001
+        raise RuntimeError(f"ساخت PDF انجام نشد: {exc}") from exc
+    if not target.exists() or target.stat().st_size == 0:
+        detail = (result.stderr or result.stdout or "").strip()[-500:]
+        raise RuntimeError("ساخت PDF انجام نشد؛ مرورگر فایلی نساخت.\n" + detail)
+    return target
+
+
+def _browser_executable() -> Optional[str]:
+    """مسیر Edge/Chrome برای تبدیل HTML به PDF (بدون نصب چیز اضافه)."""
+    candidates = []
+    if os.name == "nt":
+        for env in ("PROGRAMFILES(X86)", "PROGRAMFILES", "LOCALAPPDATA"):
+            base = os.environ.get(env)
+            if not base:
+                continue
+            candidates.extend([
+                str(Path(base) / "Microsoft" / "Edge" / "Application" / "msedge.exe"),
+                str(Path(base) / "Google" / "Chrome" / "Application" / "chrome.exe"),
+            ])
+    for name in ("msedge", "microsoft-edge", "google-chrome", "chrome", "chromium"):
+        found = shutil.which(name)
+        if found:
+            candidates.append(found)
+    for candidate in candidates:
+        if candidate and Path(candidate).exists():
+            return candidate
+    return None
+
+
+def _party_phone(store, party: str) -> str:
+    try:
+        row = store.party_by_name(party) or {}
+        return str(row.get("phone") or "").strip()
+    except Exception:
+        return ""
+
+
+def _whatsapp_number(phone: str) -> str:
+    """شمارهٔ موبایل ایران را به قالب بین‌المللی wa.me تبدیل می‌کند."""
+    digits = "".join(ch for ch in str(phone) if ch.isdigit())
+    digits = digits.translate(str.maketrans("۰۱۲۳۴۵۶۷۸۹", "0123456789"))
+    if digits.startswith("0098"):
+        digits = digits[4:]
+        return "98" + digits
+    if digits.startswith("98") and not digits.startswith("980"):
+        return digits
+    if digits.startswith("0"):
+        return "98" + digits[1:]
+    if digits.startswith("9") and len(digits) == 10:
+        return "98" + digits
+    return digits
+
+
+def invoice_message(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
+                    store, fmt) -> str:
+    """متن پیام فاکتور برای پیامک/واتساپ."""
+    try:
+        shop = store.shop_name() or APP_NAME
+    except Exception:
+        shop = APP_NAME
+    total = int(invoice.get("total") or 0)
+    paid = int(invoice.get("paid") or 0)
+    labels = {"sell": "فروش", "buy": "خرید", "sell_return": "برگشت از فروش",
+              "buy_return": "برگشت از خرید"}
+    kind = labels.get(str(invoice.get("kind")), "فاکتور")
+    parts = [f"{shop}", f"فاکتور {kind} شمارهٔ {invoice.get('invoice_no') or '—'}",
+             f"تاریخ: {fmt.date(invoice.get('jdate') or '')}"]
+    if invoice.get("party"):
+        parts.append(f"طرف حساب: {invoice.get('party')}")
+    for line in lines[:5]:
+        parts.append(f"• {line.get('product_name') or line.get('name') or ''} × "
+                     f"{fmt.qty(int(line.get('qty') or 0))} = "
+                     f"{fmt.money(int(line.get('total') or 0))} تومان")
+    if len(lines) > 5:
+        parts.append(f"و {fmt.qty(len(lines) - 5)} قلم دیگر")
+    parts.append(f"جمع کل: {fmt.money_t(total)}")
+    if paid:
+        parts.append(f"پرداخت‌شده: {fmt.money_t(paid)}")
+    remaining = max(total - paid, 0)
+    if remaining:
+        parts.append(f"مانده: {fmt.money_t(remaining)}")
+    parts.append("با تشکر")
+    return "\n".join(parts)
+
+
+def whatsapp_link(invoice: Dict[str, Any], lines: List[Dict[str, Any]], store,
+                  fmt) -> str:
+    """لینک واتساپ با متن آمادهٔ فاکتور (خالی = شمارهٔ طرف حساب ثبت نشده)."""
+    phone = _whatsapp_number(_party_phone(store, str(invoice.get("party") or "")))
+    if not phone:
+        return ""
+    return f"https://wa.me/{phone}?text={quote(invoice_message(invoice, lines, store, fmt))}"
+
+
+def sms_link(invoice: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt) -> str:
+    """لینک پیامک با متن آمادهٔ فاکتور (روی ویندوز اگر پیامک پیش‌فرض نبود، متن کپی می‌شود)."""
+    phone = "".join(ch for ch in _party_phone(store, str(invoice.get("party") or ""))
+                    if ch.isdigit())
+    if not phone:
+        return ""
+    return f"sms:{phone}?body={quote(invoice_message(invoice, lines, store, fmt))}"
+
+
+def print_return(ret: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt) -> None:
+    """چاپ سند برگشت از فروش/خرید."""
+    text = return_html(ret, lines, store, fmt)
+    _open_html(text, f"return_{ret.get('id') or 'new'}.html")
+
+
+def return_html(ret: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt,
+                thermal: bool = False) -> str:
+    """HTML سند برگشت (همان قالب فاکتور با عنوان برگشت)."""
+    invoice = dict(ret)
+    invoice.setdefault("invoice_no", ret.get("return_no"))
+    invoice.setdefault("paid", ret.get("refund"))
+    invoice["kind"] = ret.get("kind") or "sell_return"
+    body_lines = []
+    for line in lines:
+        body_lines.append({
+            "product_name": line.get("product_name"), "qty": line.get("qty"),
+            "unit_price": line.get("unit_price"), "total": line.get("total")})
+    return invoice_html(invoice, body_lines, store, fmt, thermal=thermal)
 
 
 def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4") -> None:

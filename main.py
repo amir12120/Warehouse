@@ -167,6 +167,8 @@ def run_app(data_dir: str | None = None) -> int:
     except (MigrationError, DataTooNewError) as exc:
         _report_problem(exc)
         return 2
+    # صدای روشن‌شدن، پس از ورود موفق و بالا آمدن پنجرهٔ اصلی
+    app.play_startup_sound()
     app.run()
     return 0
 

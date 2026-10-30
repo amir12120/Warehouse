@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -196,6 +196,76 @@ CREATE INDEX IF NOT EXISTS idx_parties_kind ON parties(kind);
 CREATE INDEX IF NOT EXISTS idx_parties_archived ON parties(archived)
 """
 
+# ------------------------------------------------------------------ برگشت از فروش/خرید
+# برگشت از فروش: مشتری کالا را برمی‌گرداند؛ موجودی زیاد و حساب مشتری بستانکار می‌شود.
+# برگشت از خرید: کالا به تأمین‌کننده برمی‌گردد؛ موجودی کم و حساب تأمین‌کننده بدهکار می‌شود.
+# رقم‌ها همیشه مثبت ذخیره می‌شوند و «نوع» جهت اثر را مشخص می‌کند.
+RETURNS_TABLES = """
+CREATE TABLE IF NOT EXISTS returns (
+    id                  INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind                TEXT    NOT NULL CHECK (kind IN ('sell_return','buy_return')),
+    original_invoice_id INTEGER,
+    gdate               TEXT    NOT NULL,
+    jdate               TEXT    NOT NULL,
+    jyear               INTEGER NOT NULL,
+    jmonth              INTEGER NOT NULL,
+    party               TEXT    NOT NULL DEFAULT '',
+    party_norm          TEXT    NOT NULL DEFAULT '',
+    return_no           TEXT    NOT NULL DEFAULT '',
+    note                TEXT    NOT NULL DEFAULT '',
+    total               INTEGER NOT NULL DEFAULT 0,
+    total_cost          INTEGER NOT NULL DEFAULT 0,
+    profit              INTEGER NOT NULL DEFAULT 0,
+    refund              INTEGER NOT NULL DEFAULT 0,
+    payment_id          INTEGER,
+    warehouse_id        INTEGER NOT NULL DEFAULT 1,
+    created_at          TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_returns_ym ON returns(kind, jyear, jmonth);
+CREATE INDEX IF NOT EXISTS idx_returns_party ON returns(party_norm);
+CREATE INDEX IF NOT EXISTS idx_returns_gdate ON returns(gdate);
+
+CREATE TABLE IF NOT EXISTS return_lines (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    return_id   INTEGER NOT NULL REFERENCES returns(id) ON DELETE CASCADE,
+    product_id  INTEGER NOT NULL REFERENCES products(id),
+    qty         INTEGER NOT NULL,
+    unit_price  INTEGER NOT NULL,
+    unit_cost   INTEGER NOT NULL DEFAULT 0,
+    total       INTEGER NOT NULL,
+    profit      INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS idx_return_lines_return ON return_lines(return_id);
+CREATE INDEX IF NOT EXISTS idx_return_lines_product ON return_lines(product_id)
+"""
+
+# ------------------------------------------------------------------ چک‌ها
+# چک دریافتی از مشتری یا چک پرداختی به تأمین‌کننده. تا وقتی وضعیت «در جریان»
+# است در صندوق اثری ندارد؛ با «وصول شد» یک دریافت/پرداخت واقعی ساخته می‌شود.
+CHEQUES_TABLES = """
+CREATE TABLE IF NOT EXISTS cheques (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    direction   TEXT    NOT NULL CHECK (direction IN ('in','out')),
+    party       TEXT    NOT NULL DEFAULT '',
+    party_norm  TEXT    NOT NULL DEFAULT '',
+    amount      INTEGER NOT NULL DEFAULT 0,
+    gdate       TEXT    NOT NULL,
+    jdate       TEXT    NOT NULL,
+    jyear       INTEGER NOT NULL,
+    jmonth      INTEGER NOT NULL,
+    bank        TEXT    NOT NULL DEFAULT '',
+    serial      TEXT    NOT NULL DEFAULT '',
+    status      TEXT    NOT NULL DEFAULT 'open'
+                CHECK (status IN ('open','cleared','returned','canceled')),
+    note        TEXT    NOT NULL DEFAULT '',
+    payment_id  INTEGER,
+    cleared_gdate TEXT  NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+);
+CREATE INDEX IF NOT EXISTS idx_cheques_status ON cheques(status, gdate);
+CREATE INDEX IF NOT EXISTS idx_cheques_party ON cheques(party_norm)
+"""
+
 # ------------------------------------------------------------------ پرداخت‌ها
 # هر دریافت از مشتری، پرداخت به تأمین‌کننده یا واریز/برداشت صندوق یک ردیف
 # اینجاست. cash_effect=0 یعنی این پول قبلاً (پیش از فعال شدن صندوق) جابه‌جا
@@ -319,6 +389,7 @@ CREATE TABLE IF NOT EXISTS movements (
     jmonth      INTEGER NOT NULL,
     invoice_id  INTEGER,
     adjust_id   INTEGER,
+    return_id   INTEGER,
     note        TEXT    NOT NULL DEFAULT '',
     warehouse_id INTEGER NOT NULL DEFAULT 1,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
@@ -341,6 +412,10 @@ SCHEMA_V5 = SCHEMA_V4 + STOCK_TRANSFERS_TABLE + ";\n"
 
 # ساختار نصب تازه: نسخهٔ ۵ + طرف حساب‌ها و پرداخت‌ها (صندوق و دفتر مشتری)
 SCHEMA_V6 = (SCHEMA_V5 + ";\n" + PARTIES_TABLES + ";\n" + PAYMENTS_TABLES
+             + ";\n")
+
+# ساختار نصب تازه: نسخهٔ ۶ + برگشت از فروش/خرید و دفتر چک
+SCHEMA_V8 = (SCHEMA_V6 + ";\n" + RETURNS_TABLES + ";\n" + CHEQUES_TABLES
              + ";\n")
 
 
@@ -468,6 +543,20 @@ def _migrate_5_to_6(conn: sqlite3.Connection) -> None:
             conn.execute("UPDATE invoices SET paid=? WHERE id=?", (total, inv_id))
 
 
+def _migrate_7_to_8(conn: sqlite3.Connection) -> None:
+    """۷ → ۸ : برگشت از فروش/خرید و دفتر چک (فقط افزودنی).
+
+    هیچ جدول یا ستونی حذف نمی‌شود؛ سندهای قبلی دست‌نخورده می‌مانند و
+    گزارش‌ها تا زمانی که برگشتی ثبت نشده باشد دقیقاً مثل قبل هستند.
+    """
+    for ddl in _split_sql(RETURNS_TABLES) + _split_sql(CHEQUES_TABLES):
+        conn.execute(ddl)
+    # پیوند هر گردش انبار با سند برگشت، تا حذف سند بتواند دقیقاً همان
+    # گردش‌ها را برگرداند (به‌جای حدس زدن از روی توضیح).
+    add_column_if_missing(conn, "movements", "return_id", "INTEGER")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mov_return ON movements(return_id)")
+
+
 def _seed_default_warehouse(conn: sqlite3.Connection) -> None:
     """ساخت انبار پیش‌فرض (فقط اگر هیچ انباری نباشد)."""
     conn.execute("INSERT INTO warehouses(name, norm, is_default) VALUES(?, ?, 1) "
@@ -571,6 +660,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     4: ("انتقال کالا بین انبارها", _migrate_4_to_5),
     5: ("طرف حساب‌ها، صندوق و دفتر بدهکار/بستانکار", _migrate_5_to_6),
     6: ("تخفیف و هزینهٔ ارسال فاکتور، مبلغ دریافتی خدمت", _migrate_6_to_7),
+    7: ("برگشت از فروش/خرید و دفتر چک", _migrate_7_to_8),
 }
 
 
@@ -681,6 +771,9 @@ class Database:
         # (یا کامل انجام شود یا هیچ‌کدام از تغییرها ثبت نشود).
         self.conn.isolation_level = None
         self.conn.execute("PRAGMA foreign_keys=ON")
+        # درخواست‌های موبایل و خود برنامه ممکن است هم‌زمان بخوانند/بنویسند؛
+        # کمی صبر به‌جای خطای «database is locked».
+        self.conn.execute("PRAGMA busy_timeout=5000")
         try:
             self.conn.execute("PRAGMA journal_mode=WAL")
         except sqlite3.DatabaseError:
@@ -710,7 +803,7 @@ class Database:
         tables = self._table_names()
         if not tables:
             # نصب تازه: ساخت کامل ساختار نسخهٔ فعلی
-            self.conn.executescript(SCHEMA_V6)
+            self.conn.executescript(SCHEMA_V8)
             _seed_default_warehouse(self.conn)
             _meta_set(self.conn, "schema_version", SCHEMA_VERSION)
             _meta_set(self.conn, "app_version", VERSION)
@@ -946,7 +1039,8 @@ def data_info_text(path: str | Path | None = None) -> str:
 
 
 __all__ = [
-    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_V6", "SCHEMA_VERSION",
+    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_V6", "SCHEMA_V8", "SCHEMA_VERSION",
+    "RETURNS_TABLES", "CHEQUES_TABLES",
     "CASH_ENTRIES_TABLE", "CASH_ENTRIES_INDEXES", "PARTIES_TABLES", "PAYMENTS_TABLES",
     "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE",
     "WAREHOUSE_STOCK_INDEXES", "UOM_TABLES", "RECONCILE_TABLES", "STOCK_TRANSFERS_TABLE",

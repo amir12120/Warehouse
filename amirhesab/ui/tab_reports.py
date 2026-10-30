@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import filedialog, ttk
 from typing import Any, Dict, List
 
-from .theme import COLORS
+from .theme import COLORS, fonts
 from .widgets import Card, Dialog, SortableTree, StatCard, error, info
 
 
@@ -36,8 +36,10 @@ class ReportsTab(ttk.Frame):
                    command=lambda: self.app.select_tab("parties")).pack(
             side="left", padx=6)
 
+        self._build_range_card()
+
         stats = ttk.Frame(self, style="TFrame")
-        stats.pack(fill="x")
+        stats.pack(fill="x", pady=(10, 0))
         self.stat_net = StatCard(stats, "سود خالص کل دوره")
         self.stat_profit = StatCard(stats, "سود فروش کالا")
         self.stat_service = StatCard(stats, "درآمد خدمات")
@@ -114,6 +116,158 @@ class ReportsTab(ttk.Frame):
         self.entries_tree.pack(fill="both", expand=True)
 
         self.refresh()
+
+    # ------------------------------------------------------------------ نمودار سود
+    def _build_range_card(self):
+        card = Card(self, "روند سود روزانه و هفتگی")
+        card.pack(fill="x", pady=(8, 0))
+        body = card.body
+        bar = ttk.Frame(body, style="Card.TFrame")
+        bar.pack(fill="x")
+        ttk.Label(bar, text="بازه:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.range_var = tk.StringVar(value="۳۰ روز اخیر")
+        self.range_combo = ttk.Combobox(
+            bar, textvariable=self.range_var, state="readonly", width=14,
+            values=["۱۴ روز اخیر", "۳۰ روز اخیر", "۱۲ هفته اخیر"], justify="right")
+        self.range_combo.pack(side="right", padx=(0, 12))
+        self.range_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_range())
+        self.range_hint = ttk.Label(bar, text="", style="CardMuted.TLabel",
+                                    justify="right")
+        self.range_hint.pack(side="right", fill="x", expand=True, padx=(0, 12))
+        ttk.Button(bar, text="🔄 بروزرسانی", command=self._refresh_range).pack(side="left")
+
+        self.chart = tk.Canvas(body, bg=COLORS["card_alt"], height=210,
+                               highlightthickness=0, bd=0)
+        self.chart.pack(fill="x", pady=(8, 0))
+        self.chart.bind("<Configure>", lambda e: self._draw_chart())
+
+        self.range_tree = SortableTree(body, [
+            {"key": "period", "title": "بازه", "width": 210, "anchor": "e"},
+            {"key": "sell", "title": "فروش", "width": 110, "sort": "sell_raw",
+             "numeric": True},
+            {"key": "ret", "title": "برگشت", "width": 100, "sort": "ret_raw",
+             "numeric": True},
+            {"key": "service", "title": "خدمات", "width": 100, "sort": "service_raw",
+             "numeric": True},
+            {"key": "expense", "title": "هزینه", "width": 100, "sort": "expense_raw",
+             "numeric": True},
+            {"key": "net", "title": "سود خالص", "width": 120, "sort": "net_raw",
+             "numeric": True},
+        ], height=6)
+        self.range_tree.pack(fill="x", pady=(8, 0))
+        self._range_series: List[Dict[str, Any]] = []
+
+    def _refresh_range(self):
+        mode = self.range_var.get()
+        if mode == "۱۲ هفته اخیر":
+            series = self.store.weekly_profit_series(12)
+            self._range_series = series
+            rows = [{
+                "__iid": str(i),
+                "period": f"{item['jdate_start']} تا {item['jdate_end']}",
+                "sell": self.fmt.money(item["sell_total"]),
+                "ret": self.fmt.money(item["return_total"]),
+                "service": self.fmt.money(item["service"]),
+                "expense": self.fmt.money(item["expense"]),
+                "net": self.fmt.money(item["net_profit"]),
+                "sell_raw": item["sell_total"], "ret_raw": item["return_total"],
+                "service_raw": item["service"], "expense_raw": item["expense"],
+                "net_raw": item["net_profit"],
+                "__tags": ("neg",) if int(item["net_profit"]) < 0 else (),
+            } for i, item in enumerate(series)]
+            days = 12 * 7
+        else:
+            days = 14 if mode == "۱۴ روز اخیر" else 30
+            series = self.store.daily_profit_series(days)
+            self._range_series = series
+            rows = [{
+                "__iid": item["gdate"],
+                "period": f"{item['jdate']}  ({item.get('weekday') or ''})",
+                "sell": self.fmt.money(item["sell_total"]),
+                "ret": self.fmt.money(item["return_total"]),
+                "service": self.fmt.money(item["service"]),
+                "expense": self.fmt.money(item["expense"]),
+                "net": self.fmt.money(item["net_profit"]),
+                "sell_raw": item["sell_total"], "ret_raw": item["return_total"],
+                "service_raw": item["service"], "expense_raw": item["expense"],
+                "net_raw": item["net_profit"],
+                "__tags": ("neg",) if int(item["net_profit"]) < 0 else (),
+            } for item in series]
+        self.range_tree.tree.tag_configure("neg", foreground=COLORS["bad"])
+        self.range_tree.set_rows(rows)
+        total_net = sum(int(item["net_profit"]) for item in series)
+        total_sell = sum(int(item["sell_total"]) for item in series)
+        total_service = sum(int(item["service"]) for item in series)
+        total_expense = sum(int(item["expense"]) for item in series)
+        total_return = sum(int(item["return_total"]) for item in series)
+        self.range_hint.configure(
+            text=(f"{self.fmt.qty(days)} روز   •   فروش {self.fmt.money_t(total_sell)}"
+                  f"   •   برگشت {self.fmt.money_t(total_return)}"
+                  f"   •   خدمات {self.fmt.money_t(total_service)}"
+                  f"   •   هزینه {self.fmt.money_t(total_expense)}"
+                  f"   •   سود خالص {self.fmt.money_t(total_net)}"))
+        self._draw_chart()
+
+    def _draw_chart(self):
+        if not hasattr(self, "chart") or not self.chart.winfo_exists():
+            return
+        canvas = self.chart
+        canvas.delete("all")
+        width = max(canvas.winfo_width(), 200)
+        height = max(canvas.winfo_height(), 120)
+        series = self._range_series
+        if not series:
+            canvas.create_text(width / 2, height / 2, text="برای این بازه داده‌ای نیست",
+                               fill=COLORS["muted"], font=fonts()["base"])
+            return
+        values = [int(item["net_profit"]) for item in series]
+        if not any(values):
+            canvas.create_text(width / 2, height / 2,
+                               text="در این بازه سود/هزینه‌ای ثبت نشده است",
+                               fill=COLORS["muted"], font=fonts()["base"])
+            return
+        pad_left, pad_right, pad_top, pad_bottom = 58, 18, 18, 30
+        plot_w = max(width - pad_left - pad_right, 10)
+        plot_h = max(height - pad_top - pad_bottom, 10)
+        high = max(0, max(values))
+        low = min(0, min(values))
+        span = max(high - low, 1)
+
+        def y_of(value: int) -> float:
+            return pad_top + (high - value) * plot_h / span
+
+        zero_y = y_of(0)
+        for fraction in (0.0, 0.5, 1.0):
+            value = int(low + span * fraction)
+            y = y_of(value)
+            canvas.create_line(pad_left, y, width - pad_right, y,
+                               fill=COLORS["line"], dash=(2, 3))
+            canvas.create_text(pad_left - 6, y, text=self.fmt.money(value),
+                               anchor="e", fill=COLORS["muted"],
+                               font=fonts()["small"])
+        canvas.create_line(pad_left, zero_y, width - pad_right, zero_y,
+                           fill=COLORS["muted"], width=1)
+        count = len(series)
+        slot = plot_w / count
+        bar_w = max(min(slot * 0.62, 26), 2)
+        label_step = max(count // 8, 1)
+        for index, item in enumerate(series):
+            value = int(item["net_profit"])
+            center = pad_left + slot * (index + 0.5)
+            top = y_of(max(value, 0))
+            bottom = y_of(min(value, 0))
+            if abs(bottom - top) < 1:
+                bottom = top + (1 if value >= 0 else -1)
+            color = COLORS["ok"] if value >= 0 else COLORS["bad"]
+            canvas.create_rectangle(center - bar_w / 2, top, center + bar_w / 2,
+                                    bottom, fill=color, outline="")
+            if index % label_step == 0 or index == count - 1:
+                label = str(item.get("jdate") or "")[-5:]
+                canvas.create_text(center, height - 10, text=label,
+                                   fill=COLORS["muted"], font=fonts()["small"])
+        canvas.create_text(pad_left, pad_top - 7, text="سود خالص (تومان)",
+                           anchor="w", fill=COLORS["muted"],
+                           font=fonts()["small"])
 
     # ------------------------------------------------------------------ رخدادها
     def show_parties(self):
@@ -219,6 +373,8 @@ class ReportsTab(ttk.Frame):
             for m in months
         ])
         self.months_tree.tree.tag_configure("neg", foreground=COLORS["bad"])
+
+        self._refresh_range()
 
         if self.selected_ym:
             self._render_detail()

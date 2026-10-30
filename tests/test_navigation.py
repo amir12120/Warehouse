@@ -55,7 +55,9 @@ class NavigationTest(unittest.TestCase):
                          ["dashboard", "invoices", "money", "parties", "stock",
                           "reports", "settings"])
         self.assertEqual([c[0] for c in NAV_GROUPS[1][3]],
-                         ["sale", "purchase", "history"])
+                         ["sale", "purchase", "returns", "history"])
+        self.assertEqual([c[0] for c in NAV_GROUPS[2][3]],
+                         ["till", "cash", "cheques"])
         self.assertEqual([c[0] for c in NAV_GROUPS[4][3]],
                          ["inventory", "warehouses"])
         # منوی تکراری «انبار» حذف شده و فقط زیر «انبارها» است.

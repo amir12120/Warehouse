@@ -68,17 +68,69 @@ class ScrollPage(ttk.Frame):
 
 # ------------------------------------------------------------------ کارت‌ها
 
-class Card(ttk.Frame):
-    """قاب سفید با تیتر دلخواه."""
+def rounded_rect(canvas: tk.Canvas, x1: float, y1: float, x2: float, y2: float,
+                 radius: float, **kwargs) -> int:
+    """مستطیل با گوشه‌های گرد روی Canvas (برای ظاهر سه‌بعدی کارت‌ها)."""
+    radius = max(min(radius, (x2 - x1) / 2, (y2 - y1) / 2), 0.5)
+    points = [
+        x1 + radius, y1, x2 - radius, y1, x2, y1, x2, y1 + radius,
+        x2, y2 - radius, x2, y2, x2 - radius, y2, x1 + radius, y2,
+        x1, y2, x1, y2 - radius, x1, y1 + radius, x1, y1,
+    ]
+    return canvas.create_polygon(points, smooth=True, splinesteps=14, **kwargs)
 
-    def __init__(self, parent, title: str = "", padding: int = 12, style: str = "Card.TFrame"):
-        super().__init__(parent, style=style, padding=padding)
+
+class Card(ttk.Frame):
+    """قاب سفید با گوشه‌های گرد و سایهٔ ملایم (ظاهر سه‌بعدی).
+
+    ساختار: یک Canvas پس‌زمینه که مستطیل گرد و سایه را می‌کشد و یک قاب داخلی
+    که محتوا داخل آن می‌نشیند. همهٔ صفحه‌ها فقط ``card.body`` را می‌شناسند، پس
+    این تغییر ظاهری هیچ محتوایی را جابه‌جا نمی‌کند.
+    """
+
+    PAD_X = 10
+    PAD_Y = 8
+    RADIUS = 14
+
+    def __init__(self, parent, title: str = "", padding: int = 12,
+                 style: str = "Card.TFrame"):
+        super().__init__(parent, style="TFrame", padding=0)
         self.style_name = style
-        self._title = ttk.Label(self, text=title, style="CardTitle.TLabel")
+        self.canvas = tk.Canvas(self, bg=COLORS["bg"], highlightthickness=0, bd=0,
+                                height=24)
+        self.canvas.pack(fill="both", expand=True)
+        self.inner = ttk.Frame(self.canvas, style=style, padding=padding)
+        self._window = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
+        self._title = ttk.Label(self.inner, text=title, style="CardTitle.TLabel")
         if title:
             self._title.pack(anchor="e", pady=(0, 8))
-        self.body = ttk.Frame(self, style=style)
+        self.body = ttk.Frame(self.inner, style=style)
         self.body.pack(fill="both", expand=True)
+        self.inner.bind("<Configure>", self._sync, add="+")
+        self.canvas.bind("<Configure>", self._sync, add="+")
+        self.after_idle(self._sync)
+
+    def _sync(self, _event=None):
+        try:
+            req_w = self.inner.winfo_reqwidth() + self.PAD_X * 2
+            req_h = self.inner.winfo_reqheight() + self.PAD_Y * 2
+            width = max(self.canvas.winfo_width(), req_w)
+            height = max(self.canvas.winfo_height(), req_h)
+            if int(self.canvas.cget("height")) != int(req_h):
+                self.canvas.configure(height=int(req_h))
+            self.canvas.itemconfigure(
+                self._window, width=max(width - self.PAD_X * 2, 20),
+                height=max(height - self.PAD_Y * 2, 20))
+            self.canvas.coords(self._window, self.PAD_X, self.PAD_Y)
+            self.canvas.delete("cardbg")
+            rounded_rect(self.canvas, 6, 7, width - 2, height - 2,
+                         self.RADIUS, fill="#c9d4e3", outline="", tags="cardbg")
+            rounded_rect(self.canvas, 1, 1, width - 7, height - 7,
+                         self.RADIUS, fill=COLORS["card"], outline="#e2e9f2",
+                         width=1, tags="cardbg")
+            self.canvas.tag_lower("cardbg")
+        except tk.TclError:
+            pass
 
     def set_title(self, text: str):
         self._title.configure(text=text)
@@ -86,15 +138,15 @@ class Card(ttk.Frame):
             self._title.pack(anchor="e", pady=(0, 8), before=self.body)
 
 
-class StatCard(ttk.Frame):
-    """کارت آمار داشبورد."""
+class StatCard(Card):
+    """کارت آمار داشبورد با همان قاب سه‌بعدی و گوشهٔ گرد."""
 
     def __init__(self, parent, title: str):
-        super().__init__(parent, style="Card.TFrame", padding=12)
-        ttk.Label(self, text=title, style="StatTitle.TLabel").pack(anchor="e")
-        self.value = ttk.Label(self, text="—", style="Stat.TLabel")
+        super().__init__(parent, padding=12)
+        ttk.Label(self.body, text=title, style="StatTitle.TLabel").pack(anchor="e")
+        self.value = ttk.Label(self.body, text="—", style="Stat.TLabel")
         self.value.pack(anchor="e", pady=(4, 0))
-        self.hint = ttk.Label(self, text="", style="CardMuted.TLabel")
+        self.hint = ttk.Label(self.body, text="", style="CardMuted.TLabel")
         self.hint.pack(anchor="e")
 
     def set(self, value: str, hint: str = "", color: Optional[str] = None):
@@ -733,7 +785,7 @@ class PartyPicker(ttk.Frame):
     def __init__(self, parent, store, fmt, kind: Optional[str] = None, width: int = 30,
                  on_pick: Optional[Callable[[Dict[str, Any]], None]] = None,
                  on_change: Optional[Callable[[Optional[Dict[str, Any]]], None]] = None,
-                 allow_free: bool = True):
+                 allow_free: bool = True, show_all: bool = False):
         super().__init__(parent, style="Card.TFrame")
         self.store = store
         self.fmt = fmt
@@ -741,6 +793,7 @@ class PartyPicker(ttk.Frame):
         self.on_pick = on_pick
         self.on_change = on_change
         self.allow_free = allow_free
+        self.show_all = bool(show_all)
         self.selected: Optional[Dict[str, Any]] = None
         self.matches: List[Dict[str, Any]] = []
         self._rows: Optional[List[Dict[str, Any]]] = None
@@ -842,8 +895,15 @@ class PartyPicker(ttk.Frame):
         exact = self._exact_row(text) if text else None
         self.selected = exact
         if not text:
-            self.matches = []
-            self._hide()
+            if self.show_all:
+                # در فرم خدمات/هزینه، با کلیک روی کادر همهٔ مشتریان و
+                # تأمین‌کنندگان باز می‌شوند تا از بین آن‌ها انتخاب شود.
+                self.matches = [{"party": row, "exact": False}
+                                for row in self._all_rows()[:30]]
+                self._show_popup(text, None)
+            else:
+                self.matches = []
+                self._hide()
             if self.on_change:
                 self.on_change(None)
             return

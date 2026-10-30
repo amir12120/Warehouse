@@ -14,7 +14,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from .. import VERSION
 from . import jalali, security
-from .db import DEFAULT_WAREHOUSE_NAME, SCHEMA_VERSION, Database, normalize_key
+from .db import (DEFAULT_WAREHOUSE_NAME, SCHEMA_VERSION, Database, backups_dir,
+                 normalize_key)
 from .ptext import (clean_display_name, format_num, normalize, normalize_name_key,
                     to_latin_digits)
 from .search import find_by_norm, has_exact, search_products
@@ -23,6 +24,15 @@ SETTING_DEFAULTS = {
     "shop_name": "فروشگاه موبایل امیر",
     "fa_digits": "1",          # نمایش اعداد فارسی
     "low_stock": "2",          # آستانهٔ هشدار کم‌موجودی
+    # پشتیبان خودکار هنگام بستن برنامه: مسیر خالی = پوشهٔ backups پیش‌فرض
+    "backup_on_close": "1",
+    "backup_dir": "",
+    "sound_startup": "1",
+    "sound_shutdown": "1",
+    # نمایش موبایلی روی شبکهٔ محلی (فقط خواندنی)
+    "lan_enabled": "0",
+    "lan_port": "8765",
+    "lan_token": "",
 }
 
 # روش ارزش‌گذاری انبار (مثل ERPNext): میانگین متحرک یا اولین ورود، اولین خروج
@@ -36,12 +46,15 @@ CASH_KINDS = {"expense": "هزینه", "service": "خدمت"}
 PARTY_KINDS = {"customer": "مشتری", "supplier": "تأمین‌کننده",
                "both": "مشتری و تأمین‌کننده"}
 PAYMENT_METHODS = {"cash": "نقدی", "card": "کارت‌خوان",
-                   "transfer": "کارت به کارت / حواله", "other": "سایر"}
+                   "transfer": "کارت به کارت / حواله", "cheque": "چک",
+                   "other": "سایر"}
 PAYMENT_SOURCES = {"invoice": "همراه فاکتور", "receive": "دریافت از مشتری",
                    "pay": "پرداخت به تأمین‌کننده",
                    "pay_customer": "پرداخت به مشتری",
                    "deposit": "واریز به صندوق",
                    "withdraw": "برداشت از صندوق", "settled": "تسویهٔ قبلی",
+                   "return": "تسویهٔ برگشت کالا",
+                   "cheque": "وصول چک",
                    "manual": "ثبت دستی"}
 
 # دسته‌های پیشنهادی؛ کاربر هر عنوان دیگری هم می‌تواند بنویسد
@@ -58,11 +71,19 @@ def categories_for(kind: str) -> tuple:
 
 # ---------------------------------------------------------------- شمارهٔ اسناد
 # پیش‌شمارهٔ اسناد: خرید، فروش، هزینه و خدمت — هر نوع شماره‌گذاری جداگانه دارد
-INVOICE_PREFIXES = {"buy": "خرید", "sell": "فروش", "expense": "هزینه", "service": "خدمت"}
+INVOICE_PREFIXES = {"buy": "خرید", "sell": "فروش", "expense": "هزینه",
+                    "service": "خدمت", "sell_return": "برگشت‌فروش",
+                    "buy_return": "برگشت‌خرید"}
 
-# جدولی که هر نوع سند در آن ذخیره می‌شود
+# جدولی که هر نوع سند در آن ذخیره می‌شود؛ ستون شمارهٔ اسناد برگشتی جداست.
 _INVOICE_TABLES = {"buy": "invoices", "sell": "invoices",
-                   "expense": "cash_entries", "service": "cash_entries"}
+                   "expense": "cash_entries", "service": "cash_entries",
+                   "sell_return": "returns", "buy_return": "returns"}
+_NUMBER_COLUMNS = {"returns": "return_no"}
+
+RETURN_KINDS = {"sell_return": "برگشت از فروش", "buy_return": "برگشت از خرید"}
+CHEQUE_STATUSES = {"open": "در جریان", "cleared": "وصول شد",
+                   "returned": "برگشتی", "canceled": "ابطال"}
 
 
 class StoreError(Exception):
@@ -162,10 +183,12 @@ class Store:
             seq = int(self.db.meta_value(key, 0) or 0)
         except (TypeError, ValueError):
             seq = 0
+        number_column = _NUMBER_COLUMNS.get(table, "invoice_no")
         while True:
             seq += 1
             candidate = self._format_invoice_no(kind, jy, seq)
-            row = self._x(f"SELECT 1 FROM {table} WHERE invoice_no=?", (candidate,)).fetchone()
+            row = self._x(f"SELECT 1 FROM {table} WHERE {number_column}=?",
+                          (candidate,)).fetchone()
             if not row:
                 break
         self._x("INSERT INTO meta(key, value) VALUES(?, ?) "
@@ -177,10 +200,11 @@ class Store:
         table = _INVOICE_TABLES.get(kind)
         if not table:
             return []
+        number_column = _NUMBER_COLUMNS.get(table, "invoice_no")
         rows = self.db.query(
-            f"SELECT invoice_no FROM {table} WHERE invoice_no<>'' "
+            f"SELECT {number_column} AS no FROM {table} WHERE {number_column}<>'' "
             "ORDER BY id DESC LIMIT ?", (int(limit),))
-        return [str(r["invoice_no"]) for r in rows]
+        return [str(r["no"]) for r in rows]
 
     # ------------------------------------------------------------ تنظیمات
     def setting(self, key: str, default: str | None = None) -> str:
@@ -898,6 +922,8 @@ class Store:
         services = [dict(r) for r in self.db.query(
             "SELECT party, party_norm, amount, cash_amount, gdate FROM cash_entries "
             "WHERE kind='service' AND TRIM(party)<>''")]
+        returns = [dict(r) for r in self.db.query(
+            "SELECT party, party_norm, kind, total, gdate FROM returns")]
         data: Dict[str, Dict[str, Any]] = {}
 
         def slot(norm: str, name: str) -> Dict[str, Any]:
@@ -907,6 +933,7 @@ class Store:
                        "kind": "both", "opening_balance": 0, "sell": 0, "buy": 0,
                        "paid_in": 0, "paid_out": 0, "invoice_count": 0,
                        "payment_count": 0, "service_due": 0, "service_count": 0,
+                       "sell_return": 0, "buy_return": 0, "return_count": 0,
                        "last_gdate": "", "archived": 0}
                 data[norm] = row
             elif name and (not row["name"] or len(name) > len(row["name"])):
@@ -959,12 +986,33 @@ class Store:
             item["service_count"] = int(item["service_count"]) + 1
             item.setdefault("inferred_kind", "customer")
             item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
+        for row in returns:
+            name = self._clean_party_name(row["party"])
+            norm = str(row["party_norm"] or "") or normalize_key(name)
+            if not norm:
+                continue
+            item = slot(norm, name)
+            amount = int(row["total"] or 0)
+            if row["kind"] == "sell_return":
+                item["sell_return"] += amount
+                inferred = "customer"
+            else:
+                item["buy_return"] += amount
+                inferred = "supplier"
+            item["return_count"] += 1
+            if item.get("inferred_kind") and item["inferred_kind"] != inferred:
+                item["inferred_kind"] = "both"
+            else:
+                item.setdefault("inferred_kind", inferred)
+            item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
 
         out: List[Dict[str, Any]] = []
         for norm, item in data.items():
             balance = (int(item["opening_balance"]) + int(item["sell"])
                        - int(item["buy"]) - int(item["paid_in"]) + int(item["paid_out"])
-                       + int(item.get("service_due") or 0))
+                       + int(item.get("service_due") or 0)
+                       - int(item.get("sell_return") or 0)
+                       + int(item.get("buy_return") or 0))
             item["balance"] = balance
             item["receivable"] = max(balance, 0)
             item["payable"] = max(-balance, 0)
@@ -1045,6 +1093,9 @@ class Store:
                 "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
                 "WHERE kind='service' AND party_norm=? AND gdate<?",
                 (norm, from_iso), 0))
+            prior += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN kind='buy_return' THEN total ELSE -total END), 0) "
+                "FROM returns WHERE party_norm=? AND gdate<?", (norm, from_iso), 0))
 
         entries: List[Dict[str, Any]] = []
         invoice_sql = ("SELECT id, kind, total, discount, shipping, paid, gdate, jdate, "
@@ -1075,6 +1126,41 @@ class Store:
                 "shipping": int(row["shipping"] or 0),
                 "paid": int(row["paid"] or 0),
                 "items": items_map.get(invoice_id, []),
+            })
+
+        return_sql = ("SELECT id, kind, total, refund, gdate, jdate, return_no, note "
+                      "FROM returns WHERE party_norm=?")
+        return_params: List[Any] = [norm]
+        if from_iso:
+            return_sql += " AND gdate>=?"
+            return_params.append(from_iso)
+        if to_iso:
+            return_sql += " AND gdate<=?"
+            return_params.append(to_iso)
+        return_rows = self.db.query(return_sql, tuple(return_params))
+        return_items = self._return_items_map([int(r["id"]) for r in return_rows])
+        for row in return_rows:
+            is_sell_return = row["kind"] == "sell_return"
+            amount = int(row["total"] or 0)
+            refund = int(row["refund"] or 0)
+            bits = [RETURN_KINDS.get(str(row["kind"]), "برگشت")]
+            if refund:
+                bits.append(f"تسویهٔ نقدی {format_num(refund, fa=False)}")
+            if row["note"]:
+                bits.append(str(row["note"]))
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "return",
+                "kind_label": RETURN_KINDS.get(str(row["kind"]), "برگشت"),
+                "title": (("برگشت از فروش" if is_sell_return else "برگشت از خرید")
+                          + " — شمارهٔ " + str(row["return_no"] or "—")),
+                "ref": str(row["return_no"] or ""),
+                "debit": 0 if is_sell_return else amount,
+                "credit": amount if is_sell_return else 0,
+                "note": " — ".join(bits),
+                "return_id": int(row["id"]),
+                "refund": refund,
+                "items": return_items.get(int(row["id"]), []),
             })
 
         pay_sql = ("SELECT id, direction, amount, gdate, jdate, source, method, "
@@ -1168,6 +1254,8 @@ class Store:
         invoice_total = sum(int(e["debit"]) + int(e["credit"]) for e in entries
                             if e["kind"] == "invoice")
         service_total = sum(int(e["debit"]) for e in entries if e["kind"] == "service")
+        return_total = sum(int(e["debit"]) + int(e["credit"]) for e in entries
+                           if e["kind"] == "return")
         receipt_total = sum(int(e["credit"]) for e in entries
                             if e["kind"] in ("payment", "service"))
         payment_total = sum(int(e["debit"]) for e in entries if e["kind"] == "payment")
@@ -1175,7 +1263,29 @@ class Store:
                 "rows": entries, "debit_total": debit_total, "credit_total": credit_total,
                 "from_iso": from_iso, "to_iso": to_iso, "label": label,
                 "invoice_total": invoice_total, "service_total": service_total,
+                "return_total": return_total,
                 "receipt_total": receipt_total, "payment_total": payment_total}
+
+    def _return_items_map(self, return_ids: Sequence[int]) \
+            -> Dict[int, List[Dict[str, Any]]]:
+        """اقلام هر سند برگشت (برای گردش حساب و چاپ)."""
+        ids = [int(i) for i in return_ids]
+        if not ids:
+            return {}
+        marks = ",".join("?" for _ in ids)
+        rows = self.db.query(
+            "SELECT l.return_id, l.qty, l.unit_price, l.total, p.name AS product_name "
+            "FROM return_lines l JOIN products p ON p.id=l.product_id "
+            f"WHERE l.return_id IN ({marks}) ORDER BY l.id", tuple(ids))
+        out: Dict[int, List[Dict[str, Any]]] = {}
+        for row in rows:
+            out.setdefault(int(row["return_id"]), []).append({
+                "product_name": str(row["product_name"] or ""),
+                "qty": int(row["qty"] or 0),
+                "unit_price": int(row["unit_price"] or 0),
+                "total": int(row["total"] or 0),
+            })
+        return out
 
     def _invoice_items_map(self, invoice_ids: Sequence[int]) \
             -> Dict[int, List[Dict[str, Any]]]:
@@ -1328,6 +1438,14 @@ class Store:
             raise StoreError(
                 "این پرداخت به یک فاکتور گره خورده است. برای تغییر آن، همان فاکتور را "
                 "ویرایش کن یا مبلغ دریافتی/پرداختی را در فرم فاکتور اصلاح کن.")
+        if row["source"] == "return":
+            raise StoreError(
+                "این پرداخت مربوط به سند برگشت کالاست. برای تغییر مبلغ برگشتی، "
+                "سند برگشت را حذف و دوباره ثبت کن.")
+        if row["source"] == "cheque":
+            raise StoreError(
+                "این پرداخت از وصول چک ساخته شده است. وضعیت چک را در صفحهٔ «چک‌ها» "
+                "تغییر بده تا سند صندوق هم اصلاح شود.")
         with self._tx():
             invoice_id = row.get("invoice_id")
             self._x("DELETE FROM payments WHERE id=?", (int(payment_id),))
@@ -1347,6 +1465,12 @@ class Store:
             raise StoreError(
                 "این گردش همراه یک فاکتور ثبت شده است؛ برای اصلاحش همان فاکتور را "
                 "ویرایش کن یا مبلغ دریافتی/پرداختی را در فرم فاکتور درست کن.")
+        if row["source"] == "return":
+            raise StoreError("این گردش مربوط به برگشت کالاست و از همان صفحه قابل "
+                             "اصلاح نیست؛ سند برگشت را حذف و دوباره ثبت کن.")
+        if row["source"] == "cheque":
+            raise StoreError("این گردش از وصول چک ساخته شده است؛ وضعیت چک را "
+                             "در صفحهٔ «چک‌ها» تغییر بده.")
         try:
             value = int(amount or 0)
         except (TypeError, ValueError):
@@ -2903,6 +3027,494 @@ class Store:
         return {"kind": inv["kind"], "jdate": inv["jdate"], "total": inv["total"],
                 "invoice_no": inv["invoice_no"], "products": len(affected)}
 
+    # -------------------------------------------------- برگشت از فروش / خرید
+    def add_return(self, kind: str, items: Sequence[Dict[str, Any]], jy: int, jm: int,
+                   jd: int, party: str = "", note: str = "", refund: int = 0,
+                   warehouse_id: Optional[int] = None,
+                   original_invoice_id: Optional[int] = None,
+                   return_no: str = "", allow_negative: bool = False) -> Dict[str, Any]:
+        """ثبت سند برگشت از فروش یا خرید.
+
+        برگشت از فروش: کالا به انبار برمی‌گردد، موجودی زیاد می‌شود، سود همان ماه
+        به اندازهٔ سود برگشتی کم می‌شود و حساب مشتری بستانکار می‌گردد. اگر بخشی
+        از پول نقداً پس داده شود، همان مبلغ از صندوق خارج می‌شود.
+
+        برگشت از خرید: کالا از انبار خارج و به تأمین‌کننده برمی‌گردد و حساب او
+        بدهکار (طلب ما) می‌شود؛ پول دریافتی از او به صندوق برمی‌گردد.
+        """
+        if kind not in RETURN_KINDS:
+            raise StoreError("نوع برگشت باید «برگشت از فروش» یا «برگشت از خرید» باشد.")
+        if not items:
+            raise StoreError("سند برگشت هیچ سطری ندارد.")
+        is_sell_return = kind == "sell_return"
+        wh_id = self.resolve_warehouse_id(warehouse_id)
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+
+        original_lines: Dict[int, Dict[str, Any]] = {}
+        if original_invoice_id:
+            original = self.invoice(int(original_invoice_id))
+            expected = "sell" if is_sell_return else "buy"
+            if not original or str(original.get("kind")) != expected:
+                raise StoreError("فاکتور مبدأ با نوع برگشت هم‌خوان نیست.")
+            for line in self.invoice_lines(int(original_invoice_id)):
+                original_lines.setdefault(int(line["product_id"]), dict(line))
+
+        prepared: List[Dict[str, Any]] = []
+        total = 0
+        total_cost = 0
+        profit_total = 0
+        needed: Dict[int, int] = {}
+        for item in items:
+            pid = item.get("product_id")
+            qty = int(item.get("qty") or 0)
+            price = int(item.get("unit_price") or 0)
+            if not pid:
+                raise StoreError("برای برگشت باید کالا از فهرست انبار انتخاب شود.")
+            if qty <= 0:
+                raise StoreError("تعداد برگشت باید بزرگ‌تر از صفر باشد.")
+            if price < 0:
+                raise StoreError("قیمت برگشت نمی‌تواند منفی باشد.")
+            prod = self.product(int(pid))
+            if not prod:
+                raise StoreError("کالای انتخاب‌شده در انبار پیدا نشد.")
+            if not is_sell_return:
+                needed[int(pid)] = needed.get(int(pid), 0) + qty
+            source = original_lines.get(int(pid))
+            if is_sell_return:
+                cost = int(source.get("unit_cost") or 0) if source else int(prod["avg_cost"] or 0)
+                line_profit = -((price - cost) * qty)
+            else:
+                cost = (int(source.get("unit_price") or 0) if source
+                        else int(prod["avg_cost"] or 0))
+                line_profit = 0
+            prepared.append({"product_id": int(pid), "qty": qty, "unit_price": price,
+                             "unit_cost": cost, "total": qty * price,
+                             "profit": line_profit, "name": prod["name"]})
+            total += qty * price
+            total_cost += cost * qty
+            profit_total += line_profit
+
+        if not is_sell_return and not allow_negative:
+            problems = []
+            for pid, qty in needed.items():
+                wh_qty = int(self.stock_in_warehouse(pid, wh_id)["qty"])
+                if wh_qty < qty:
+                    prod = self.product(pid) or {}
+                    problems.append({"name": prod.get("name", ""), "qty": qty,
+                                     "stock": wh_qty})
+            if problems:
+                raise InsufficientStock(problems)
+
+        try:
+            refund_value = int(refund or 0)
+        except (TypeError, ValueError):
+            raise StoreError("مبلغ برگشتی باید عدد باشد.")
+        if refund_value < 0:
+            raise StoreError("مبلغ برگشتی نمی‌تواند منفی باشد.")
+        if refund_value > total:
+            raise StoreError(
+                f"مبلغ برگشتی ({format_num(refund_value, fa=False)} تومان) از جمع سند "
+                f"({format_num(total, fa=False)} تومان) بیشتر است.")
+
+        with self._tx():
+            number = (to_latin_digits(return_no.strip())
+                      or self._allocate_invoice_no(kind, jy))
+            party_clean = self._clean_party_name(party)
+            party_norm = normalize_key(party_clean)
+            cur = self._x(
+                "INSERT INTO returns(kind, original_invoice_id, gdate, jdate, jyear, "
+                "jmonth, party, party_norm, return_no, note, total, total_cost, profit, "
+                "refund, warehouse_id) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (kind, int(original_invoice_id) if original_invoice_id else None,
+                 gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(),
+                 total, total_cost, profit_total, refund_value, wh_id))
+            return_id = int(cur.lastrowid)
+            if party_clean:
+                self._ensure_party(party_clean, "customer" if is_sell_return else "supplier")
+            payment_id = None
+            if refund_value > 0:
+                direction = "out" if is_sell_return else "in"
+                payment_no = self._allocate_payment_no(direction, jy)
+                pay_cur = self._x(
+                    "INSERT INTO payments(direction, amount, gdate, jdate, jyear, jmonth, "
+                    "party, party_norm, invoice_id, source, method, cash_effect, invoice_no, "
+                    "note) VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL, 'return', 'cash', 1, ?, ?)",
+                    (direction, refund_value, gdate, jdate, jy, jm, party_clean, party_norm,
+                     payment_no,
+                     ("برگشت پول به مشتری — " if is_sell_return
+                      else "دریافت از تأمین‌کننده — ") + (note.strip() or number)))
+                payment_id = int(pay_cur.lastrowid)
+                self._x("UPDATE returns SET payment_id=? WHERE id=?",
+                        (payment_id, return_id))
+
+            for row in prepared:
+                self._x(
+                    "INSERT INTO return_lines(return_id, product_id, qty, unit_price, "
+                    "unit_cost, total, profit) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (return_id, row["product_id"], row["qty"], row["unit_price"],
+                     row["unit_cost"], row["total"], row["profit"]))
+                self._x(
+                    "INSERT INTO movements(product_id, kind, qty_delta, unit_price, "
+                    "unit_cost, gdate, jdate, jyear, jmonth, invoice_id, adjust_id, "
+                    "return_id, note, warehouse_id) "
+                    "VALUES(?, 'adjust', ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
+                    (row["product_id"],
+                     row["qty"] if is_sell_return else -row["qty"],
+                     row["unit_price"], row["unit_cost"], gdate, jdate, jy, jm,
+                     return_id,
+                     ("برگشت از فروش — " if is_sell_return else "برگشت از خرید — ")
+                     + (party_clean or number), wh_id))
+                self._recalc_with(int(row["product_id"]))
+            self._invalidate()
+        return {"return_id": return_id, "return_no": number, "kind": kind,
+                "kind_label": RETURN_KINDS[kind], "total": total,
+                "total_cost": total_cost, "profit": profit_total,
+                "refund": refund_value, "due": total - refund_value,
+                "party": party_clean, "jdate": jdate, "lines": len(prepared),
+                "payment_id": payment_id, "warehouse_id": wh_id,
+                "month": self.month_totals(jy, jm)}
+
+    def return_doc(self, return_id: int) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM returns WHERE id=?", (int(return_id),))
+        if not row:
+            return None
+        d = dict(row)
+        d["kind_label"] = RETURN_KINDS.get(d["kind"], d["kind"])
+        return d
+
+    def return_lines(self, return_id: int) -> List[Dict[str, Any]]:
+        rows = self.db.query(
+            "SELECT l.*, p.name AS product_name, p.brand AS brand, p.category AS category "
+            "FROM return_lines l JOIN products p ON p.id=l.product_id "
+            "WHERE l.return_id=? ORDER BY l.id", (int(return_id),))
+        return [dict(r) for r in rows]
+
+    def list_returns(self, kind: Optional[str] = None, from_iso: Optional[str] = None,
+                     to_iso: Optional[str] = None, text: str = "",
+                     limit: int = 400) -> List[Dict[str, Any]]:
+        sql = ("SELECT r.*, (SELECT COUNT(*) FROM return_lines l WHERE l.return_id=r.id) "
+               "AS lines FROM returns r WHERE 1=1")
+        params: List[Any] = []
+        if kind in RETURN_KINDS:
+            sql += " AND r.kind=?"
+            params.append(kind)
+        if from_iso:
+            sql += " AND r.gdate>=?"
+            params.append(from_iso)
+        if to_iso:
+            sql += " AND r.gdate<=?"
+            params.append(to_iso)
+        needle = normalize(text)
+        if needle:
+            sql += (" AND (r.party LIKE ? OR r.return_no LIKE ? OR r.jdate LIKE ? "
+                    "OR r.note LIKE ? OR EXISTS (SELECT 1 FROM return_lines l "
+                    "JOIN products p ON p.id=l.product_id WHERE l.return_id=r.id "
+                    "AND p.norm LIKE ?))")
+            params.extend([f"%{text}%"] * 4 + [f"%{needle}%"])
+        sql += " ORDER BY r.gdate DESC, r.id DESC LIMIT ?"
+        params.append(int(limit))
+        rows = [dict(r) for r in self.db.query(sql, tuple(params))]
+        for row in rows:
+            row["kind_label"] = RETURN_KINDS.get(row["kind"], row["kind"])
+            row["remaining"] = int(row.get("total") or 0) - int(row.get("refund") or 0)
+        return rows
+
+    def delete_return(self, return_id: int) -> Dict[str, Any]:
+        """حذف سند برگشت و برگرداندن دقیق موجودی، سود و حساب طرف حساب."""
+        ret = self.return_doc(return_id)
+        if not ret:
+            raise StoreError("سند برگشت پیدا نشد.")
+        with self._tx():
+            affected = [int(r["product_id"]) for r in self._x(
+                "SELECT DISTINCT product_id FROM movements WHERE return_id=?",
+                (int(return_id),)).fetchall()]
+            self._x("DELETE FROM movements WHERE return_id=?", (int(return_id),))
+            self._x("DELETE FROM return_lines WHERE return_id=?", (int(return_id),))
+            payment_id = ret.get("payment_id")
+            if payment_id:
+                self._x("DELETE FROM payments WHERE id=?", (int(payment_id),))
+            self._x("DELETE FROM returns WHERE id=?", (int(return_id),))
+            for pid in affected:
+                self._recalc_with(pid)
+        return {"kind": ret["kind"], "kind_label": ret["kind_label"],
+                "return_no": ret["return_no"], "total": ret["total"],
+                "products": len(affected),
+                "month": self.month_totals(int(ret["jyear"]), int(ret["jmonth"]))}
+
+    # -------------------------------------------------- دفتر چک
+    def add_cheque(self, direction: str, amount, jy: int, jm: int, jd: int,
+                   party: str = "", bank: str = "", serial: str = "",
+                   note: str = "") -> Dict[str, Any]:
+        """ثبت چک دریافتی (in) یا پرداختی (out) با تاریخ سررسید شمسی."""
+        if direction not in ("in", "out"):
+            raise StoreError("نوع چک باید دریافتی یا پرداختی باشد.")
+        try:
+            value = int(amount or 0)
+        except (TypeError, ValueError):
+            raise StoreError("مبلغ چک باید عدد باشد.")
+        if value <= 0:
+            raise StoreError("مبلغ چک باید بزرگ‌تر از صفر باشد.")
+        party_clean = self._clean_party_name(party)
+        if not party_clean:
+            raise StoreError("برای چک، نام طرف حساب را بنویسید.")
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+        with self._tx():
+            cur = self._x(
+                "INSERT INTO cheques(direction, party, party_norm, amount, gdate, jdate, "
+                "jyear, jmonth, bank, serial, status, note) "
+                "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'open', ?)",
+                (direction, party_clean, normalize_key(party_clean), value, gdate, jdate,
+                 jy, jm, bank.strip(), serial.strip(), note.strip()))
+            cheque_id = int(cur.lastrowid)
+            self._ensure_party(party_clean, "customer" if direction == "in" else "supplier")
+        return self.cheque(cheque_id) or {}
+
+    def cheque(self, cheque_id: int) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM cheques WHERE id=?", (int(cheque_id),))
+        if not row:
+            return None
+        d = dict(row)
+        d["status_label"] = CHEQUE_STATUSES.get(d["status"], d["status"])
+        d["direction_label"] = "دریافتی از مشتری" if d["direction"] == "in" else "پرداختی به تأمین‌کننده"
+        return d
+
+    def update_cheque(self, cheque_id: int, direction: str, amount, jy: int, jm: int,
+                      jd: int, party: str = "", bank: str = "", serial: str = "",
+                      note: str = "") -> Dict[str, Any]:
+        existing = self.cheque(cheque_id)
+        if not existing:
+            raise StoreError("چک پیدا نشد.")
+        if str(existing.get("status")) == "cleared":
+            raise StoreError("چک وصول‌شده قابل ویرایش نیست؛ اول وضعیت را به «در جریان» "
+                             "برگردان تا سند صندوقش هم برداشته شود.")
+        if direction not in ("in", "out"):
+            raise StoreError("نوع چک باید دریافتی یا پرداختی باشد.")
+        try:
+            value = int(amount or 0)
+        except (TypeError, ValueError):
+            raise StoreError("مبلغ چک باید عدد باشد.")
+        if value <= 0:
+            raise StoreError("مبلغ چک باید بزرگ‌تر از صفر باشد.")
+        party_clean = self._clean_party_name(party)
+        if not party_clean:
+            raise StoreError("برای چک، نام طرف حساب را بنویسید.")
+        gdate = jalali.gregorian_str_of(jy, jm, jd)
+        jdate = jalali.format_j(jy, jm, jd)
+        self.db.execute(
+            "UPDATE cheques SET direction=?, party=?, party_norm=?, amount=?, gdate=?, "
+            "jdate=?, jyear=?, jmonth=?, bank=?, serial=?, note=? WHERE id=?",
+            (direction, party_clean, normalize_key(party_clean), value, gdate, jdate,
+             jy, jm, bank.strip(), serial.strip(), note.strip(), int(cheque_id)))
+        self._ensure_party(party_clean, "customer" if direction == "in" else "supplier")
+        return self.cheque(cheque_id) or {}
+
+    def set_cheque_status(self, cheque_id: int, status: str) -> Dict[str, Any]:
+        """تغییر وضعیت چک؛ با «وصول شد» دریافت/پرداخت واقعی در صندوق ساخته می‌شود."""
+        if status not in CHEQUE_STATUSES:
+            raise StoreError("وضعیت چک نامعتبر است.")
+        cheque = self.cheque(cheque_id)
+        if not cheque:
+            raise StoreError("چک پیدا نشد.")
+        old_status = str(cheque.get("status"))
+        if old_status == status:
+            return {"cheque": cheque, "payment": None, "changed": False}
+        today = jalali.today()
+        with self._tx():
+            payment_id = cheque.get("payment_id")
+            if payment_id and status != "cleared":
+                self._x("DELETE FROM payments WHERE id=?", (int(payment_id),))
+                payment_id = None
+            if status == "cleared" and not payment_id:
+                direction = "in" if cheque["direction"] == "in" else "out"
+                payment_no = self._allocate_payment_no(direction, today[0])
+                gdate = jalali.gregorian_str_of(*today)
+                jdate = jalali.format_j(*today)
+                cur = self._x(
+                    "INSERT INTO payments(direction, amount, gdate, jdate, jyear, jmonth, "
+                    "party, party_norm, invoice_id, source, method, cash_effect, invoice_no, "
+                    "note) VALUES(?, ?, ?, ?, ?, ?, ?, ?, NULL, 'cheque', 'cheque', 1, ?, ?)",
+                    (direction, int(cheque["amount"]), gdate, jdate, today[0], today[1],
+                     cheque["party"], normalize_key(cheque["party"]), payment_no,
+                     ("وصول چک " + str(cheque.get("serial") or ""))
+                     + (" — " + cheque.get("bank", "") if cheque.get("bank") else "")))
+                payment_id = int(cur.lastrowid)
+            cleared_gdate = jalali.gregorian_str_of(*jalali.today()) if status == "cleared" else ""
+            self._x("UPDATE cheques SET status=?, payment_id=?, cleared_gdate=? WHERE id=?",
+                    (status, payment_id, cleared_gdate, int(cheque_id)))
+        return {"cheque": self.cheque(cheque_id) or cheque, "payment_id": payment_id,
+                "changed": True}
+
+    def list_cheques(self, status: Optional[str] = None, text: str = "",
+                     limit: int = 500) -> List[Dict[str, Any]]:
+        sql = "SELECT * FROM cheques WHERE 1=1"
+        params: List[Any] = []
+        if status in CHEQUE_STATUSES:
+            sql += " AND status=?"
+            params.append(status)
+        sql += " ORDER BY CASE WHEN status='open' THEN 0 ELSE 1 END, gdate, id DESC LIMIT ?"
+        params.append(int(limit))
+        rows = [dict(r) for r in self.db.query(sql, tuple(params))]
+        needle = normalize(text)
+        if needle:
+            rows = [r for r in rows
+                    if any(needle in normalize(r.get(k, ""))
+                           for k in ("party", "bank", "serial", "note"))]
+        today = jalali.gdate_today_iso()
+        today_date = jalali.parse_g(today)
+        for row in rows:
+            row["status_label"] = CHEQUE_STATUSES.get(row["status"], row["status"])
+            row["direction_label"] = ("دریافتی" if row["direction"] == "in"
+                                      else "پرداختی")
+            row["overdue"] = bool(row["status"] == "open" and row["gdate"] < today)
+            try:
+                delta = (jalali.parse_g(str(row["gdate"])) - today_date).days
+            except Exception:
+                delta = 0
+            row["days_left"] = delta
+            row["due_label"] = ("سررسید گذشته" if delta < 0 else
+                                ("امروز" if delta == 0 else f"{delta} روز مانده"))
+        return rows
+
+    def delete_cheque(self, cheque_id: int) -> Dict[str, Any]:
+        cheque = self.cheque(cheque_id)
+        if not cheque:
+            raise StoreError("چک پیدا نشد.")
+        if cheque.get("payment_id"):
+            raise StoreError("این چک وصول شده و سند صندوق دارد؛ اول وضعیتش را "
+                             "«در جریان» کن، بعد حذفش کن.")
+        self.db.execute("DELETE FROM cheques WHERE id=?", (int(cheque_id),))
+        return cheque
+
+    def cheque_reminders(self, days: int = 7) -> List[Dict[str, Any]]:
+        """چک‌های در جریانِ سررسیدشده یا نزدیک سررسید (برای یادآوری)."""
+        from datetime import date, timedelta
+        target = (date.today() + timedelta(days=max(int(days), 0))).isoformat()
+        rows = [r for r in self.list_cheques(status="open")
+                if str(r.get("gdate") or "") <= target]
+        today = date.today()
+        for row in rows:
+            try:
+                delta = (date.fromisoformat(str(row["gdate"])) - today).days
+            except (ValueError, TypeError):
+                delta = 0
+            row["days_left"] = delta
+            row["due_label"] = ("سررسید گذشته" if delta < 0 else
+                                ("امروز" if delta == 0 else f"{delta} روز مانده"))
+        return rows
+
+    def debt_reminders(self, min_days: int = 0) -> List[Dict[str, Any]]:
+        """مشتریان بدهکار با متن آمادهٔ یادآوری (پیامک/واتساپ)."""
+        rows = []
+        shop = self.shop_name() or "فروشگاه"
+        today = jalali.gdate_today_iso()
+        for party in self.party_balances(only="receivable"):
+            phone = str(party.get("phone") or "")
+            last = str(party.get("last_gdate") or "")
+            days = 0
+            if last:
+                try:
+                    days = (jalali.parse_g(today) - jalali.parse_g(last)).days
+                except Exception:
+                    days = 0
+            if min_days and days < int(min_days):
+                continue
+            amount = int(party["balance"])
+            rows.append({
+                **party, "balance": amount, "days_since": days, "phone": phone,
+                "message": (f"سلام {party['name']} عزیز،\n"
+                            f"ماندهٔ حساب شما در {shop} مبلغ "
+                            f"{format_num(amount, fa=False)} تومان است.\n"
+                            "لطفاً در اولین فرصت تسویه فرمایید. با تشکر"),
+            })
+        rows.sort(key=lambda r: (-int(r["days_since"]), -int(r["balance"])))
+        return rows
+
+    # -------------------------------------------------- گزارش سود روزانه/هفتگی
+    def daily_profit_series(self, days: int = 30, end_iso: Optional[str] = None) -> List[Dict[str, Any]]:
+        """سود خالص هر روز: سود فروش کالا − سود برگشتی + خدمات − هزینه."""
+        from datetime import date, timedelta
+        days = max(1, min(int(days), 366))
+        end = jalali.parse_g(end_iso) if end_iso else date.today()
+        start = end - timedelta(days=days - 1)
+        start_iso, end_text = start.isoformat(), end.isoformat()
+        bucket: Dict[str, Dict[str, Any]] = {}
+        cursor = start
+        while cursor <= end:
+            iso = cursor.isoformat()
+            bucket[iso] = {"gdate": iso, "sell_total": 0, "profit": 0,
+                           "return_total": 0, "return_profit": 0,
+                           "service": 0, "expense": 0, "invoices": 0}
+            cursor += timedelta(days=1)
+        for row in self.db.query(
+                "SELECT gdate, COALESCE(SUM(total),0) AS total, "
+                "COALESCE(SUM(profit),0) AS profit, COUNT(*) AS n FROM invoices "
+                "WHERE kind='sell' AND gdate>=? AND gdate<=? GROUP BY gdate",
+                (start_iso, end_text)):
+            slot = bucket.get(str(row["gdate"]))
+            if slot:
+                slot["sell_total"] += int(row["total"] or 0)
+                slot["profit"] += int(row["profit"] or 0)
+                slot["invoices"] += int(row["n"] or 0)
+        for row in self.db.query(
+                "SELECT gdate, COALESCE(SUM(total),0) AS total, "
+                "COALESCE(SUM(profit),0) AS profit FROM returns "
+                "WHERE kind='sell_return' AND gdate>=? AND gdate<=? GROUP BY gdate",
+                (start_iso, end_text)):
+            slot = bucket.get(str(row["gdate"]))
+            if slot:
+                slot["return_total"] += int(row["total"] or 0)
+                slot["return_profit"] += int(row["profit"] or 0)
+        for row in self.db.query(
+                "SELECT gdate, "
+                "COALESCE(SUM(CASE WHEN kind='service' THEN amount END),0) AS service, "
+                "COALESCE(SUM(CASE WHEN kind='expense' THEN amount END),0) AS expense "
+                "FROM cash_entries WHERE gdate>=? AND gdate<=? GROUP BY gdate",
+                (start_iso, end_text)):
+            slot = bucket.get(str(row["gdate"]))
+            if slot:
+                slot["service"] += int(row["service"] or 0)
+                slot["expense"] += int(row["expense"] or 0)
+        out: List[Dict[str, Any]] = []
+        for iso in sorted(bucket):
+            slot = bucket[iso]
+            slot["profit"] += slot["return_profit"]
+            slot["net_profit"] = (int(slot["profit"]) + int(slot["service"])
+                                  - int(slot["expense"]))
+            jy, jm, jd = jalali.to_jalali(jalali.parse_g(iso))
+            slot["jdate"] = jalali.format_j(jy, jm, jd)
+            slot["label"] = jalali.format_j(jy, jm, jd, fa=False)
+            slot["weekday"] = jalali.weekday_name(jy, jm, jd)
+            out.append(slot)
+        return out
+
+    def weekly_profit_series(self, weeks: int = 12,
+                             end_iso: Optional[str] = None) -> List[Dict[str, Any]]:
+        """سود خالص هفتگی (هفته‌های کامل هفت‌روزه، از قدیم به جدید)."""
+        weeks = max(1, min(int(weeks), 104))
+        days = self.daily_profit_series(weeks * 7, end_iso=end_iso)
+        out = []
+        for index in range(weeks):
+            chunk_start = len(days) - (weeks - index) * 7
+            chunk = days[chunk_start:chunk_start + 7]
+            if not chunk:
+                continue
+            item = {"start": chunk[0]["gdate"], "end": chunk[-1]["gdate"],
+                    "jdate_start": chunk[0]["jdate"], "jdate_end": chunk[-1]["jdate"],
+                    "label": f"{chunk[0]['jdate']} تا {chunk[-1]['jdate']}",
+                    "sell_total": 0, "profit": 0, "return_total": 0,
+                    "service": 0, "expense": 0, "invoices": 0}
+            for day in chunk:
+                for key in ("sell_total", "profit", "return_total", "service",
+                            "expense", "invoices"):
+                    item[key] += int(day.get(key) or 0)
+            item["net_profit"] = (int(item["profit"]) + int(item["service"])
+                                  - int(item["expense"]))
+            out.append(item)
+        return out
+
     # -------------------------------------------------- کاردکس کالا
     def product_history(self, product_id: int, limit: int = 500) -> List[Dict[str, Any]]:
         rows = self.db.query(
@@ -2941,7 +3553,18 @@ class Store:
             " COUNT(*) AS cash_count FROM cash_entries WHERE gdate=?", (iso,))
         d.update(dict(cash) if cash else {"service_total": 0, "expense_total": 0,
                                          "cash_count": 0})
-        d["net_profit"] = (int(d.get("profit") or 0) + int(d["service_total"])
+        returns = self.db.one(
+            "SELECT COALESCE(SUM(CASE WHEN kind='sell_return' THEN total END),0)"
+            "   AS return_total,"
+            " COALESCE(SUM(CASE WHEN kind='sell_return' THEN profit END),0)"
+            "   AS return_profit,"
+            " COALESCE(SUM(CASE WHEN kind='buy_return' THEN total END),0)"
+            "   AS buy_return_total"
+            " FROM returns WHERE gdate=?", (iso,))
+        d.update(dict(returns) if returns else {"return_total": 0, "return_profit": 0,
+                                                "buy_return_total": 0})
+        d["profit"] = int(d.get("profit") or 0) + int(d.get("return_profit") or 0)
+        d["net_profit"] = (int(d["profit"]) + int(d["service_total"])
                           - int(d["expense_total"]))
         return d
 
@@ -2956,23 +3579,52 @@ class Store:
             " FROM invoices WHERE jyear=? AND jmonth=?", (jy, jm))
         d = dict(row) if row else {}
         d.update(self.month_cash_totals(jy, jm))
-        # سود خالص ماه = سود فروش کالا + درآمد خدمات − هزینه‌ها
-        d["net_profit"] = (int(d.get("profit") or 0) + int(d["service_total"])
+        returns = self.db.one(
+            "SELECT COALESCE(SUM(CASE WHEN kind='sell_return' THEN total END),0)"
+            "   AS return_total,"
+            " COALESCE(SUM(CASE WHEN kind='sell_return' THEN profit END),0)"
+            "   AS return_profit,"
+            " COALESCE(SUM(CASE WHEN kind='buy_return' THEN total END),0)"
+            "   AS buy_return_total,"
+            " COALESCE(SUM(CASE WHEN kind='sell_return' THEN 1 END),0)"
+            "   AS return_count FROM returns WHERE jyear=? AND jmonth=?",
+            (int(jy), int(jm)))
+        d.update(dict(returns) if returns else {"return_total": 0, "return_profit": 0,
+                                                "buy_return_total": 0, "return_count": 0})
+        # سود خالص ماه = سود فروش کالا (پس از کسر سود برگشتی) + خدمات − هزینه
+        d["profit"] = int(d.get("profit") or 0) + int(d.get("return_profit") or 0)
+        d["net_profit"] = (int(d["profit"]) + int(d["service_total"])
                           - int(d["expense_total"]))
         d["jy"], d["jm"] = jy, jm
         d["label"] = jalali.ym_label(jy, jm)
         return d
 
     def month_products(self, jy: int, jm: int) -> List[Dict[str, Any]]:
-        rows = self.db.query(
+        rows = {int(r["product_id"]): dict(r) for r in self.db.query(
             "SELECT p.id AS product_id, p.name AS name,"
             " SUM(l.qty) AS qty, SUM(l.total) AS sell_total,"
             " SUM(l.unit_cost * l.qty) AS cost, SUM(l.profit) AS profit"
             " FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id"
             " JOIN products p ON p.id=l.product_id"
             " WHERE i.kind='sell' AND i.jyear=? AND i.jmonth=?"
-            " GROUP BY p.id, p.name ORDER BY profit DESC", (jy, jm))
-        return [dict(r) for r in rows]
+            " GROUP BY p.id, p.name", (jy, jm))}
+        # برگشت از فروش، تعداد/فروش/سود همان کالا را در همان ماه کم می‌کند
+        for r in self.db.query(
+                "SELECT p.id AS product_id, p.name AS name,"
+                " -SUM(l.qty) AS qty, -SUM(l.total) AS sell_total,"
+                " -SUM(l.unit_cost * l.qty) AS cost, SUM(l.profit) AS profit"
+                " FROM return_lines l JOIN returns r ON r.id=l.return_id"
+                " JOIN products p ON p.id=l.product_id"
+                " WHERE r.kind='sell_return' AND r.jyear=? AND r.jmonth=?"
+                " GROUP BY p.id, p.name", (jy, jm)):
+            key = int(r["product_id"])
+            if key not in rows:
+                rows[key] = dict(r)
+                rows[key]["product_id"] = key
+            else:
+                for field in ("qty", "sell_total", "cost", "profit"):
+                    rows[key][field] = int(rows[key].get(field) or 0) + int(r[field] or 0)
+        return sorted(rows.values(), key=lambda r: -int(r.get("profit") or 0))
 
     def month_entries(self, jy: int, jm: int, limit: int = 500) -> List[Dict[str, Any]]:
         rows = self.db.query(
@@ -3002,13 +3654,35 @@ class Store:
         months: Dict[tuple, Dict[str, Any]] = {}
         empty = {"buy_total": 0, "buy_count": 0, "sell_total": 0, "sell_cost": 0,
                  "profit": 0, "sell_count": 0, "service_total": 0, "service_count": 0,
-                 "expense_total": 0, "expense_count": 0}
+                 "expense_total": 0, "expense_count": 0, "return_total": 0,
+                 "return_profit": 0, "buy_return_total": 0, "return_count": 0}
         for r in self.db.query(sql, tuple(params)):
             key = (int(r["jyear"]), int(r["jmonth"]))
             row = dict(r)
             row.pop("jyear", None)
             row.pop("jmonth", None)
             months[key] = row
+        # برگشت از فروش سود ماه را کم می‌کند و برگشت از خرید جمع خرید را
+        return_sql = ("SELECT jyear, jmonth,"
+                      " COALESCE(SUM(CASE WHEN kind='sell_return' THEN total END),0)"
+                      "   AS return_total,"
+                      " COALESCE(SUM(CASE WHEN kind='sell_return' THEN profit END),0)"
+                      "   AS return_profit,"
+                      " COALESCE(SUM(CASE WHEN kind='buy_return' THEN total END),0)"
+                      "   AS buy_return_total,"
+                      " COALESCE(SUM(CASE WHEN kind='sell_return' THEN 1 END),0)"
+                      "   AS return_count FROM returns")
+        return_params: List[Any] = []
+        if jy is not None:
+            return_sql += " WHERE jyear=?"
+            return_params.append(int(jy))
+        return_sql += " GROUP BY jyear, jmonth"
+        for r in self.db.query(return_sql, tuple(return_params)):
+            key = (int(r["jyear"]), int(r["jmonth"]))
+            row = months.setdefault(key, {})
+            for field in ("return_total", "return_profit", "buy_return_total",
+                          "return_count"):
+                row[field] = int(r[field] or 0)
         # ماه‌هایی که فقط خدمات یا هزینه دارند هم باید در گزارش بیایند
         cash_sql = ("SELECT jyear, jmonth,"
                     " COALESCE(SUM(CASE WHEN kind='service' THEN amount END),0)"
@@ -3035,6 +3709,7 @@ class Store:
             d = dict(empty)
             d.update({k: v for k, v in months[key].items() if v is not None})
             d["jyear"], d["jmonth"] = key
+            d["profit"] = int(d["profit"]) + int(d.get("return_profit") or 0)
             d["net_profit"] = (int(d["profit"]) + int(d["service_total"])
                               - int(d["expense_total"]))
             d["label"] = jalali.ym_label(key[0], key[1])
@@ -3044,6 +3719,7 @@ class Store:
     def years(self) -> List[int]:
         rows = self.db.query("SELECT DISTINCT jyear FROM invoices"
                              " UNION SELECT DISTINCT jyear FROM cash_entries"
+                             " UNION SELECT DISTINCT jyear FROM returns"
                              " ORDER BY jyear DESC")
         years = [int(r["jyear"]) for r in rows]
         jy_today = jalali.today()[0]
@@ -3166,6 +3842,50 @@ class Store:
 
     def backup_to(self, path: str | Path) -> Path:
         return self.db.backup_to(path)
+
+    # -------------------------------------------------- پشتیبان خودکار بستن
+    def backup_folder(self) -> Path:
+        """پوشهٔ دلخواه پشتیبان (اگر تنظیم نشده باشد، پوشهٔ پیش‌فرض backups)."""
+        raw = str(self.setting("backup_dir", "") or "").strip().strip('"')
+        if raw:
+            return Path(raw)
+        return backups_dir()
+
+    def backup_on_close(self, force: bool = False) -> Optional[Path]:
+        """پشتیبان تاریخ‌دار با نام شمسی و ساعت ۲۴ساعته، هنگام بستن برنامه.
+
+        نام فایل مثل ``AmirHesab-backup-1405-08-09-23-59.db`` است تا آخرین
+        نسخه در پوشه به‌راحتی پیدا شود. اگر مسیر دلخواه در دسترس نباشد، به
+        پوشهٔ پیش‌فرض پشتیبان برمی‌گردد تا داده از دست نرود.
+        """
+        if not force and str(self.setting("backup_on_close", "1")) != "1":
+            return None
+        try:
+            if not self.db.path.exists() or self.db.path.stat().st_size == 0:
+                return None
+        except OSError:
+            return None
+        jy, jm, jd = jalali.today()
+        now = _dt.datetime.now()
+        base = f"AmirHesab-backup-{jy:04d}-{jm:02d}-{jd:02d}-{now:%H-%M}"
+        folder = self.backup_folder()
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            folder = backups_dir()
+        target = folder / f"{base}.db"
+        counter = 2
+        while target.exists():
+            target = folder / f"{base}-{counter}.db"
+            counter += 1
+        self.db.backup_to(target)
+        try:
+            self.set_setting("last_backup_path", str(target))
+            self.set_setting("last_backup_at",
+                             now.strftime("%Y-%m-%d %H:%M:%S"))
+        except Exception:
+            pass
+        return target
 
     def restore_from(self, path: str | Path) -> None:
         self.db.restore_from(path)

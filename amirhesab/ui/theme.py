@@ -11,22 +11,22 @@ from ..core.ptext import fa_digits, format_num, parse_int
 from . import rtl
 
 COLORS = {
-    "bg": "#eef2f7",
+    "bg": "#edf2f9",
     "card": "#ffffff",
-    "card_alt": "#f7fafc",
-    "text": "#16232e",
-    "muted": "#5d7488",
-    "line": "#d8e2ec",
-    "primary": "#1e6feb",
-    "primary_dark": "#1558c0",
-    "primary_soft": "#e6f0ff",
-    "ok": "#0f7a4f",
-    "warn": "#a85b06",
-    "bad": "#c0392b",
+    "card_alt": "#f6f9fd",
+    "text": "#14202c",
+    "muted": "#5b7086",
+    "line": "#d8e1ec",
+    "primary": "#2563eb",
+    "primary_dark": "#1d4ed8",
+    "primary_soft": "#e8efff",
+    "ok": "#0e8f62",
+    "warn": "#b45309",
+    "bad": "#d92d20",
     "bad_soft": "#fdecea",
     "warn_soft": "#fff5e6",
-    "sel": "#d9e8ff",
-    "sidebar": "#1b2a38",
+    "sel": "#dbe8ff",
+    "sidebar": "#0f1f33",
 }
 
 # ------------------------------------------------------------------ قالب اعداد
@@ -167,21 +167,32 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.configure("StatTitle.TLabel", background=COLORS["card"], font=f["base"],
                     foreground=COLORS["muted"])
 
-    style.configure("TButton", padding=(12, 7), font=f["base"],
-                    background="#e3eaf2", foreground=COLORS["text"],
-                    borderwidth=0, focusthickness=0)
+    # دکمه‌ها با لبهٔ روشن/تیره و سایهٔ داخلی، ظاهر برجسته و سه‌بعدی دارند.
+    style.configure("TButton", padding=(13, 7), font=f["base"],
+                    background="#eef3fa", foreground=COLORS["text"],
+                    borderwidth=1, relief="raised", lightcolor="#ffffff",
+                    darkcolor="#c6d3e2", bordercolor="#cbd7e5", focusthickness=0)
     style.map("TButton",
-              background=[("pressed", "#cfdae6"), ("active", "#d8e3ee")],
+              background=[("pressed", "#d9e3f0"), ("active", "#e4ecf7")],
+              relief=[("pressed", "sunken"), ("active", "raised")],
               foreground=[("disabled", COLORS["muted"])])
     style.configure("Primary.TButton", background=COLORS["primary"], foreground="white",
-                    font=f["bold"], padding=(14, 8))
+                    font=f["bold"], padding=(15, 8), borderwidth=1, relief="raised",
+                    lightcolor="#6b9bff", darkcolor=COLORS["primary_dark"],
+                    bordercolor=COLORS["primary_dark"])
     style.map("Primary.TButton",
-              background=[("pressed", COLORS["primary_dark"]), ("active", "#2c7cf5")],
+              background=[("pressed", COLORS["primary_dark"]), ("active", "#2f6df0")],
+              relief=[("pressed", "sunken"), ("active", "raised")],
               foreground=[("disabled", "#b9c6d4")])
     style.configure("Danger.TButton", background=COLORS["bad"], foreground="white",
-                    font=f["bold"], padding=(14, 8))
-    style.map("Danger.TButton", background=[("pressed", "#9c2c22"), ("active", "#d04636")])
-    style.configure("Ghost.TButton", background=COLORS["card"], foreground=COLORS["primary"])
+                    font=f["bold"], padding=(15, 8), borderwidth=1, relief="raised",
+                    lightcolor="#f0776d", darkcolor="#a91f16", bordercolor="#b3251b")
+    style.map("Danger.TButton",
+              background=[("pressed", "#a91f16"), ("active", "#e53b30")],
+              relief=[("pressed", "sunken"), ("active", "raised")])
+    style.configure("Ghost.TButton", background=COLORS["card"], foreground=COLORS["primary"],
+                    borderwidth=1, relief="flat", lightcolor=COLORS["card"],
+                    darkcolor=COLORS["line"], bordercolor=COLORS["line"])
     style.map("Ghost.TButton", background=[("active", COLORS["primary_soft"])])
 
     style.configure("TEntry", fieldbackground="white", padding=6, borderwidth=1,
@@ -197,12 +208,15 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.map("TCheckbutton", background=[("active", COLORS["card"])])
 
     style.configure("Treeview", background="white", fieldbackground="white",
-                    foreground=COLORS["text"], rowheight=28, font=f["base"], borderwidth=0)
+                    foreground=COLORS["text"], rowheight=30, font=f["base"],
+                    borderwidth=0)
     style.map("Treeview", background=[("selected", COLORS["sel"])],
               foreground=[("selected", COLORS["text"])])
-    style.configure("Treeview.Heading", background="#e8eef5", foreground=COLORS["text"],
-                    font=f["bold"], padding=(6, 6), relief="flat")
-    style.map("Treeview.Heading", background=[("active", "#dbe4ee")])
+    style.configure("Treeview.Heading", background="#e9eff8", foreground=COLORS["text"],
+                    font=f["bold"], padding=(6, 7), relief="raised",
+                    lightcolor="#ffffff", darkcolor="#c7d4e3",
+                    bordercolor=COLORS["line"])
+    style.map("Treeview.Heading", background=[("active", "#dce6f3")])
 
     style.configure("TNotebook", background=COLORS["bg"], borderwidth=0, tabmargins=(6, 6, 6, 0))
     style.configure("TNotebook.Tab", padding=(16, 9), font=f["tab"],
@@ -214,8 +228,8 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.configure("TLabelframe.Label", background=COLORS["card"], font=f["bold"])
     style.configure("Vertical.TScrollbar", background="#cfdae6", troughcolor=COLORS["bg"],
                     borderwidth=0, arrowsize=13)
-    style.configure("Status.TLabel", background="#dde5ee", foreground=COLORS["muted"],
-                    font=f["small"], padding=(10, 4))
+    style.configure("Status.TLabel", background="#e3ebf6", foreground=COLORS["muted"],
+                    font=f["small"], padding=(10, 5))
     style.configure("Header.TFrame", background=COLORS["sidebar"])
     style.configure("Header.TLabel", background=COLORS["sidebar"], foreground="white",
                     font=f["title"])
@@ -228,31 +242,42 @@ def apply(root: tk.Tk) -> ttk.Style:
     style.configure("Nav.TFrame", background=COLORS["card"])
     style.configure("NavSep.TFrame", background=COLORS["line"])
     style.configure("Nav.TButton", background=COLORS["card"], foreground=COLORS["text"],
-                    font=f["tab"], padding=(14, 8), borderwidth=0, relief="flat")
+                    font=f["tab"], padding=(14, 8), borderwidth=0, relief="flat",
+                    lightcolor=COLORS["card"], darkcolor=COLORS["line"],
+                    bordercolor=COLORS["card"])
     style.map("Nav.TButton",
               background=[("pressed", COLORS["primary_soft"]),
                           ("active", COLORS["primary_soft"])],
+              relief=[("active", "raised")],
               foreground=[("active", COLORS["primary"])])
     style.configure("NavActive.TButton", background=COLORS["primary"],
                     foreground="white", font=f["bold"], padding=(14, 8),
-                    borderwidth=0, relief="flat")
+                    borderwidth=1, relief="raised", lightcolor="#6b9bff",
+                    darkcolor=COLORS["primary_dark"],
+                    bordercolor=COLORS["primary_dark"])
     style.map("NavActive.TButton",
               background=[("pressed", COLORS["primary_dark"]),
-                          ("active", COLORS["primary_dark"])],
+                          ("active", "#2f6df0")],
+              relief=[("pressed", "sunken"), ("active", "raised")],
               foreground=[("active", "white")])
     style.configure("Nav.TMenubutton", background=COLORS["card"],
                     foreground=COLORS["text"], font=f["tab"], padding=(14, 8),
-                    borderwidth=0, relief="flat", arrowsize=13)
+                    borderwidth=0, relief="flat", arrowsize=13,
+                    lightcolor=COLORS["card"], darkcolor=COLORS["line"])
     style.map("Nav.TMenubutton",
               background=[("pressed", COLORS["primary_soft"]),
                           ("active", COLORS["primary_soft"])],
+              relief=[("active", "raised")],
               foreground=[("active", COLORS["primary"])])
     style.configure("NavActive.TMenubutton", background=COLORS["primary"],
                     foreground="white", font=f["bold"], padding=(14, 8),
-                    borderwidth=0, relief="flat", arrowsize=13)
+                    borderwidth=1, relief="raised", arrowsize=13,
+                    lightcolor="#6b9bff", darkcolor=COLORS["primary_dark"],
+                    bordercolor=COLORS["primary_dark"])
     style.map("NavActive.TMenubutton",
               background=[("pressed", COLORS["primary_dark"]),
-                          ("active", COLORS["primary_dark"])],
+                          ("active", "#2f6df0")],
+              relief=[("pressed", "sunken"), ("active", "raised")],
               foreground=[("active", "white")])
     return style
 

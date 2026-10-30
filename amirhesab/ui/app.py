@@ -12,18 +12,21 @@ from tkinter import ttk
 from typing import Any, Dict, Optional
 
 from .. import APP_NAME, VERSION
-from ..core import printing
+from ..core import printing, sounds
+from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
 from .widgets import Dialog, ScrollPage, confirm, error, info, make_scroll_tree, warn
 
 from .tab_cash import CashTab
+from .tab_cheques import ChequesTab
 from .tab_dashboard import DashboardTab
 from .tab_history import HistoryTab
 from .tab_inventory import InventoryTab
 from .tab_parties import PartiesTab
 from .tab_purchase import PurchaseTab
 from .tab_reports import ReportsTab
+from .tab_returns import ReturnsTab
 from .tab_sale import SaleTab
 from .tab_settings import SettingsTab
 from .tab_till import TillTab
@@ -40,11 +43,13 @@ NAV_GROUPS = [
     ("invoices", "🧾", "فاکتور", [
         ("sale", "🧾  فروش", SaleTab),
         ("purchase", "📥  خرید (فاکتور)", PurchaseTab),
+        ("returns", "↩️  برگشت از فروش / خرید", ReturnsTab),
         ("history", "🗂  تاریخچهٔ فاکتورها", HistoryTab),
     ]),
     ("money", "💰", "صندوق", [
         ("till", "💰  صندوق و دریافت از مشتری", TillTab),
         ("cash", "💼  خدمات و هزینه‌ها", CashTab),
+        ("cheques", "🧾  چک‌ها و سررسید", ChequesTab),
     ]),
     ("parties", "👥", "طرف حساب", [
         ("parties", "👥  مشتریان و تأمین‌کنندگان", PartiesTab),
@@ -82,6 +87,7 @@ class AmirApp:
         self.tabs: Dict[str, Any] = {}
         self.nav_widgets: Dict[str, Any] = {}
         self.hosts: Dict[str, Any] = {}
+        self.lan_server = None
 
         self._build_header()
         self._build_nav()
@@ -93,6 +99,7 @@ class AmirApp:
         self.select_tab("dashboard")
         if start_hidden:
             self.root.withdraw()
+        self._auto_start_lan()
 
     # ------------------------------------------------------------------ ساخت
     def _fit_to_screen(self):
@@ -128,6 +135,9 @@ class AmirApp:
         self.cash_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.cash_var, style="CashBadge.TLabel").pack(
             side="left", padx=(0, 12))
+        # خط نورانی زیر سرصفحه، ظاهر برنامه‌های حسابداری مدرن را کامل می‌کند.
+        accent = tk.Frame(self.root, bg=COLORS["primary"], height=3)
+        accent.pack(fill="x")
         self._update_cash_badge()
 
     def _build_nav(self):
@@ -167,6 +177,53 @@ class AmirApp:
                                       anchor="e")
         self.status_label.pack(fill="x", side="bottom")
         self.set_status("به برنامهٔ حسابداری و انبارداری امیر خوش آمدید.")
+
+    # ------------------------------------------------------------- نمایش موبایلی
+    def _auto_start_lan(self):
+        if str(self.store.setting("lan_enabled", "0")) == "1":
+            try:
+                self.start_lan()
+            except Exception:
+                pass
+
+    def start_lan(self, port: Optional[int] = None) -> "LanServer | None":
+        """راه‌اندازی وب‌سرور فقط‌خواندنی موبایل روی شبکهٔ محلی."""
+        if self.lan_server is not None and self.lan_server.httpd is not None:
+            return self.lan_server
+        token = str(self.store.setting("lan_token", "") or "")
+        if not token:
+            token = make_token()
+            self.store.set_setting("lan_token", token)
+        try:
+            saved_port = int(self.store.setting("lan_port", "8765") or 8765)
+        except ValueError:
+            saved_port = 8765
+        server = LanServer(self.store.db_path(), token, port or saved_port)
+        if not server.start():
+            self.set_status(f"نمایش موبایلی شروع نشد: {server.error}")
+            return None
+        self.lan_server = server
+        self.store.set_setting("lan_enabled", "1")
+        self.store.set_setting("lan_port", str(server.port))
+        self.set_status(f"نمایش موبایلی روی {server.URL()} فعال است.")
+        return server
+
+    def stop_lan(self):
+        if self.lan_server is not None:
+            self.lan_server.stop()
+            self.lan_server = None
+        self.store.set_setting("lan_enabled", "0")
+        self.set_status("نمایش موبایلی خاموش شد.")
+
+    def lan_url(self) -> str:
+        if self.lan_server is not None and self.lan_server.httpd is not None:
+            return self.lan_server.URL()
+        token = str(self.store.setting("lan_token", "") or "")
+        try:
+            port = int(self.store.setting("lan_port", "8765") or 8765)
+        except ValueError:
+            port = 8765
+        return f"http://{lan_ip()}:{port}/?t={token}"
 
     # ------------------------------------------------------------------ کارها
     def update_shop_name(self):
@@ -358,6 +415,26 @@ class AmirApp:
         self.on_close()
 
     def on_close(self):
+        """پشتیبان خودکار تاریخ‌دار، صدای خاموش‌شدن و بستن امن برنامه."""
+        if getattr(self, "_closing", False):
+            return
+        self._closing = True
+        try:
+            self.set_status("در حال گرفتن پشتیبان و بستن برنامه…")
+            self.root.update_idletasks()
+            self.store.backup_on_close()
+        except Exception:
+            pass
+        try:
+            if self.lan_server is not None:
+                self.lan_server.stop()
+                self.lan_server = None
+        except Exception:
+            pass
+        try:
+            sounds.play_shutdown(self.store)
+        except Exception:
+            pass
         try:
             self.store.close()
         except Exception:
@@ -365,6 +442,13 @@ class AmirApp:
         try:
             self.root.destroy()
         except tk.TclError:
+            pass
+
+    def play_startup_sound(self):
+        """صدای روشن‌شدن را بعد از بالا آمدن پنجرهٔ اصلی پخش کن."""
+        try:
+            self.root.after(250, lambda: sounds.play_startup(self.store))
+        except Exception:
             pass
 
     def run(self):

@@ -14,7 +14,7 @@ from pathlib import Path
 from tkinter import filedialog, ttk
 
 from .. import APP_NAME, VERSION
-from ..core import jalali, security, updater
+from ..core import jalali, security, sounds, updater
 from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
                        inspect_db, list_backups)
 from ..core.services import StoreError
@@ -39,6 +39,9 @@ class SettingsTab(ttk.Frame):
         self._build_numbering_card()
         self._build_update_card()
         self._build_data_card()
+        self._build_autobackup_card()
+        self._build_sound_card()
+        self._build_lan_card()
         self._build_maintenance_card()
         self.refresh()
 
@@ -127,6 +130,160 @@ class SettingsTab(ttk.Frame):
 
         self.backup_label = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
         self.backup_label.pack(anchor="e", pady=(8, 0))
+
+    def _build_autobackup_card(self):
+        card = Card(self, "پشتیبان خودکار هنگام بستن برنامه")
+        card.pack(fill="x", pady=(10, 0))
+        body = card.body
+        self.auto_backup_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(body, text="بعد از هر بار بستن برنامه، یک نسخهٔ پشتیبان ذخیره شود",
+                        variable=self.auto_backup_var,
+                        command=self.save_auto_backup).pack(anchor="e")
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x", pady=(8, 0))
+        ttk.Label(row, text="مسیر ذخیره:", style="Field.TLabel").pack(side="right", padx=(0, 6))
+        self.backup_dir_var = tk.StringVar(value="")
+        entry = tk.Entry(row, textvariable=self.backup_dir_var, justify="left",
+                         font=fonts()["base"], bd=1, relief="solid",
+                         highlightthickness=0, bg="white")
+        entry.pack(side="right", fill="x", expand=True, padx=(0, 8), ipady=3)
+        ttk.Button(row, text="📁 انتخاب پوشه",
+                   command=self.choose_backup_dir).pack(side="right")
+        ttk.Button(row, text="💾 ذخیره مسیر", style="Primary.TButton",
+                   command=self.save_auto_backup).pack(side="right", padx=6)
+
+        row2 = ttk.Frame(body, style="Card.TFrame")
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Button(row2, text="🛡 همین حالا پشتیبان بگیر",
+                   command=self.backup_auto_now).pack(side="right")
+        ttk.Button(row2, text="📂 باز کردن پوشهٔ پشتیبان",
+                   command=self.open_backup_folder).pack(side="right", padx=6)
+        self.auto_backup_label = ttk.Label(body, text="", style="CardMuted.TLabel",
+                                           justify="right", wraplength=980)
+        self.auto_backup_label.pack(anchor="e", fill="x", pady=(8, 0))
+        ttk.Label(body, text=("نام فایل خودکار با تاریخ شمسی و ساعت ۲۴ساعته ساخته می‌شود؛ "
+                              "مثلاً AmirHesab-backup-1405-08-09-23-59.db تا آخرین بکاپ "
+                              "به‌راحتی در پوشه پیدا شود. اگر مسیر خالی باشد، پوشهٔ "
+                              "پیش‌فرض پشتیبان‌ها استفاده می‌شود."),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", fill="x",
+                                                                 pady=(4, 0))
+
+    def _build_sound_card(self):
+        card = Card(self, "صداهای برنامه")
+        card.pack(fill="x", pady=(10, 0))
+        row = ttk.Frame(card.body, style="Card.TFrame")
+        row.pack(fill="x")
+        self.sound_start_var = tk.BooleanVar(value=True)
+        self.sound_stop_var = tk.BooleanVar(value=True)
+        ttk.Checkbutton(row, text="صدای روشن شدن (بعد از وارد کردن رمز)",
+                        variable=self.sound_start_var,
+                        command=self.save_sound_settings).pack(side="right", padx=(0, 18))
+        ttk.Checkbutton(row, text="صدای خاموش شدن (هنگام بستن برنامه)",
+                        variable=self.sound_stop_var,
+                        command=self.save_sound_settings).pack(side="right", padx=(0, 18))
+        ttk.Button(row, text="▶ آزمایش صدای روشن",
+                   command=lambda: sounds.play_test(self.store, "startup")).pack(side="left")
+        ttk.Button(row, text="▶ آزمایش صدای خاموش",
+                   command=lambda: sounds.play_test(self.store, "shutdown")).pack(
+            side="left", padx=6)
+
+    def _build_lan_card(self):
+        card = Card(self, "نمایش موبایلی روی شبکهٔ محلی (دیدن فروش از گوشی)")
+        card.pack(fill="x", pady=(10, 0))
+        body = card.body
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x")
+        self.lan_enabled_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(row, text="فعال باشد", variable=self.lan_enabled_var,
+                        command=self.toggle_lan).pack(side="right", padx=(0, 16))
+        ttk.Label(row, text="پورت:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.lan_port_entry = tk.Entry(row, width=8, justify="center",
+                                       font=fonts()["base"], bd=1, relief="solid",
+                                       highlightthickness=0, bg="white")
+        self.lan_port_entry.pack(side="right", padx=(0, 14), ipady=3)
+        ttk.Button(row, text="🔄 راه‌اندازی", command=self.start_lan).pack(side="right")
+        ttk.Button(row, text="⏹ خاموش", command=self.stop_lan).pack(side="right", padx=6)
+        ttk.Button(row, text="📋 کپی لینک", command=self.copy_lan_link).pack(side="left")
+        ttk.Button(row, text="🌐 باز کردن در این رایانه",
+                   command=self.open_lan_link).pack(side="left", padx=6)
+
+        self.lan_link_label = ttk.Label(body, text="", style="Money.TLabel",
+                                        justify="right", wraplength=1000)
+        self.lan_link_label.pack(anchor="e", fill="x", pady=(8, 0))
+        ttk.Label(body, text=("گوشی و این رایانه باید به یک وای‌فای وصل باشند؛ لینک را در "
+                              "مرورگر گوشی باز کن. این صفحه فقط خواندنی است و با بستن "
+                              "برنامه خاموش می‌شود. برای نگه‌داری نسخهٔ ابری، پوشهٔ پشتیبان "
+                              "خودکار را داخل OneDrive یا Google Drive بگذار تا نسخهٔ "
+                              "تاریخ‌دار به ابر هم برود."),
+                  style="CardMuted.TLabel", justify="right").pack(anchor="e", fill="x",
+                                                                 pady=(4, 0))
+
+    def toggle_lan(self):
+        if self.lan_enabled_var.get():
+            self.start_lan()
+        else:
+            self.stop_lan()
+
+    def start_lan(self):
+        try:
+            port = int(self.lan_port_entry.get().strip() or 8765)
+        except ValueError:
+            warn(self, "پورت نامعتبر", "شمارهٔ پورت باید عدد باشد (مثلاً 8765).")
+            return
+        server = self.app.start_lan(port)
+        if server is None:
+            self.lan_enabled_var.set(False)
+            error(self, "نمایش موبایلی شروع نشد",
+                  "پورت " + str(port) + " آزاد نیست یا دسترسی شبکه ممکن نشد.\n"
+                  "پورت دیگری (مثلاً 8899) را امتحان کن.")
+            self._refresh_lan()
+            return
+        self._refresh_lan()
+        info(self, "نمایش موبایلی فعال شد",
+             "لینک را در مرورگر گوشی باز کن (گوشی و رایانه روی یک وای‌فای):\n\n"
+             + server.URL())
+
+    def stop_lan(self):
+        self.app.stop_lan()
+        self.lan_enabled_var.set(False)
+        self._refresh_lan()
+
+    def copy_lan_link(self):
+        url = self.app.lan_url()
+        try:
+            self.clipboard_clear()
+            self.clipboard_append(url)
+        except Exception:
+            pass
+        info(self, "لینک کپی شد", "لینک نمایش موبایلی در حافظه کپی شد:\n\n" + url)
+
+    def open_lan_link(self):
+        import webbrowser
+        url = self.app.lan_url()
+        try:
+            webbrowser.open(url)
+        except Exception as exc:  # noqa: BLE001
+            warn(self, "باز نشد", f"مرورگر باز نشد: {exc}\n\n{url}")
+
+    def _refresh_lan(self):
+        active = (self.app.lan_server is not None
+                  and self.app.lan_server.httpd is not None)
+        self.lan_enabled_var.set(active)
+        try:
+            self.lan_port_entry.delete(0, "end")
+            self.lan_port_entry.insert(0, str(self.app.lan_server.port if active else
+                                             self.store.setting("lan_port", "8765")))
+        except Exception:
+            pass
+        if active:
+            self.lan_link_label.configure(
+                text="فعال — لینک گوشی: " + self.app.lan_url(),
+                foreground=COLORS["ok"])
+        else:
+            self.lan_link_label.configure(
+                text="خاموش — برای دیدن فروش از گوشی، «فعال باشد» را بزن.",
+                foreground=COLORS["muted"])
 
     def _build_maintenance_card(self):
         card = Card(self, "نگهداری")
@@ -298,6 +455,60 @@ class SettingsTab(ttk.Frame):
         self.store.set_setting("shop_name", name)
         self.app.update_shop_name()
         info(self, "ذخیره شد", "نام فروشگاه ذخیره شد.")
+
+    def save_auto_backup(self):
+        path = self.backup_dir_var.get().strip()
+        if path:
+            try:
+                Path(path).mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                error(self, "مسیر نامعتبر", f"این پوشه ساخته نشد:\n{exc}")
+                return
+        self.store.set_setting("backup_on_close",
+                               "1" if self.auto_backup_var.get() else "0")
+        self.store.set_setting("backup_dir", path)
+        self.refresh()
+        info(self, "ذخیره شد",
+             "پشتیبان خودکار هنگام بستن برنامه "
+             + ("فعال شد." if self.auto_backup_var.get() else "خاموش شد.")
+             + f"\nمسیر: {path or self.store.backup_folder()}")
+
+    def choose_backup_dir(self):
+        folder = filedialog.askdirectory(
+            parent=self, title="انتخاب پوشهٔ ذخیرهٔ پشتیبان خودکار",
+            initialdir=self.backup_dir_var.get() or str(self.store.backup_folder()))
+        if folder:
+            self.backup_dir_var.set(folder)
+            self.save_auto_backup()
+
+    def open_backup_folder(self):
+        path = self.store.backup_folder()
+        try:
+            path.mkdir(parents=True, exist_ok=True)
+            if sys.platform.startswith("win"):
+                os.startfile(str(path))  # type: ignore[attr-defined]
+            elif sys.platform == "darwin":
+                subprocess.Popen(["open", str(path)])
+            else:
+                subprocess.Popen(["xdg-open", str(path)])
+        except Exception as exc:
+            warn(self, "باز نشد", f"پوشه باز نشد: {exc}\nمسیر: {path}")
+
+    def backup_auto_now(self):
+        try:
+            target = self.store.backup_on_close(force=True)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "پشتیبان‌گیری نشد", str(exc))
+            return
+        self.refresh()
+        info(self, "پشتیبان گرفته شد",
+             f"نسخهٔ پشتیبان با نام تاریخ‌دار ذخیره شد:\n{target}")
+
+    def save_sound_settings(self):
+        self.store.set_setting("sound_startup",
+                               "1" if self.sound_start_var.get() else "0")
+        self.store.set_setting("sound_shutdown",
+                               "1" if self.sound_stop_var.get() else "0")
 
     def save_view(self):
         self.store.set_setting("fa_digits", "1" if self.fa_var.get() else "0")
@@ -589,6 +800,18 @@ class SettingsTab(ttk.Frame):
                      f"(آخرین: {backups[-1].name}) — پوشه: {backups_dir()}")
         else:
             self.backup_label.configure(text=f"پوشهٔ پشتیبان‌ها: {backups_dir()}")
+        self.auto_backup_var.set(str(self.store.setting("backup_on_close", "1")) == "1")
+        self.backup_dir_var.set(str(self.store.setting("backup_dir", "") or ""))
+        self.sound_start_var.set(str(self.store.setting("sound_startup", "1")) == "1")
+        self.sound_stop_var.set(str(self.store.setting("sound_shutdown", "1")) == "1")
+        last_backup = str(self.store.setting("last_backup_path", "") or "")
+        last_at = str(self.store.setting("last_backup_at", "") or "")
+        self.auto_backup_label.configure(
+            text=("وضعیت: " + ("فعال" if self.auto_backup_var.get() else "خاموش")
+                  + f"   •   پوشهٔ فعلی: {self.store.backup_folder()}"
+                  + (f"\nآخرین پشتیبان: {last_backup}" + (f"  ({last_at})" if last_at else "")
+                     if last_backup else "\nهنوز پشتیبان خودکاری ثبت نشده است.")))
+        self._refresh_lan()
         invoices = self.store.db.value("SELECT COUNT(*) FROM invoices", (), 0)
         cash_count = self.store.db.value("SELECT COUNT(*) FROM cash_entries", (), 0)
         products = len(self.store.products())

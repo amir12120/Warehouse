@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..core import jalali
 from ..core.services import StoreError, categories_for
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, MoneyEntry, SortableTree, StatCard, confirm,
-                      error, info, warn)
+from .widgets import (Card, DateEntry, MoneyEntry, PartyPicker, SortableTree, StatCard,
+                      confirm, error, info, warn)
 
 KIND_OPTIONS = ("هزینه (پول خارج‌شده، از سود ماه کم می‌شود)",
                 "خدمت (درآمد بدون کالا، به سود ماه اضافه می‌شود)")
@@ -60,7 +60,9 @@ class CashTab(ttk.Frame):
         self.date = DateEntry(top, width=13)
         self.date.pack(side="right", padx=(0, 14))
 
-        ttk.Label(top, text="مبلغ (تومان):", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.amount_label = ttk.Label(top, text="مبلغ هزینه (تومان):",
+                                      style="Field.TLabel")
+        self.amount_label.pack(side="right", padx=(0, 4))
         self.amount = MoneyEntry(top, value=0, width=15, on_enter=self.save)
         self.amount.pack(side="right", padx=(0, 14), ipady=3)
 
@@ -78,16 +80,24 @@ class CashTab(ttk.Frame):
         self.category.pack(side="right", padx=(0, 14))
         self.category.bind("<Return>", lambda e: self.amount.focus_set())
 
-        ttk.Label(mid, text="طرف حساب:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.party_entry = tk.Entry(mid, width=22, justify="right", font=fonts()["base"],
-                                    bd=1, relief="solid", highlightthickness=0, bg="white")
-        self.party_entry.pack(side="right", padx=(0, 14), ipady=3)
+        # طرف حساب با فهرست زنده: با نوشتن بخشی از نام، همهٔ مشتریان و
+        # تأمین‌کنندگان هم‌نام با ماندهٔ حسابشان باز می‌شوند تا خدمت به حساب
+        # همان شخص بخورد (نه یک نام تازه و جدا).
+        party_box = ttk.Frame(mid, style="Card.TFrame")
+        party_box.pack(side="right", padx=(0, 14))
+        ttk.Label(party_box, text="طرف حساب (مشتری / تأمین‌کننده):",
+                  style="Field.TLabel").pack(anchor="e")
+        self.party_picker = PartyPicker(party_box, self.store, self.fmt, kind=None,
+                                        width=24, on_change=self._party_changed,
+                                        show_all=True)
+        self.party_picker.pack(fill="x", pady=(2, 0))
+        self.party_entry = self.party_picker.entry
 
         # برای خدمت: هر چه نقداً دریافت شده اینجا می‌آید و باقی‌مانه به حساب
         # طرف حساب اضافه می‌شود (در گردش حساب و چاپ صورت‌حساب دیده می‌شود).
         pay_row = ttk.Frame(body, style="Card.TFrame")
         pay_row.pack(fill="x", pady=(10, 0))
-        ttk.Label(pay_row, text="مبلغ دریافتی (تومان):", style="Field.TLabel").pack(
+        ttk.Label(pay_row, text="مبلغ دریافتی نقدی (تومان):", style="Field.TLabel").pack(
             side="right", padx=(0, 4))
         self.received = MoneyEntry(pay_row, value=0, width=15)
         self.received.pack(side="right", padx=(0, 14), ipady=3)
@@ -209,6 +219,9 @@ class CashTab(ttk.Frame):
     def _kind_changed(self):
         self.category.configure(values=list(categories_for(self._kind())))
         self.category.set("")
+        self.amount_label.configure(
+            text=("مبلغ خدمت (تومان):" if self._kind() == "service"
+                  else "مبلغ هزینه (تومان):"))
         self._set_received_enabled(self._kind() == "service")
         if self._kind() != "service":
             self._received_touched = False
@@ -241,6 +254,10 @@ class CashTab(ttk.Frame):
 
     def _received_changed(self, _event=None):
         self._received_touched = True
+        self._update_hint()
+
+    def _party_changed(self, party=None):
+        """با انتخاب طرف حساب، مانده‌اش را نشان بده تا معلوم باشد پول به کجا می‌رود."""
         self._update_hint()
 
     def _filters(self) -> Tuple[Optional[str], Optional[int], Optional[int]]:
@@ -296,7 +313,7 @@ class CashTab(ttk.Frame):
             return
 
         received = self.received.get_value(0) or 0
-        party = str(self.party_entry.get()).strip()
+        party = self.party_picker.text()
         if amount <= 0:
             self.form_hint.configure(text="")
             self.received_hint.configure(text="")
@@ -357,7 +374,7 @@ class CashTab(ttk.Frame):
                 result = self.store.update_cash_entry(
                     self.editing_id, self._kind(), title, amount, date[0], date[1], date[2],
                     category=self.category.get().strip(),
-                    party=self.party_entry.get().strip(),
+                    party=self.party_picker.text(),
                     note=self.note_entry.get().strip(), received=received)
                 action = "ویرایش شد"
             else:
@@ -365,7 +382,7 @@ class CashTab(ttk.Frame):
                 result = self.store.add_cash_entry(
                     self._kind(), title, amount, date[0], date[1], date[2],
                     category=self.category.get().strip(),
-                    party=self.party_entry.get().strip(),
+                    party=self.party_picker.text(),
                     note=self.note_entry.get().strip(), received=received)
                 action = "ثبت شد"
         except StoreError as exc:
@@ -427,9 +444,10 @@ class CashTab(ttk.Frame):
             self._set_received_value(received)
         else:
             self._set_received_value(int(entry["amount"]))
+        self.party_picker.reload()
+        self.party_picker.set_name(entry["party"] or "")
         for widget, value in ((self.title_entry, entry["title"]),
                               (self.category, entry["category"]),
-                              (self.party_entry, entry["party"]),
                               (self.note_entry, entry["note"])):
             if isinstance(widget, ttk.Combobox):
                 widget.set(value or "")
@@ -481,8 +499,9 @@ class CashTab(ttk.Frame):
         self.title_entry.delete(0, "end")
         self.category.configure(values=list(categories_for(self._kind())))
         self.category.set("")
-        for widget in (self.party_entry, self.note_entry):
-            widget.delete(0, "end")
+        self.party_picker.clear()
+        self.party_picker.reload()
+        self.note_entry.delete(0, "end")
         self.form_hint.configure(text="")
         self._update_number_label()
         self.title_entry.focus_set()
