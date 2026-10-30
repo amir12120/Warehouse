@@ -17,8 +17,8 @@ from typing import Any, Dict, List, Optional, Tuple
 from ..core import jalali
 from ..core.services import StoreError, categories_for
 from .theme import COLORS, fonts
-from .widgets import (Card, DateEntry, MoneyEntry, PartyPicker, SortableTree, StatCard,
-                      confirm, error, info, warn)
+from .widgets import (Card, DateEntry, MoneyEntry, PartyPicker, SortableTree, SplitFooter,
+                      StatCard, confirm, error, info, warn)
 
 KIND_OPTIONS = ("هزینه (پول خارج‌شده، از سود ماه کم می‌شود)",
                 "خدمت (درآمد بدون کالا، به سود ماه اضافه می‌شود)")
@@ -47,81 +47,86 @@ class CashTab(ttk.Frame):
         card.pack(fill="x")
         body = card.body
 
-        top = ttk.Frame(body, style="Card.TFrame")
-        top.pack(fill="x")
-        ttk.Label(top, text="نوع ثبت:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.kind_combo = ttk.Combobox(top, values=list(KIND_OPTIONS), state="readonly",
-                                      width=44, justify="right")
+        # فرم چهارستونی با برچسب بالای هر کادر: در عرض ۱۰۸۰ و ۱۳۶۶ یکدست
+        # می‌ماند و کادرها روی هم نمی‌افتند (قبلاً فیلدها با pack کنار هم
+        # چیده می‌شدند و در پنجرهٔ ۷۶۸ پیکسلی بیرون می‌زدند).
+        grid = ttk.Frame(body, style="Card.TFrame")
+        grid.pack(fill="x")
+        for col in range(4):
+            grid.columnconfigure(col, weight=1, uniform="cash")
+
+        def field(label: str, factory, row: int, col: int, columnspan: int = 1):
+            box = ttk.Frame(grid, style="Card.TFrame")
+            box.grid(row=row, column=col, columnspan=columnspan, sticky="ew",
+                     padx=6, pady=(0, 9))
+            caption = ttk.Label(box, text=label, style="Field.TLabel")
+            caption.pack(anchor="e", fill="x")
+            widget = factory(box)
+            widget.pack(anchor="e", fill="x", pady=(3, 0))
+            return widget, caption
+
+        self.kind_combo, _ = field(
+            "نوع ثبت:", lambda parent: ttk.Combobox(
+                parent, values=list(KIND_OPTIONS), state="readonly", width=32,
+                justify="right"), 0, 3)
         self.kind_combo.current(0)
-        self.kind_combo.pack(side="right", padx=(0, 14))
         self.kind_combo.bind("<<ComboboxSelected>>", lambda e: self._kind_changed())
 
-        ttk.Label(top, text="تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.date = DateEntry(top, width=13)
-        self.date.pack(side="right", padx=(0, 14))
+        self.date, _ = field("تاریخ:", lambda parent: DateEntry(parent, width=13), 0, 2)
 
-        self.amount_label = ttk.Label(top, text="مبلغ هزینه (تومان):",
-                                      style="Field.TLabel")
-        self.amount_label.pack(side="right", padx=(0, 4))
-        self.amount = MoneyEntry(top, value=0, width=15, on_enter=self.save)
-        self.amount.pack(side="right", padx=(0, 14), ipady=3)
-
-        mid = ttk.Frame(body, style="Card.TFrame")
-        mid.pack(fill="x", pady=(10, 0))
-        ttk.Label(mid, text="عنوان / شرح:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.title_entry = tk.Entry(mid, width=34, justify="right", font=fonts()["base"],
-                                    bd=1, relief="solid", highlightthickness=0, bg="white")
-        self.title_entry.pack(side="right", padx=(0, 14), ipady=3)
+        self.title_entry, _ = field(
+            "عنوان / شرح:", lambda parent: tk.Entry(
+                parent, width=30, justify="right", font=fonts()["base"], bd=1,
+                relief="solid", highlightthickness=0, bg="white"), 0, 1)
         self.title_entry.bind("<Return>", lambda e: self.amount.focus_set())
 
-        ttk.Label(mid, text="دسته:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.category = ttk.Combobox(mid, values=list(categories_for("expense")),
-                                     width=22, justify="right")
-        self.category.pack(side="right", padx=(0, 14))
+        self.category, _ = field(
+            "دسته:", lambda parent: ttk.Combobox(
+                parent, values=list(categories_for("expense")), width=22,
+                justify="right"), 0, 0)
         self.category.bind("<Return>", lambda e: self.amount.focus_set())
 
         # طرف حساب با فهرست زنده: با نوشتن بخشی از نام، همهٔ مشتریان و
         # تأمین‌کنندگان هم‌نام با ماندهٔ حسابشان باز می‌شوند تا خدمت به حساب
         # همان شخص بخورد (نه یک نام تازه و جدا).
-        party_box = ttk.Frame(mid, style="Card.TFrame")
-        party_box.pack(side="right", padx=(0, 14))
-        ttk.Label(party_box, text="طرف حساب (مشتری / تأمین‌کننده):",
-                  style="Field.TLabel").pack(anchor="e")
-        self.party_picker = PartyPicker(party_box, self.store, self.fmt, kind=None,
-                                        width=24, on_change=self._party_changed,
-                                        show_all=True)
-        self.party_picker.pack(fill="x", pady=(2, 0))
+        self.party_picker, _ = field(
+            "طرف حساب (مشتری / تأمین‌کننده):", lambda parent: PartyPicker(
+                parent, self.store, self.fmt, kind=None, width=24,
+                on_change=self._party_changed, show_all=True), 1, 3)
         self.party_entry = self.party_picker.entry
 
-        # برای خدمت: هر چه نقداً دریافت شده اینجا می‌آید و باقی‌مانه به حساب
-        # طرف حساب اضافه می‌شود (در گردش حساب و چاپ صورت‌حساب دیده می‌شود).
-        pay_row = ttk.Frame(body, style="Card.TFrame")
-        pay_row.pack(fill="x", pady=(10, 0))
-        ttk.Label(pay_row, text="مبلغ دریافتی نقدی (تومان):", style="Field.TLabel").pack(
-            side="right", padx=(0, 4))
-        self.received = MoneyEntry(pay_row, value=0, width=15)
-        self.received.pack(side="right", padx=(0, 14), ipady=3)
-        self.received_hint = ttk.Label(pay_row, text="", style="CardMuted.TLabel",
-                                       justify="right", wraplength=760)
-        self.received_hint.pack(side="right", fill="x", expand=True)
+        self.amount, self.amount_label = field(
+            "مبلغ هزینه (تومان):", lambda parent: MoneyEntry(
+                parent, value=0, width=15, on_enter=self.save), 1, 2)
+
+        self.received, _ = field(
+            "مبلغ دریافتی نقدی (تومان):",
+            lambda parent: MoneyEntry(parent, value=0, width=15), 1, 1)
+
+        self.no_entry, _ = field(
+            "شمارهٔ سند (خودکار):", lambda parent: tk.Entry(
+                parent, width=16, justify="right", font=fonts()["base"], bd=1,
+                relief="solid", highlightthickness=0, bg="#f2f6fa",
+                state="readonly"), 1, 0)
+
+        self.note_entry, _ = field(
+            "توضیح:", lambda parent: tk.Entry(
+                parent, width=40, justify="right", font=fonts()["base"], bd=1,
+                relief="solid", highlightthickness=0, bg="white"), 2, 0,
+            columnspan=4)
+
+        self.received_hint = ttk.Label(grid, text="", style="CardMuted.TLabel",
+                                       justify="right", wraplength=1100)
+        self.received_hint.grid(row=3, column=0, columnspan=4, sticky="ew",
+                                padx=6, pady=(0, 2))
+        grid.bind("<Configure>", lambda e: self.received_hint.configure(
+            wraplength=max(e.width - 48, 320)), add="+")
+
         self._received_touched = False
         self.amount.bind("<KeyRelease>", self._amount_changed, add="+")
         self.amount.bind("<FocusOut>", self._amount_changed, add="+")
         self.received.bind("<KeyRelease>", self._received_changed, add="+")
         self.received.bind("<FocusOut>", self._received_changed, add="+")
-
-        low = ttk.Frame(body, style="Card.TFrame")
-        low.pack(fill="x", pady=(10, 0))
-        ttk.Label(low, text="شمارهٔ سند (خودکار):", style="Field.TLabel").pack(side="right",
-                                                                              padx=(0, 4))
-        self.no_entry = tk.Entry(low, width=16, justify="right", font=fonts()["base"],
-                                 bd=1, relief="solid", highlightthickness=0, bg="#f2f6fa",
-                                 state="readonly")
-        self.no_entry.pack(side="right", padx=(0, 14), ipady=3)
-        ttk.Label(low, text="توضیح:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.note_entry = tk.Entry(low, width=40, justify="right", font=fonts()["base"],
-                                   bd=1, relief="solid", highlightthickness=0, bg="white")
-        self.note_entry.pack(side="right", fill="x", expand=True, ipady=3)
 
         actions = ttk.Frame(body, style="Card.TFrame")
         actions.pack(fill="x", pady=(12, 0))
@@ -198,14 +203,14 @@ class CashTab(ttk.Frame):
             {"key": "no", "title": "شماره سند", "width": 90, "anchor": "center"},
             {"key": "note", "title": "توضیح", "width": 180, "anchor": "e"},
         ]
-        # دکمه‌های پایین جدول اول چیده می‌شوند (در پنجرهٔ کوچک گم نشوند)
-        footer = ttk.Frame(body, style="Card.TFrame")
+        footer = SplitFooter(body)
         footer.pack(side="bottom", fill="x", pady=(8, 0))
-        self.summary = ttk.Label(footer, text="", style="CardMuted.TLabel")
-        self.summary.pack(side="right")
-        ttk.Button(footer, text="⬇️ خروجی CSV همین بازه", command=self.export_csv
+        self.summary = ttk.Label(footer.meta, text="", style="CardMuted.TLabel",
+                                 wraplength=980, justify="right")
+        self.summary.pack(side="right", fill="x", expand=True)
+        ttk.Button(footer.actions, text="⬇️ خروجی CSV همین بازه", command=self.export_csv
                    ).pack(side="left")
-        ttk.Button(footer, text="🔄 بروزرسانی", command=self.refresh).pack(side="left", padx=6)
+        ttk.Button(footer.actions, text="🔄 بروزرسانی", command=self.refresh).pack(side="left", padx=6)
 
         self.tree = SortableTree(body, columns, height=8, on_double=self._load_entry)
         self.tree.pack(fill="both", expand=True)

@@ -27,16 +27,14 @@ class ReportsTab(ttk.Frame):
                                        justify="right")
         self.year_combo.pack(side="right", padx=(0, 12))
         self.year_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh())
-        ttk.Button(toolbar, text="🔄 بروزرسانی", command=self.refresh).pack(side="right")
-        ttk.Button(toolbar, text="⬇️ خروجی CSV فروش‌های ماه",
+        ttk.Button(toolbar, text="بروزرسانی", command=self.refresh).pack(side="right")
+        ttk.Button(toolbar, text="CSV فروش ماه",
                    command=self.export_month_csv).pack(side="left")
-        ttk.Button(toolbar, text="⬇️ خروجی CSV خدمات و هزینه‌های ماه",
+        ttk.Button(toolbar, text="CSV خدمات و هزینه‌",
                    command=self.export_month_cash_csv).pack(side="left", padx=6)
         ttk.Button(toolbar, text="👥 حساب مشتریان و تأمین‌کنندگان",
                    command=lambda: self.app.select_tab("parties")).pack(
             side="left", padx=6)
-
-        self._build_range_card()
 
         stats = ttk.Frame(self, style="TFrame")
         stats.pack(fill="x", pady=(10, 0))
@@ -49,11 +47,14 @@ class ReportsTab(ttk.Frame):
                      self.stat_sell):
             card.pack(side="right", fill="x", expand=True, padx=5)
 
+        # نمودار بازه بعد از کارت‌های کلیدی می‌آید تا اول اعداد مهم دیده شوند.
+        self._build_range_card()
+
         body = ttk.Frame(self, style="TFrame")
         body.pack(fill="both", expand=True, pady=(10, 0))
 
         months_card = Card(body, "سود ماه‌به‌ماه (روی هر ماه کلیک کن)")
-        months_card.pack(side="right", fill="both", padx=(0, 8))
+        months_card.pack(fill="both", expand=True)
         self.months_tree = SortableTree(months_card.body, columns=[
             {"key": "month", "title": "ماه", "width": 110, "anchor": "e"},
             {"key": "sell", "title": "فروش کالا", "width": 110, "sort": "sell_raw",
@@ -84,8 +85,10 @@ class ReportsTab(ttk.Frame):
         self.cash_tree.tree.tag_configure("expense", foreground=COLORS["bad"])
         self.cash_tree.tree.tag_configure("service", foreground=COLORS["ok"])
 
+        # ریز سود زیر جدول ماه‌ها می‌آید، نه کنارش؛ دو جدول عریض کنار هم
+        # از عرض پنجره بیرون می‌زدند و ستون‌های سمت چپ دیده نمی‌شدند.
         detail_card = Card(body, "ریز سود ماه انتخاب‌شده")
-        detail_card.pack(side="right", fill="both", expand=True)
+        detail_card.pack(fill="both", expand=True, pady=(10, 0))
         self.detail_title = ttk.Label(detail_card.body, text="یک ماه را انتخاب کنید",
                                       style="CardTitle.TLabel")
         self.detail_title.pack(anchor="e", pady=(0, 6))
@@ -131,10 +134,13 @@ class ReportsTab(ttk.Frame):
             values=["۱۴ روز اخیر", "۳۰ روز اخیر", "۱۲ هفته اخیر"], justify="right")
         self.range_combo.pack(side="right", padx=(0, 12))
         self.range_combo.bind("<<ComboboxSelected>>", lambda e: self._refresh_range())
-        self.range_hint = ttk.Label(bar, text="", style="CardMuted.TLabel",
-                                    justify="right")
-        self.range_hint.pack(side="right", fill="x", expand=True, padx=(0, 12))
-        ttk.Button(bar, text="🔄 بروزرسانی", command=self._refresh_range).pack(side="left")
+        ttk.Button(bar, text="بروزرسانی", command=self._refresh_range).pack(side="left")
+
+        self.range_hint = ttk.Label(body, text="", style="CardMuted.TLabel",
+                                    justify="right", wraplength=900)
+        self.range_hint.pack(anchor="e", fill="x", pady=(6, 0))
+        self.bind("<Configure>", lambda e: self.range_hint.configure(
+            wraplength=max(e.width - 90, 320)), add="+")
 
         self.chart = tk.Canvas(body, bg=COLORS["card_alt"], height=210,
                                highlightthickness=0, bd=0)
@@ -226,7 +232,9 @@ class ReportsTab(ttk.Frame):
                                text="در این بازه سود/هزینه‌ای ثبت نشده است",
                                fill=COLORS["muted"], font=fonts()["base"])
             return
-        pad_left, pad_right, pad_top, pad_bottom = 58, 18, 18, 30
+        # محور مبلغ سمت راست است (رابط راست‌به‌چپ) و برچسب‌ها با فاصله از
+        # لبه رسم می‌شوند تا نه عددها از چپ بریده شوند و نه تاریخ آخر از راست.
+        pad_left, pad_right, pad_top, pad_bottom = 16, 96, 22, 30
         plot_w = max(width - pad_left - pad_right, 10)
         plot_h = max(height - pad_top - pad_bottom, 10)
         high = max(0, max(values))
@@ -242,8 +250,8 @@ class ReportsTab(ttk.Frame):
             y = y_of(value)
             canvas.create_line(pad_left, y, width - pad_right, y,
                                fill=COLORS["line"], dash=(2, 3))
-            canvas.create_text(pad_left - 6, y, text=self.fmt.money(value),
-                               anchor="e", fill=COLORS["muted"],
+            canvas.create_text(width - pad_right + 8, y, text=self.fmt.money(value),
+                               anchor="w", fill=COLORS["muted"],
                                font=fonts()["small"])
         canvas.create_line(pad_left, zero_y, width - pad_right, zero_y,
                            fill=COLORS["muted"], width=1)
@@ -263,10 +271,15 @@ class ReportsTab(ttk.Frame):
                                     bottom, fill=color, outline="")
             if index % label_step == 0 or index == count - 1:
                 label = str(item.get("jdate") or "")[-5:]
-                canvas.create_text(center, height - 10, text=label,
+                x, anchor = center, "center"
+                if index == 0:
+                    x, anchor = pad_left, "w"
+                elif index == count - 1:
+                    x, anchor = width - pad_right, "e"
+                canvas.create_text(x, height - 10, text=label, anchor=anchor,
                                    fill=COLORS["muted"], font=fonts()["small"])
-        canvas.create_text(pad_left, pad_top - 7, text="سود خالص (تومان)",
-                           anchor="w", fill=COLORS["muted"],
+        canvas.create_text(width - pad_right, pad_top - 8, text="سود خالص (تومان)",
+                           anchor="e", fill=COLORS["muted"],
                            font=fonts()["small"])
 
     # ------------------------------------------------------------------ رخدادها

@@ -96,6 +96,15 @@ def seed(store):
                       source="pay", method="cash", note="برگشت پول اضافهٔ تعمیر")
     store.add_cash_entry("expense", "اینترنت و تلفن مغازه", 220000, prev_y, prev_m, 10,
                          category="تلفن و اینترنت")
+    # یک برگشت از فروش و دو چک تا صفحه‌های تازه هم در عکس‌ها پر باشند
+    pid = int(store.find_product("گلس محافظ صفحه")["id"])
+    store.add_return("sell_return", [{"product_id": pid, "qty": 1, "unit_price": 45000}],
+                     jy, jm, max(jd - 2, 1), party="آقای رضایی", note="گلس مرجوعی")
+    last_day = jalali.month_length(jy, jm)
+    store.add_cheque("in", 2000000, jy, jm, min(jd + 4, last_day),
+                     party="آقای کریمی", bank="ملت", serial="884512")
+    store.add_cheque("out", 850000, jy, jm, max(jd - 2, 1),
+                     party="پخش البرز", bank="صادرات", serial="112398")
 
 
 def main() -> int:
@@ -127,7 +136,9 @@ def main() -> int:
              ("settings", "shot-7-settings.png"),
              ("history", "shot-8-history.png"),
              ("till", "shot-9-till.png"),
-             ("parties", "shot-10-parties.png")]
+             ("parties", "shot-10-parties.png"),
+             ("returns", "shot-13-returns.png"),
+             ("cheques", "shot-14-cheques.png")]
 
     # پیش‌پُر کردن صفحهٔ خرید برای عکس جذاب‌تر (با ستون‌های موجودی)
     purchase = app.tabs["purchase"]

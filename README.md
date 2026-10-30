@@ -47,6 +47,15 @@ It runs on **Windows 10 / 11** and needs no Python and no internet connection.
 | Purchase-price warning when the cost of an item changed since you bought it | ✅ |
 | Services (income without goods) and expenses, with categories | ✅ |
 | **Received amount on a service** — the unpaid remainder is added to the party's account | ✅ |
+| **Sales and purchase returns**, with stock and profit corrected automatically | ✅ |
+| **Cheque registry** with issue/due dates, bank, serial and cleared/bounced status | ✅ |
+| **Debt reminders** — a ready message for WhatsApp, SMS or the clipboard, per customer | ✅ |
+| **Daily and weekly profit chart**, with returns and expenses included | ✅ |
+| **Invoice PDF**, 80 mm **thermal print**, and sending the invoice by **WhatsApp or SMS** | ✅ |
+| **Custom auto-backup folder** with a Jalali date and 24-hour time in every filename | ✅ |
+| **Startup and shutdown sounds** (generated locally, optional) | ✅ |
+| **Phone view over the local network** (read-only sales dashboard, token protected) | ✅ |
+| **Rounded 3D cards**, raised buttons and a scrollable, responsive layout | ✅ |
 | Multiple warehouses, transfer between them, stock counting, reorder levels, FIFO or moving average | ✅ |
 | Customers/suppliers with running balance, statement of account, CSV/print | ✅ |
 | Cash box: receive from a customer (partial / full / extra credit), **pay to a customer**, pay a supplier, deposit, withdraw | ✅ |
@@ -137,14 +146,47 @@ value; fixed/archived products, cardex (movement history), reorder level.
 transfer between warehouses (cost value is preserved), stock counting,
 idle-stock and below-reorder-level reports.
 
-**Monthly report** — goods profit + services − expenses for every month, plus
-the detailed rows of that month.
+**Monthly report** — a daily (14/30 days) and weekly (12 weeks) **profit chart**
+that includes returns, services and expenses; key KPI cards at the top; goods
+profit + services − expenses for every month, plus the detailed rows of that
+month.
 
 **Cash box** — cash balance, receipts, payments and the whole cash ledger. See
 [Cash box](#cash-box).
 
+**Returns** — sales and purchase returns with their own document number,
+items, return price and cash settlement; stock, cost, profit and the party
+account are corrected automatically.
+
+**Cheques** — incoming/outgoing cheques with issue and due dates, bank, serial
+number and status (open, cleared, bounced, cancelled). A cheque affects the
+cash box only when it is cleared.
+
 **Settings & backup** — shop name, Persian digits, login PIN, invoice
-numbering, backup/restore, database download/upload, app update, about.
+numbering, backup/restore, database download/upload, app update, about, **the
+auto-backup folder**, startup/shutdown sounds and the **phone view** over Wi-Fi.
+
+---
+
+## Returns, cheques and sharing
+
+- **Returns** live under *Invoice → Returns*. Add the returned items, their
+  return price and any cash refunded; the rest goes back to the party account.
+- **Cheques** live under *Cash box → Cheques & due dates*. Near-due cheques are
+  highlighted; a reminder message can be sent from the customer account.
+- In **Invoice history**, open an invoice to save it as **PDF**, print it on an
+  **80 mm thermal printer**, or send it via **WhatsApp/SMS** (the customer phone
+  number is used, and the message is copied if no messaging app opens).
+- **Auto-backup:** choose any folder in Settings; every close writes
+  `AmirHesab-backup-1405-08-09-23-59.db` (Jalali date, 24-hour time), so the
+  latest file is easy to find. Point it at OneDrive/Google Drive for an off-site
+  copy.
+- **Phone view:** enable it in Settings; a read-only, token-protected dashboard
+  opens on your Wi-Fi so you can check today's sales from a phone.
+
+![Returns](docs/shot-13-returns.png)
+
+![Cheques](docs/shot-14-cheques.png)
 
 ---
 
@@ -324,7 +366,7 @@ tools/                       development helpers (icon, screenshots)
 
 ---
 
-Version 1.7.4 — see [docs/RELEASE-1.7.4.md](docs/RELEASE-1.7.4.md) for what changed.
+Version 1.8.0 — see [docs/RELEASE-1.8.0.md](docs/RELEASE-1.8.0.md) for what changed.
 (The invoice print with discount, shipping and remainder:)
 
 ![Printed sales invoice](docs/shot-12-invoice-print.png)

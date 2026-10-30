@@ -40,47 +40,53 @@ class ReturnsTab(ttk.Frame):
         card.pack(fill="x")
         body = card.body
 
-        row = ttk.Frame(body, style="Card.TFrame")
-        row.pack(fill="x")
-        ttk.Label(row, text="نوع برگشت:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.kind_combo = ttk.Combobox(
-            row, values=["برگشت از فروش (مشتری کالا را پس می‌آورد)",
-                         "برگشت از خرید (کالا به تأمین‌کننده برمی‌گردد)"],
-            state="readonly", width=42, justify="right")
+        grid = ttk.Frame(body, style="Card.TFrame")
+        grid.pack(fill="x")
+        for col in range(4):
+            grid.columnconfigure(col, weight=1, uniform="return")
+
+        def field(label: str, factory, row: int, col: int, columnspan: int = 1):
+            box = ttk.Frame(grid, style="Card.TFrame")
+            box.grid(row=row, column=col, columnspan=columnspan, sticky="ew",
+                     padx=6, pady=(0, 9))
+            caption = ttk.Label(box, text=label, style="Field.TLabel")
+            caption.pack(anchor="e", fill="x")
+            widget = factory(box)
+            widget.pack(anchor="e", fill="x", pady=(3, 0))
+            return widget, caption
+
+        self.kind_combo, _ = field(
+            "نوع برگشت:", lambda parent: ttk.Combobox(
+                parent, values=["برگشت از فروش (مشتری کالا را پس می‌آورد)",
+                                "برگشت از خرید (کالا به تأمین‌کننده برمی‌گردد)"],
+                state="readonly", width=32, justify="right"), 0, 3)
         self.kind_combo.current(0)
-        self.kind_combo.pack(side="right", padx=(0, 14))
         self.kind_combo.bind("<<ComboboxSelected>>", lambda e: self._kind_changed())
 
-        ttk.Label(row, text="تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.date = DateEntry(row, width=13)
-        self.date.pack(side="right", padx=(0, 14))
+        self.date, _ = field("تاریخ:", lambda parent: DateEntry(parent, width=13), 0, 2)
 
-        party_box = ttk.Frame(row, style="Card.TFrame")
-        party_box.pack(side="right", padx=(0, 14))
-        ttk.Label(party_box, text="طرف حساب:", style="Field.TLabel").pack(anchor="e")
-        self.party_picker = PartyPicker(party_box, self.store, self.fmt, kind=None,
-                                        width=24, show_all=True,
-                                        on_change=lambda p: self._update_hint())
-        self.party_picker.pack(fill="x", pady=(2, 0))
+        self.party_picker, _ = field(
+            "طرف حساب:", lambda parent: PartyPicker(
+                parent, self.store, self.fmt, kind=None, width=24, show_all=True,
+                on_change=lambda p: self._update_hint()), 0, 1)
 
-        ttk.Label(body, text="توضیح:", style="Field.TLabel").pack(anchor="e", pady=(10, 2))
-        self.note_entry = tk.Entry(body, justify="right", font=fonts()["base"], bd=1,
-                                   relief="solid", highlightthickness=0, bg="white")
-        self.note_entry.pack(fill="x", ipady=3)
-
-        pay = ttk.Frame(body, style="Card.TFrame")
-        pay.pack(fill="x", pady=(10, 0))
-        ttk.Label(pay, text="تسویهٔ نقدی (تومان):", style="Field.TLabel").pack(
-            side="right", padx=(0, 4))
-        self.refund_entry = MoneyEntry(pay, value=0, width=14)
-        self.refund_entry.pack(side="right", padx=(0, 14), ipady=3)
+        self.refund_entry, _ = field(
+            "تسویهٔ نقدی (تومان):", lambda parent: MoneyEntry(
+                parent, value=0, width=14), 0, 0)
         self.refund_entry.bind("<KeyRelease>", lambda e: self._update_hint(), add="+")
-        ttk.Label(pay, text="اگر پولی همان لحظه پس داده / دریافت شود اینجا بنویس؛ "
-                            "باقی‌مانده به حساب طرف حساب می‌رود.",
-                  style="CardMuted.TLabel", justify="right").pack(
-            side="right", fill="x", expand=True)
-        self.hint_label = ttk.Label(body, text="", style="Money.TLabel", justify="right")
-        self.hint_label.pack(anchor="e", fill="x", pady=(8, 0))
+
+        self.note_entry, _ = field(
+            "توضیح:", lambda parent: tk.Entry(
+                parent, justify="right", font=fonts()["base"], bd=1, relief="solid",
+                highlightthickness=0, bg="white"), 1, 0, columnspan=4)
+
+        ttk.Label(grid, text="اگر پولی همان لحظه پس داده / دریافت شود در «تسویهٔ نقدی» "
+                             "بنویس؛ باقی‌مانده به حساب طرف حساب می‌رود.",
+                  style="CardMuted.TLabel", justify="right").grid(
+            row=2, column=0, columnspan=4, sticky="ew", padx=6, pady=(0, 4))
+        self.hint_label = ttk.Label(grid, text="", style="Money.TLabel", justify="right")
+        self.hint_label.grid(row=3, column=0, columnspan=4, sticky="ew", padx=6,
+                             pady=(0, 2))
 
     def _build_lines(self):
         card = Card(self, "کالای برگشتی")

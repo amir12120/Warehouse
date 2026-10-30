@@ -40,6 +40,7 @@ class ScrollPage(ttk.Frame):
         self.inner.bind("<Configure>", self._sync_region)
         self.canvas.bind("<Configure>", self._sync_width)
 
+
     def _sync_region(self, _event=None):
         try:
             self.canvas.configure(scrollregion=self.canvas.bbox("all"))
@@ -96,8 +97,10 @@ class Card(ttk.Frame):
                  style: str = "Card.TFrame"):
         super().__init__(parent, style="TFrame", padding=0)
         self.style_name = style
+        # عرض درخواستی کوچک تا کارت‌های کنار هم (مثلاً پنج کارت گزارش) در
+        # پنجرهٔ ۱۳۶۶ پیکسلی جا شوند؛ عرض واقعی را همان قاب/گرید می‌دهد.
         self.canvas = tk.Canvas(self, bg=COLORS["bg"], highlightthickness=0, bd=0,
-                                height=24)
+                                width=120, height=24)
         self.canvas.pack(fill="both", expand=True)
         self.inner = ttk.Frame(self.canvas, style=style, padding=padding)
         self._window = self.canvas.create_window(0, 0, window=self.inner, anchor="nw")
@@ -114,7 +117,10 @@ class Card(ttk.Frame):
         try:
             req_w = self.inner.winfo_reqwidth() + self.PAD_X * 2
             req_h = self.inner.winfo_reqheight() + self.PAD_Y * 2
-            width = max(self.canvas.winfo_width(), req_w)
+            # عرض واقعی کارت مرجع است، نه عرض درخواستی محتوا؛ وگرنه یک جملهٔ
+            # بلند، کل کارت را از قاب پنجره بیرون می‌زند و لبهٔ راستش گم می‌شود.
+            current_w = self.canvas.winfo_width()
+            width = current_w if current_w > 1 else req_w
             height = max(self.canvas.winfo_height(), req_h)
             if int(self.canvas.cget("height")) != int(req_h):
                 self.canvas.configure(height=int(req_h))
@@ -138,16 +144,68 @@ class Card(ttk.Frame):
             self._title.pack(anchor="e", pady=(0, 8), before=self.body)
 
 
+def wrap_with(label, container, margin: int = 56):
+    """عرض شکستن متن برچسب را با عرض واقعی قاب هماهنگ می‌کند.
+
+    مسیرهای بلند ویندوز قبلاً عرض درخواستی کارت را از پنجره بزرگ‌تر می‌کردند
+    و لبهٔ راست کارت بیرون از صفحه می‌افتاد.
+    """
+    def _apply(_event=None):
+        try:
+            width = container.winfo_width()
+            if width > 80:
+                label.configure(wraplength=max(width - margin, 220))
+        except tk.TclError:
+            pass
+    container.bind("<Configure>", _apply, add="+")
+    label.after_idle(_apply)
+    return label
+
+
+class SplitFooter(ttk.Frame):
+    """فوتر دوخطی: جمع/خلاصه بالا، دکمه‌ها پایین.
+
+    اگر متن جمع و دکمه‌ها در یک ردیف باشند، در عرض معمولی پنجره متن روی دکمهٔ
+    ثبت می‌افتد و کاربر آن را نمی‌بیند.
+    """
+
+    def __init__(self, parent, style: str = "Card.TFrame"):
+        super().__init__(parent, style=style)
+        self.meta = ttk.Frame(self, style=style)
+        self.meta.pack(fill="x")
+        self.actions = ttk.Frame(self, style=style)
+        self.actions.pack(fill="x", pady=(6, 0))
+
+
 class StatCard(Card):
-    """کارت آمار داشبورد با همان قاب سه‌بعدی و گوشهٔ گرد."""
+    """کارت آمار داشبورد با همان قاب سه‌بعدی و گوشهٔ گرد.
+
+    متن‌ها با عرض واقعی کارت شکسته می‌شوند تا در پنجره‌های کوچک، جمله‌های
+    بلند از لبهٔ کارت بیرون نزنند.
+    """
 
     def __init__(self, parent, title: str):
         super().__init__(parent, padding=12)
-        ttk.Label(self.body, text=title, style="StatTitle.TLabel").pack(anchor="e")
-        self.value = ttk.Label(self.body, text="—", style="Stat.TLabel")
-        self.value.pack(anchor="e", pady=(4, 0))
-        self.hint = ttk.Label(self.body, text="", style="CardMuted.TLabel")
-        self.hint.pack(anchor="e")
+        self.title_label = ttk.Label(self.body, text=title, style="StatTitle.TLabel",
+                                     justify="right")
+        self.title_label.pack(anchor="e", fill="x")
+        self.value = ttk.Label(self.body, text="—", style="Stat.TLabel",
+                               justify="right")
+        self.value.pack(anchor="e", fill="x", pady=(4, 0))
+        self.hint = ttk.Label(self.body, text="", style="CardMuted.TLabel",
+                              justify="right")
+        self.hint.pack(anchor="e", fill="x")
+        self.bind("<Configure>", self._wrap_text, add="+")
+        self.after_idle(self._wrap_text)
+
+    def _wrap_text(self, _event=None):
+        try:
+            width = max(self.canvas.winfo_width() - 44, 140)
+            self.title_label.configure(wraplength=width)
+            self.value.configure(wraplength=width)
+            self.hint.configure(wraplength=width)
+        except tk.TclError:
+            pass
 
     def set(self, value: str, hint: str = "", color: Optional[str] = None):
         self.value.configure(text=value)
@@ -156,6 +214,7 @@ class StatCard(Card):
         else:
             self.value.configure(foreground=COLORS["text"])
         self.hint.configure(text=hint)
+        self._wrap_text()
 
 
 def make_scroll_tree(parent, columns: List[Dict[str, Any]], height: int = 12,

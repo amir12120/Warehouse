@@ -35,61 +35,64 @@ class ChequesTab(ttk.Frame):
         card.pack(fill="x")
         body = card.body
 
-        row = ttk.Frame(body, style="Card.TFrame")
-        row.pack(fill="x")
-        ttk.Label(row, text="نوع چک:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.direction_combo = ttk.Combobox(
-            row, values=["دریافتی از مشتری", "پرداختی به تأمین‌کننده"],
-            state="readonly", width=22, justify="right")
+        grid = ttk.Frame(body, style="Card.TFrame")
+        grid.pack(fill="x")
+        for col in range(3):
+            grid.columnconfigure(col, weight=1, uniform="cheque")
+
+        def field(label: str, factory, row: int, col: int, columnspan: int = 1):
+            box = ttk.Frame(grid, style="Card.TFrame")
+            box.grid(row=row, column=col, columnspan=columnspan, sticky="ew",
+                     padx=6, pady=(0, 9))
+            caption = ttk.Label(box, text=label, style="Field.TLabel")
+            caption.pack(anchor="e", fill="x")
+            widget = factory(box)
+            widget.pack(anchor="e", fill="x", pady=(3, 0))
+            return widget, caption
+
+        self.direction_combo, _ = field(
+            "نوع چک:", lambda parent: ttk.Combobox(
+                parent, values=["دریافتی از مشتری", "پرداختی به تأمین‌کننده"],
+                state="readonly", width=22, justify="right"), 0, 2)
         self.direction_combo.current(0)
-        self.direction_combo.pack(side="right", padx=(0, 14))
         self.direction_combo.bind("<<ComboboxSelected>>", lambda e: self._update_hint())
 
-        ttk.Label(row, text="مبلغ (تومان):", style="Field.TLabel").pack(side="right",
-                                                                       padx=(0, 4))
-        self.amount = MoneyEntry(row, value=0, width=14)
-        self.amount.pack(side="right", padx=(0, 14), ipady=3)
+        self.amount, _ = field(
+            "مبلغ (تومان):", lambda parent: MoneyEntry(parent, value=0, width=14), 0, 1)
 
-        ttk.Label(row, text="سررسید:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.due = DateEntry(row, width=13)
-        self.due.pack(side="right", padx=(0, 14))
+        self.due, _ = field("سررسید:", lambda parent: DateEntry(parent, width=13), 0, 0)
 
-        row2 = ttk.Frame(body, style="Card.TFrame")
-        row2.pack(fill="x", pady=(10, 0))
-        party_box = ttk.Frame(row2, style="Card.TFrame")
-        party_box.pack(side="right", padx=(0, 14))
-        ttk.Label(party_box, text="طرف حساب:", style="Field.TLabel").pack(anchor="e")
-        self.party_picker = PartyPicker(party_box, self.store, self.fmt, kind=None,
-                                        width=24, show_all=True,
-                                        on_change=lambda p: self._update_hint())
-        self.party_picker.pack(fill="x", pady=(2, 0))
+        self.party_picker, _ = field(
+            "طرف حساب:", lambda parent: PartyPicker(
+                parent, self.store, self.fmt, kind=None, width=24, show_all=True,
+                on_change=lambda p: self._update_hint()), 1, 2)
 
-        ttk.Label(row2, text="بانک:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.bank_entry = tk.Entry(row2, width=18, justify="right", font=fonts()["base"],
-                                   bd=1, relief="solid", highlightthickness=0, bg="white")
-        self.bank_entry.pack(side="right", padx=(0, 12), ipady=3)
-        ttk.Label(row2, text="شمارهٔ چک:", style="Field.TLabel").pack(side="right",
-                                                                     padx=(0, 4))
-        self.serial_entry = tk.Entry(row2, width=16, justify="center",
-                                     font=fonts()["base"], bd=1, relief="solid",
-                                     highlightthickness=0, bg="white")
-        self.serial_entry.pack(side="right", padx=(0, 12), ipady=3)
+        self.bank_entry, _ = field(
+            "بانک:", lambda parent: tk.Entry(
+                parent, width=18, justify="right", font=fonts()["base"], bd=1,
+                relief="solid", highlightthickness=0, bg="white"), 1, 1)
 
-        row3 = ttk.Frame(body, style="Card.TFrame")
-        row3.pack(fill="x", pady=(10, 0))
-        ttk.Label(row3, text="توضیح:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.note_entry = tk.Entry(row3, justify="right", font=fonts()["base"], bd=1,
-                                   relief="solid", highlightthickness=0, bg="white")
-        self.note_entry.pack(side="right", fill="x", expand=True, ipady=3, padx=(0, 12))
-        self.save_button = ttk.Button(row3, text="➕ ثبت چک", style="Primary.TButton",
+        self.serial_entry, _ = field(
+            "شمارهٔ چک:", lambda parent: tk.Entry(
+                parent, width=16, justify="center", font=fonts()["base"], bd=1,
+                relief="solid", highlightthickness=0, bg="white"), 1, 0)
+
+        self.note_entry, _ = field(
+            "توضیح:", lambda parent: tk.Entry(
+                parent, justify="right", font=fonts()["base"], bd=1, relief="solid",
+                highlightthickness=0, bg="white"), 2, 0, columnspan=3)
+
+        actions = ttk.Frame(body, style="Card.TFrame")
+        actions.pack(fill="x", pady=(10, 0))
+        self.save_button = ttk.Button(actions, text="➕ ثبت چک", style="Primary.TButton",
                                       command=self.save)
         self.save_button.pack(side="right")
-        ttk.Button(row3, text="🧹 پاک کردن فرم", command=self.clear_form).pack(
+        ttk.Button(actions, text="🧹 پاک کردن فرم", command=self.clear_form).pack(
             side="right", padx=6)
 
-        self.hint_label = ttk.Label(body, text="", style="CardMuted.TLabel",
+        self.hint_label = ttk.Label(actions, text="", style="CardMuted.TLabel",
                                     justify="right")
-        self.hint_label.pack(anchor="e", fill="x", pady=(8, 0))
+        self.hint_label.pack(side="left", fill="x", expand=True, padx=(12, 0))
 
     def _build_list(self):
         card = Card(self, "دفتر چک‌ها و سررسیدها")

@@ -93,6 +93,7 @@ class AmirApp:
         self._build_nav()
         self._build_pages()
         self._build_status()
+        self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<Control-q>", lambda e: self.on_close())
@@ -171,6 +172,29 @@ class AmirApp:
             page.pack(fill="both", expand=True)
             self.tabs[key] = page
             self.hosts[key] = host
+
+    def _on_mousewheel(self, event):
+        """چرخ ماوس صفحهٔ فعال را اسکرول می‌کند.
+
+        روی جدول‌ها، کادرهای متنی و لیست‌های بازشو، چرخ خودشان کار می‌کند و
+        صفحه نباید هم‌زمان جابه‌جا شود. دیالوگ‌های مستقل هم صفحهٔ زیرین را
+        حرکت نمی‌دهند.
+        """
+        try:
+            widget = event.widget
+            if widget is None:
+                return None
+            if widget.winfo_toplevel() is not self.root:
+                return None
+            if widget.winfo_class() in ("Treeview", "Text", "Listbox",
+                                        "TCombobox", "TSpinbox"):
+                return None
+        except tk.TclError:
+            return None
+        host = self.hosts.get(self._nav_var.get())
+        if host is not None:
+            host.scroll_by_wheel(event)
+        return "break"
 
     def _build_status(self):
         self.status_label = ttk.Label(self.root, text="آماده", style="Status.TLabel",

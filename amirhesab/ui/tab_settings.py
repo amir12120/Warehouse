@@ -19,7 +19,7 @@ from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
                        inspect_db, list_backups)
 from ..core.services import StoreError
 from .theme import COLORS, font_status, font_warning, fonts
-from .widgets import Card, Dialog, confirm, error, info, warn
+from .widgets import Card, Dialog, confirm, error, info, warn, wrap_with
 
 
 class SettingsTab(ttk.Frame):
@@ -79,7 +79,9 @@ class SettingsTab(ttk.Frame):
         card = Card(self, "رمز ورود (امنیت برنامه)")
         card.pack(fill="x", pady=(10, 0))
         body = card.body
-        self.pin_label = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
+        self.pin_label = wrap_with(
+            ttk.Label(body, text="", style="CardMuted.TLabel", justify="right",
+                      wraplength=900), card.canvas)
         self.pin_label.pack(anchor="e", pady=(0, 8))
         row = ttk.Frame(body, style="Card.TFrame")
         row.pack(fill="x")
@@ -93,8 +95,9 @@ class SettingsTab(ttk.Frame):
     def _build_numbering_card(self):
         card = Card(self, "شمارهٔ خودکار اسناد")
         card.pack(fill="x", pady=(10, 0))
-        self.number_label = ttk.Label(card.body, text="", style="CardMuted.TLabel",
-                                      justify="right")
+        self.number_label = wrap_with(
+            ttk.Label(card.body, text="", style="CardMuted.TLabel",
+                      justify="right", wraplength=900), card.canvas)
         self.number_label.pack(anchor="e")
 
     def _build_data_card(self):
@@ -102,7 +105,9 @@ class SettingsTab(ttk.Frame):
         card.pack(fill="x", pady=(10, 0))
         body = card.body
 
-        self.path_label = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
+        self.path_label = wrap_with(
+            ttk.Label(body, text="", style="CardMuted.TLabel", justify="right",
+                      wraplength=900), card.canvas)
         self.path_label.pack(anchor="e", pady=(0, 8))
 
         row = ttk.Frame(body, style="Card.TFrame")
@@ -128,7 +133,9 @@ class SettingsTab(ttk.Frame):
         ttk.Button(row2, text="⬇️ خروجی CSV فروش‌ها",
                    command=self.export_sales).pack(side="left", padx=6)
 
-        self.backup_label = ttk.Label(body, text="", style="CardMuted.TLabel", justify="right")
+        self.backup_label = wrap_with(
+            ttk.Label(body, text="", style="CardMuted.TLabel", justify="right",
+                      wraplength=900), card.canvas)
         self.backup_label.pack(anchor="e", pady=(8, 0))
 
     def _build_autobackup_card(self):

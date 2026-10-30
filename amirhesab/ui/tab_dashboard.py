@@ -15,8 +15,11 @@ class DashboardTab(ttk.Frame):
         self.store = app.store
         self.fmt = app.fmt
 
+        # ردیف اول: کارهای روزمره. ردیف دوم: ابزارهای نگه‌داری. در پنجرهٔ
+        # ۱۰۸۰ پیکسلی، هشت دکمه در یک ردیف جا نمی‌شدند و دکمهٔ به‌روزرسانی
+        # نصفه دیده می‌شد.
         bar = ttk.Frame(self, style="TFrame")
-        bar.pack(fill="x", pady=(0, 8))
+        bar.pack(fill="x")
         ttk.Button(bar, text="🧾  ثبت فروش جدید", style="Primary.TButton",
                    command=lambda: app.select_tab("sale")).pack(side="right")
         ttk.Button(bar, text="📥  ورود فاکتور خرید",
@@ -29,10 +32,14 @@ class DashboardTab(ttk.Frame):
                    command=lambda: app.select_tab("till")).pack(side="right", padx=6)
         ttk.Button(bar, text="👥  طرف حساب‌ها",
                    command=lambda: app.select_tab("parties")).pack(side="right")
-        ttk.Button(bar, text="⬆️  به‌روزرسانی برنامه", style="Primary.TButton",
-                   command=self.start_update).pack(side="left")
-        ttk.Button(bar, text="🔄  بروزرسانی صفحه",
-                   command=self.refresh).pack(side="left", padx=6)
+
+        tools = ttk.Frame(self, style="TFrame")
+        tools.pack(fill="x", pady=(6, 8))
+        ttk.Label(tools, text="ابزارهای برنامه:", style="Muted.TLabel").pack(side="right")
+        ttk.Button(tools, text="⬆️  به‌روزرسانی برنامه", style="Ghost.TButton",
+                   command=self.start_update).pack(side="right", padx=6)
+        ttk.Button(tools, text="🔄  بروزرسانی صفحه", style="Ghost.TButton",
+                   command=self.refresh).pack(side="right")
 
         # ---------------------------------------------------------- کارت‌های آمار
         grid = ttk.Frame(self, style="TFrame")
