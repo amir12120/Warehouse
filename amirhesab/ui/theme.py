@@ -33,12 +33,14 @@ from . import rtl
 
 PALETTES = {
     "light": {
-        "bg": "#eef2f8",
+        # زمینهٔ روشن با ته‌رنگ بنفش ملایم: کارت‌های سفید روی آن واضح دیده
+        # می‌شوند، در حالی که چشم را خسته نمی‌کند.
+        "bg": "#f2eefb",
         "card": "#ffffff",
-        "card_alt": "#f5f8fd",
+        "card_alt": "#f8f5fe",
         "text": "#101a26",
         "muted": "#5a6f85",
-        "line": "#d7e0ec",
+        "line": "#ddd5ef",
         "primary": "#2563eb",
         "primary_dark": "#1c4fd0",
         "primary_soft": "#e7efff",
@@ -49,28 +51,28 @@ PALETTES = {
         "bad": "#c2261a",
         "bad_soft": "#fdecea",
         "warn_soft": "#fff5e6",
-        "sel": "#dbe8ff",
+        "sel": "#ded2fb",
         "sidebar": "#0b1726",
-        "shadow": "#c3d0e0",
-        "edge": "#e4ebf4",
+        "shadow": "#cec4e6",
+        "edge": "#e9e2f7",
         "glow": "#7db2ff",
         "input_bg": "#ffffff",
         "tree_bg": "#ffffff",
-        "tree_head": "#e9eff8",
-        "tree_head_hover": "#dbe6f4",
-        "status_bg": "#e6edf7",
+        "tree_head": "#efe9fb",
+        "tree_head_hover": "#e3daf6",
+        "status_bg": "#ece5fa",
         "header_1": "#0b1726",
         "header_2": "#16324f",
         "neon": "#2563eb",
         "neon_2": "#0ea5b7",
         "on_primary": "#ffffff",
-        "chip": "#eef4ff",
-        "scroll": "#cfdae6",
-        "disabled": "#b9c6d4",
-        "hover": "#e4ecf7",
-        "pressed": "#d9e3f0",
-        "button": "#f2f6fb",
-        "button_dark": "#c6d3e2",
+        "chip": "#f3eeff",
+        "scroll": "#d3c9e8",
+        "disabled": "#c0b6d2",
+        "hover": "#ebe4f9",
+        "pressed": "#ded5f0",
+        "button": "#f6f2fd",
+        "button_dark": "#cec4e0",
     },
     "dark": {
         # پس‌زمینهٔ صفحه عمداً از کارت تیره‌تر است تا مرز کارت‌ها در حالت تیره
@@ -149,7 +151,7 @@ def color(key: str, fallback: str = "#000000") -> str:
 FONT_CANDIDATES: list[str] = []
 FONT_FAMILY = ""
 FONT_NOTE = ""
-DEFAULT_BASE_SIZE = 11
+DEFAULT_BASE_SIZE = 9
 SCALE = 1.0
 # گام‌های آمادهٔ بزرگ‌نمایی متن (درصد)
 SCALE_STEPS = (0.85, 1.0, 1.15, 1.3, 1.5, 1.75)
@@ -462,7 +464,10 @@ def apply(root: tk.Tk) -> ttk.Style:
            background=[("active", COLORS["card"])],
            indicatorcolor=[("selected", COLORS["primary"])])
 
-    row_height = max(26, int(round(f["base"][1] * 2.5)))
+    # ارتفاع سطر جدول‌ها با فونت جمع‌وجور تنظیم می‌شود تا سطرهای بیشتری در
+    # همان ارتفاع دیده شود (قبلاً حداقل ۲۶ پیکسل بود و فونت کوچک هم همان را
+    # می‌گرفت).
+    row_height = max(22, int(round(f["base"][1] * 2.6)))
     st.configure("Treeview", background=COLORS["tree_bg"],
                  fieldbackground=COLORS["tree_bg"], foreground=COLORS["text"],
                  rowheight=row_height, font=f["base"], borderwidth=0,
@@ -470,7 +475,7 @@ def apply(root: tk.Tk) -> ttk.Style:
     st.map("Treeview", background=[("selected", COLORS["sel"])],
            foreground=[("selected", COLORS["text"])])
     st.configure("Treeview.Heading", background=COLORS["tree_head"],
-                 foreground=COLORS["text"], font=f["bold"], padding=(6, 7),
+                 foreground=COLORS["text"], font=f["bold"], padding=(6, 4),
                  relief="raised", lightcolor=COLORS["card"],
                  darkcolor=COLORS["line"], bordercolor=COLORS["line"])
     st.map("Treeview.Heading",
@@ -514,9 +519,12 @@ def apply(root: tk.Tk) -> ttk.Style:
     # نوار منوی اصلی (بالای صفحه، راست‌به‌چپ)
     st.configure("Nav.TFrame", background=COLORS["card"])
     st.configure("NavSep.TFrame", background=COLORS["line"])
+    # اندازهٔ هندسی دکمه‌های منو در حالت عادی و فعال باید یکی باشد؛ وگرنه با هر
+    # تعویض صفحه، اندازهٔ دکمه عوض می‌شود و کل صفحه‌ها دوباره چیده و رسم
+    # می‌شوند (نیم‌ثانیه در هر کلیک). تفاوت ظاهری فقط با رنگ و استایل است.
     st.configure("Nav.TButton", background=COLORS["card"], foreground=COLORS["text"],
-                 font=f["tab"], padding=(14, 8), borderwidth=0, relief="flat",
-                 lightcolor=COLORS["card"], darkcolor=COLORS["line"],
+                 font=f["tab"], padding=(14, 8), borderwidth=1, relief="flat",
+                 lightcolor=COLORS["card"], darkcolor=COLORS["card"],
                  bordercolor=COLORS["card"])
     st.map("Nav.TButton",
            background=[("pressed", COLORS["primary_soft"]),
@@ -535,9 +543,9 @@ def apply(root: tk.Tk) -> ttk.Style:
            foreground=[("active", COLORS["on_primary"])])
     st.configure("Nav.TMenubutton", background=COLORS["card"],
                  foreground=COLORS["text"], font=f["tab"], padding=(14, 8),
-                 borderwidth=0, relief="flat", arrowsize=13,
-                 lightcolor=COLORS["card"], darkcolor=COLORS["line"],
-                 arrowcolor=COLORS["text"])
+                 borderwidth=1, relief="flat", arrowsize=13,
+                 lightcolor=COLORS["card"], darkcolor=COLORS["card"],
+                 bordercolor=COLORS["card"], arrowcolor=COLORS["text"])
     st.map("Nav.TMenubutton",
            background=[("pressed", COLORS["primary_soft"]),
                        ("active", COLORS["primary_soft"])],
@@ -553,6 +561,18 @@ def apply(root: tk.Tk) -> ttk.Style:
                        ("active", COLORS["glow"])],
            relief=[("pressed", "sunken"), ("active", "raised")],
            foreground=[("active", COLORS["on_primary"])])
+    # همان اندازه و فاصلهٔ دکمهٔ فعال، فقط درخشان‌تر؛ برای ضربان کوتاه هنگام
+    # تعویض صفحه استفاده می‌شود (باید هم‌اندازه باشد تا چیدمان نپرد).
+    st.configure("NavGlow.TButton", background=COLORS["glow"],
+                 foreground=COLORS["on_primary"], font=f["bold"],
+                 padding=(14, 8), borderwidth=1, relief="flat",
+                 lightcolor="#ffffff", darkcolor=COLORS["primary_dark"],
+                 bordercolor=COLORS["neon"])
+    st.configure("NavGlow.TMenubutton", background=COLORS["glow"],
+                 foreground=COLORS["on_primary"], font=f["bold"],
+                 padding=(14, 8), borderwidth=1, relief="flat", arrowsize=13,
+                 lightcolor="#ffffff", darkcolor=COLORS["primary_dark"],
+                 bordercolor=COLORS["neon"], arrowcolor=COLORS["on_primary"])
     return st
 
 

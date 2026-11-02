@@ -82,15 +82,34 @@ class NavigationTest(unittest.TestCase):
         self.assertEqual(infos[0]["column"], max(info["column"] for info in infos))
 
     def test_selecting_menu_child_swaps_only_that_page(self):
+        """صفحه‌ها روی هم می‌مانند و فقط صفحهٔ فعال بالا می‌آید.
+
+        قبلاً صفحهٔ قبلی از پنجره برداشته می‌شد و صفحهٔ تازه جای‌گذاری می‌شد؛
+        ویندوز مجبور بود کل صفحه را از نو بچیند و هر تعویض نیم‌ثانیه طول
+        می‌کشید. حالا فقط ترتیب روی‌هم‌افتادن عوض می‌شود (آخرین فرزند = بالاترین).
+        """
         self.app.select_tab("sale")
         self.assertEqual(self.app.current_tab(), self.app.tabs["sale"])
-        self.assertEqual(self.app.hosts["sale"].winfo_manager(), "pack")
+        self.assertIs(self.app.body.winfo_children()[-1], self.app.hosts["sale"])
+        self.assertEqual(self.app.hosts["sale"].winfo_manager(), "grid")
 
         self.app.select_tab("purchase")
         self.assertEqual(self.app.current_tab(), self.app.tabs["purchase"])
-        self.assertEqual(self.app.hosts["purchase"].winfo_manager(), "pack")
-        self.assertEqual(self.app.hosts["sale"].winfo_manager(), "")
+        self.assertIs(self.app.body.winfo_children()[-1], self.app.hosts["purchase"])
+        self.assertEqual(self.app.hosts["purchase"].winfo_manager(), "grid")
         self.assertEqual(self.app._nav_var.get(), "purchase")
+
+    def test_page_is_built_once_and_kept_between_switches(self):
+        """ساخت صفحه فقط بار اول انجام می‌شود تا تعویض صفحه فوری باشد."""
+        self.assertFalse(self.app.tabs.is_built("sale"))
+        self.app.select_tab("sale")
+        sale = self.app.tabs["sale"]
+        self.assertTrue(self.app.tabs.is_built("sale"))
+        self.assertFalse(self.app.tabs.is_built("cheques"))
+
+        self.app.select_tab("dashboard")
+        self.app.select_tab("sale")
+        self.assertIs(self.app.tabs["sale"], sale)
 
     def test_invoice_save_button_is_not_under_totals_text(self):
         """دکمهٔ ثبت فروش/خرید نباید در همان ردیف متن جمع فاکتور باشد."""

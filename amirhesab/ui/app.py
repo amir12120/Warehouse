@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import tkinter as tk
 from tkinter import ttk
+from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
 from .. import APP_NAME, VERSION
 from ..core import assets, printing, sounds
 from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
-from . import theme
+from . import anim, theme
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
 from .widgets import (Dialog, ScrollPage, autowrap_tree, confirm, error,
                       hide_suggestion_popups, info, make_gradient_bar,
@@ -35,6 +36,49 @@ from .tab_sale import SaleTab
 from .tab_settings import SettingsTab
 from .tab_till import TillTab
 from .tab_warehouses import WarehouseTab
+
+
+class LazyTabs(Mapping):
+    """نگهدار صفحه‌های برنامه که هر صفحه را بار اول ساخته می‌شود.
+
+    ساخت هر سیزده صفحه در شروع برنامه چند ثانیه طول می‌کشید و حجم زیادی از
+    حافظه و کار گرافیکی می‌گرفت؛ با این کلاس فقط صفحه‌ای که کاربر باز می‌کند
+    ساخته می‌شود و صفحه‌های دیگر اولین بار که لازم شد آماده می‌شوند. رفتار
+    ``app.tabs[key]`` و ``app.tabs.get(key)`` مثل قبل است.
+    """
+
+    def __init__(self, app, factories: Dict[str, Any]):
+        self._app = app
+        self._factories = dict(factories)
+        self._pages: Dict[str, Any] = {}
+
+    def __getitem__(self, key: str):
+        page = self._pages.get(key)
+        if page is None:
+            if key not in self._factories:
+                raise KeyError(key)
+            cls, host = self._factories[key]
+            page = cls(host.inner, self._app)
+            page.pack(fill="both", expand=True)
+            self._pages[key] = page
+        return page
+
+    def __iter__(self):
+        return iter(self._factories)
+
+    def __len__(self) -> int:
+        return len(self._factories)
+
+    def __contains__(self, key) -> bool:
+        return key in self._factories
+
+    def built_keys(self):
+        """کلید صفحه‌هایی که تا حالا ساخته شده‌اند."""
+        return list(self._pages)
+
+    def is_built(self, key: str) -> bool:
+        return key in self._pages
+
 
 # ------------------------------------------------------------------ ناوبری راست‌به‌چپ
 # منوها از راست به چپ چیده می‌شوند و هر گروه می‌تواند چند صفحه داشته باشد:
@@ -92,13 +136,16 @@ class AmirApp:
         self._apply_window_icon()
 
         self._nav_var = tk.StringVar(value="")
-        self.tabs: Dict[str, Any] = {}
+        self.tabs: Any = {}
         self.nav_widgets: Dict[str, Any] = {}
         self.nav_menus: Dict[str, Any] = {}
         self.hosts: Dict[str, Any] = {}
         self.lan_server = None
         self._calculator = None
         self._logo_image = None
+        # شمارهٔ نسخهٔ داده‌ها؛ با هر ثبت/حذف یکی زیاد می‌شود تا صفحه‌ها فقط
+        # وقتی داده عوض شده باشد دوباره پر شوند (نه در هر تعویض صفحه).
+        self._data_epoch = 0
 
         self._build_header()
         self._build_nav()
@@ -214,7 +261,7 @@ class AmirApp:
         self._moon_icon = self._load_icon("icon-moon-24.png")
         self._sun_icon = self._load_icon("icon-sun-24.png")
         self.calc_button = ttk.Button(
-            header, text="حساب" if self._calc_icon else "🧮",
+            header, text="ماشین حساب" if self._calc_icon else "🧮",
             image=self._calc_icon or "", compound="left", style="Icon.TButton",
             takefocus=True, command=self.open_calculator)
         self.calc_button.pack(side="left", padx=(4, 0))
@@ -235,6 +282,15 @@ class AmirApp:
         # نوار نئونی گرادیانی زیر سرصفحه (فقط ۳ پیکسل، بدون جابه‌جایی محتوا)
         self.accent_bar = make_gradient_bar(self.root, height=3)
         self.accent_bar.pack(fill="x")
+        # یک درخشش نرم که هر چند ثانیه آرام روی همین نوار می‌گذرد. فقط جای یک
+        # مستطیل روی کانواس عوض می‌شود، پس هیچ چیدمانی را تکان نمی‌دهد.
+        self._shimmer = anim.Shimmer(
+            self.accent_bar,
+            width_of=lambda: self.accent_bar.winfo_width(),
+            color=lambda: COLORS.get("glow", "#7db2ff"),
+        )
+        self._shimmer.start()
+        self._pulse = anim.Pulse()
         self._update_cash_badge()
 
     def _build_nav(self):
@@ -329,14 +385,23 @@ class AmirApp:
         nav.grid_columnconfigure(columns - 1, weight=0)
 
     def _build_pages(self):
+        """همهٔ صفحه‌ها روی هم در یک خانه می‌نشینند و فقط صفحهٔ فعال بالا می‌آید.
+
+        قبلاً با هر تعویض صفحه، صفحهٔ قبلی از پنجره برداشته و صفحهٔ تازه دوباره
+        جای‌گذاری می‌شد؛ ویندوز مجبور بود کل درخت ویجت‌ها را از نو بچیند و رسم
+        کند (نزدیک نیم‌ثانیه). حالا فقط ترتیب روی‌هم‌افتادن عوض می‌شود.
+        """
         self.body = ttk.Frame(self.root, style="TFrame")
         self.body.pack(fill="both", expand=True, padx=10, pady=(8, 0))
+        self.body.grid_rowconfigure(0, weight=1)
+        self.body.grid_columnconfigure(0, weight=1)
+        factories = {}
         for key, _title, cls in TAB_SPECS:
             host = ScrollPage(self.body)
-            page = cls(host.inner, self)
-            page.pack(fill="both", expand=True)
-            self.tabs[key] = page
+            host.grid(row=0, column=0, sticky="nsew")
             self.hosts[key] = host
+            factories[key] = (cls, host)
+        self.tabs = LazyTabs(self, factories)
 
     def _on_root_configure(self, event=None):
         """با تغییر اندازهٔ پنجره، چیدمان دکمه‌ها و منو دوباره تنظیم می‌شود."""
@@ -481,10 +546,27 @@ class AmirApp:
             if tab is not None:
                 try:
                     tab.refresh()
+                    tab._data_epoch = self._data_epoch
                 except Exception:
                     pass
         except tk.TclError:
             pass
+
+    def _stop_animations(self):
+        """درخشش نوار و ضربان منو را متوقف می‌کند (هنگام بستن یا تغییر تم)."""
+        shimmer = getattr(self, "_shimmer", None)
+        if shimmer is not None:
+            try:
+                shimmer.stop()
+            except tk.TclError:
+                pass
+        pulse = getattr(self, "_pulse", None)
+        if pulse is not None:
+            try:
+                pulse.cancel()
+            except tk.TclError:
+                pass
+        anim.cancel_all()
 
     def open_calculator(self):
         """باز كردن ماشین‌حساب (فرم مستقل؛ چیزی از چیدمان صفحه‌ها را عوض نمی‌کند)."""
@@ -562,7 +644,7 @@ class AmirApp:
         except Exception:
             pass
 
-    def _highlight_nav(self, key: str):
+    def _highlight_nav(self, key: str, animate: bool = True):
         active = GROUP_OF_TAB.get(key)
         for group_key, widget in self.nav_widgets.items():
             kind = "TMenubutton" if isinstance(widget, ttk.Menubutton) else "TButton"
@@ -571,29 +653,43 @@ class AmirApp:
                 widget.configure(style=style)
             except tk.TclError:
                 pass
+        # درخشش کوتاه روی دکمهٔ تازه‌فعال: نشانهٔ بصری تعویض صفحه، بدون تغییر
+        # اندازه یا جابه‌جایی هیچ دکمه‌ای.
+        if not animate or active is None:
+            return
+        widget = self.nav_widgets.get(active)
+        pulse = getattr(self, "_pulse", None)
+        if widget is None or pulse is None:
+            return
+        kind = "TMenubutton" if isinstance(widget, ttk.Menubutton) else "TButton"
+        pulse.play(widget, f"NavGlow.{kind}", f"NavActive.{kind}")
 
     def current_tab(self):
         return self.tabs.get(self._nav_var.get())
 
     def select_tab(self, key: str):
-        """فقط صفحهٔ انتخاب‌شده را نشان بده (بقیه پنهان می‌شوند)."""
+        """صفحهٔ انتخاب‌شده را بالا بیاور؛ بقیه زیر آن پنهان می‌مانند."""
         if key not in self.hosts:
             return
         # فهرست بازشوی کالا/طرف حساب نباید روی صفحهٔ تازه بماند.
         hide_suggestion_popups()
-        for other, host in self.hosts.items():
-            if other == key:
-                host.pack(fill="both", expand=True)
-            else:
-                host.pack_forget()
         self._nav_var.set(key)
+        try:
+            self.hosts[key].tkraise()
+        except tk.TclError:
+            pass
         self._highlight_nav(key)
         tab = self.tabs.get(key)
         if tab is not None:
-            try:
-                tab.refresh()
-            except Exception as exc:      # نباید برنامه را از کار بیندازد
-                self.set_status(f"خطا در بروزرسانی صفحه: {exc}")
+            # فقط اگر داده از آخرین بار عوض شده باشد صفحه دوباره پر می‌شود؛
+            # پر کردن دوبارهٔ صفحهٔ پر از جدول، همان چیزی بود که تعویض صفحه را
+            # کند می‌کرد.
+            if getattr(tab, "_data_epoch", None) != self._data_epoch:
+                try:
+                    tab.refresh()
+                    tab._data_epoch = self._data_epoch
+                except Exception as exc:  # نباید برنامه را از کار بیندازد
+                    self.set_status(f"خطا در بروزرسانی صفحه: {exc}")
             # بعد از بروزرسانی، عرض دکمه‌ها/متن‌ها عوض می‌شود؛ اگر ردیفی جا نشد
             # به چند ردیف شکسته می‌شود تا هیچ دکمه‌ای فشرده یا نیمه پنهان نماند.
             self.root.after_idle(lambda t=tab: autowrap_tree(t))
@@ -602,9 +698,14 @@ class AmirApp:
         """بعد از هر ثبت/حذف: همهٔ صفحه‌ها با داده‌های تازه بازسازی می‌شوند."""
         self.date_label.configure(text=self.fmt.today_label())
         self._update_cash_badge()
-        for key in self.tabs:
+        self._data_epoch += 1
+        # صفحه‌هایی که هنوز ساخته نشده‌اند، هنگام اولین باز شدن دادهٔ تازه
+        # می‌گیرند؛ لازم نیست همین حالا ساخته شوند.
+        for key in self.tabs.built_keys():
+            tab = self.tabs[key]
             try:
-                self.tabs[key].refresh()
+                tab.refresh()
+                tab._data_epoch = self._data_epoch
             except Exception as exc:
                 self.set_status(f"خطا در بروزرسانی صفحهٔ {key}: {exc}")
         self.set_status("اطلاعات بروزرسانی شد.")
@@ -741,6 +842,7 @@ class AmirApp:
 
     def on_close(self):
         """پشتیبان خودکار تاریخ‌دار، صدای خاموش‌شدن و بستن امن برنامه."""
+        self._stop_animations()
         if getattr(self, "_closing", False):
             return
         self._closing = True

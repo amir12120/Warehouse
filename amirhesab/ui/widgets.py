@@ -14,7 +14,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..core import jalali
 from ..core.ptext import format_num, format_thousands, parse_int
-from . import theme
+from . import anim, theme
 from .theme import COLORS, fonts
 
 
@@ -123,9 +123,15 @@ class ScrollPage(ttk.Frame):
     کارت‌های پایینی (مثل دانلود دیتابیس یا به‌روزرسانی) اصلاً دیده نمی‌شدند.
     """
 
+    #: یک پلهٔ چرخ ماوس چند پیکسل صفحه را جابه‌جا کند (۵۲ = رفتار استاندارد ویندوز)
+    WHEEL_PIXELS = 52
+
     def __init__(self, parent, style: str = "TFrame"):
         super().__init__(parent, style=style)
-        self.canvas = tk.Canvas(self, bg=COLORS["bg"], highlightthickness=0, bd=0)
+        self.canvas = tk.Canvas(self, bg=COLORS["bg"], highlightthickness=0, bd=0,
+                                # گام اسکرول یک پیکسل است تا جابه‌جایی نرم و
+                                # پیوسته باشد (پیش‌فرض ۵۲ پیکسل می‌پرید).
+                                yscrollincrement=1)
         register_themed(self)
         self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.vsb.set)
@@ -133,6 +139,10 @@ class ScrollPage(ttk.Frame):
         self.canvas.pack(side="right", fill="both", expand=True)
         self.inner = ttk.Frame(self.canvas, style=style)
         self._window = self.canvas.create_window((0, 0), window=self.inner, anchor="nw")
+        self._last_width = -1
+        self._region_job: Optional[str] = None
+        self._wheel_delta = 0
+        self._wheel_job: Optional[str] = None
         self.inner.bind("<Configure>", self._sync_region)
         self.canvas.bind("<Configure>", self._sync_width)
 
@@ -144,23 +154,83 @@ class ScrollPage(ttk.Frame):
             pass
 
     def _sync_region(self, _event=None):
+        """محاسبهٔ اندازهٔ محتوا را به یک فرصت بیکاری موکول می‌کند.
+
+        هر تغییر اندازهٔ محتوا (که هنگام ساخت یا بروزرسانی صفحه ده‌ها بار رخ
+        می‌دهد) قبلاً بلافاصله ``bbox`` می‌گرفت و کل صفحه را دوباره می‌چید؛
+        همان چیزی که باز شدن صفحه‌ها را کند می‌کرد.
+        """
+        if self._region_job is not None:
+            return
         try:
-            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+            self._region_job = self.after_idle(self._apply_region)
+        except tk.TclError:
+            self._region_job = None
+
+    def _apply_region(self):
+        self._region_job = None
+        try:
+            height = max(self.inner.winfo_reqheight(), self.canvas.winfo_height())
+            width = max(self.canvas.winfo_width(), 1)
+            self.canvas.configure(scrollregion=(0, 0, width, height))
         except tk.TclError:
             pass
 
     def _sync_width(self, event):
+        # تغییر چندپیکسلی عرض (بازشدن نوار اسکرول) نباید کل صفحه را از نو بچیند.
+        if event.width == self._last_width:
+            return
+        self._last_width = event.width
         try:
             self.canvas.itemconfigure(self._window, width=max(event.width, 1))
-            self.canvas.configure(scrollregion=self.canvas.bbox("all"))
+        except tk.TclError:
+            pass
+        self._sync_region()
+
+    def scroll_by_wheel(self, event) -> bool:
+        """چرخ ماوس را جمع می‌کند و در یک فریم جابه‌جا می‌کند.
+
+        چرخ سریع ماوس ده‌ها رویداد پشت‌سرهم می‌فرستد؛ اجرای بی‌درنگ همهٔ آن‌ها
+        صفحه را قفل می‌کرد. اینجا مجموع حرکت در یک قدم جمع می‌شود، پس هر فریم
+        حداکثر یک بار رسم می‌شود.
+        """
+        if not event.delta:
+            return False
+        self._wheel_delta += int(event.delta)
+        if self._wheel_job is None:
+            try:
+                self._wheel_job = self.after(10, self._flush_wheel)
+            except tk.TclError:
+                self._wheel_job = None
+        return True
+
+    def _flush_wheel(self):
+        self._wheel_job = None
+        delta, self._wheel_delta = self._wheel_delta, 0
+        if not delta:
+            return
+        pixels = round(-delta / 120 * self.WHEEL_PIXELS)
+        if not pixels:
+            pixels = -1 if delta > 0 else 1
+        try:
+            # در هر فریم بیش از یک صفحه جابه‌جا نمی‌شویم تا صفحه «نپرد».
+            limit = max(self.canvas.winfo_height(), 80)
+            pixels = max(-limit, min(limit, pixels))
+            self.canvas.yview_scroll(pixels, "units")
         except tk.TclError:
             pass
 
-    def scroll_by_wheel(self, event) -> bool:
-        if not event.delta:
-            return False
-        self.canvas.yview_scroll(int(-event.delta / 120), "units")
-        return True
+    def cancel_pending_jobs(self):
+        """کارهای موکول (اسکرول/اندازه) را لغو می‌کند؛ هنگام بستن پنجره."""
+        for job in (self._region_job, self._wheel_job):
+            if job is None:
+                continue
+            try:
+                self.after_cancel(job)
+            except tk.TclError:
+                pass
+        self._region_job = None
+        self._wheel_job = None
 
     def reset_scroll(self):
         try:
@@ -222,6 +292,7 @@ class Card(ttk.Frame):
             self.canvas.configure(bg=COLORS["bg"])
         except tk.TclError:
             pass
+        self._sync_key = None
         self._sync()
 
     def _sync(self, _event=None):
@@ -233,6 +304,13 @@ class Card(ttk.Frame):
             current_w = self.canvas.winfo_width()
             width = current_w if current_w > 1 else req_w
             height = max(self.canvas.winfo_height(), req_h)
+            # اگر اندازه و جای کارت عوض نشده، کشیدن دوبارهٔ سایه و کادر فقط
+            # وقت و رسم تلف‌کردن است (هنگام چیده شدن صفحه‌ها صدها بار صدا زده
+            # می‌شود).
+            sync_key = (width, height, req_h)
+            if getattr(self, "_sync_key", None) == sync_key:
+                return
+            self._sync_key = sync_key
             if int(self.canvas.cget("height")) != int(req_h):
                 self.canvas.configure(height=int(req_h))
             self.canvas.itemconfigure(
@@ -363,11 +441,11 @@ def autowrap_row(frame, gap: int = 6) -> bool:
         if not rows:
             return
         columns = max(len(row) for row in rows)
-        # امضای چیدمان فقط به «چند ستون و هر ردیف چند دکمه» بستگی دارد؛ عرض با
-        # یک حاشیهٔ ۲۴ پیکسلی گرد می‌شود تا تغییرهای چندپیکسلی (بازشدن نوار
-        # اسکرول) باعث چیدمان بی‌پایان و قفل‌شدن پنجره نشوند.
-        bucket = available // 24
-        signature = (bucket, columns, tuple(len(row) for row in rows))
+        # امضا فقط به «چند ستون و هر ردیف چند دکمه» بستگی دارد، نه به عرض دقیق؛
+        # چون خودِ چیدمان (grid) با عرض کشسان می‌شود. اگر ساختار ردیف‌ها عوض
+        # نشده باشد، دوباره چیدن همهٔ دکمه‌ها فقط وقت و رسم تلف‌کردن است —
+        # همان چیزی که باز شدن و جابه‌جایی صفحه‌ها را کند می‌کرد.
+        signature = (columns, tuple(len(row) for row in rows))
         if getattr(frame, "_wrap_signature", None) == signature:
             return
         passes = getattr(frame, "_wrap_passes", 0) + 1
@@ -463,7 +541,23 @@ class StatCard(Card):
             pass
 
     def set(self, value: str, hint: str = "", color: Optional[str] = None):
-        self.value.configure(text=value)
+        # کارت‌هایی که روی صفحه دیده می‌شوند، عددشان به‌جای پرش یک‌باره، کوتاه
+        # بالا می‌شمارد؛ اگر کارت پنهان باشد یا عدد عوض نشده باشد، همان متن
+        # مستقیم گذاشته می‌شود (بدون هزینهٔ اضافه).
+        previous = getattr(self, "_last_value", None)
+        self._last_value = value
+        animate = (value != previous and self.winfo_ismapped()
+                   and anim.number_span(value) is not None)
+        if animate:
+            anim.cancel_tweens(self.value)
+            tween = anim.animate_number_text(self.value, value)
+            if tween is not None:
+                setattr(self.value, "_anim_tween", tween)
+            else:
+                self.value.configure(text=value)
+        else:
+            anim.cancel_tweens(self.value)
+            self.value.configure(text=value)
         if color:
             self.value.configure(foreground=color)
         else:
