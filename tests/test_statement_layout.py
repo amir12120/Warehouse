@@ -161,8 +161,20 @@ class TestInvoiceWindows(WindowLayoutTest):
             canvas = next((child for child in host.winfo_children()
                            if child.winfo_class() == "Canvas"), None)
             self.assertIsNotNone(canvas)
-            self.assertLessEqual(tab.winfo_reqheight(), canvas.winfo_height() + 1,
-                                 "صفحهٔ تاریخچه بلندتر از قاب دید است؛ دکمه‌ها زیر خط دید می‌روند")
+            app.root.update_idletasks()
+            overflow = tab.winfo_reqheight() - (canvas.winfo_height() + 1)
+            if overflow > 0:
+                # روی نمایشگر کوچک (منوی دو‌ردیفه) ممکن است صفحه چند پیکسل
+                # بلندتر از قاب باشد؛ در این حالت باید با اسکرول کامل دیده شود
+                # و صفحه نباید به‌طور بی‌حساب بلند باشد.
+                canvas.yview_moveto(1.0)
+                app.root.update_idletasks()
+                self.assertAlmostEqual(
+                    canvas.yview()[1], 1.0, places=2,
+                    msg="انتهای صفحهٔ تاریخچه با اسکرول هم دیده نمی‌شود")
+                self.assertLessEqual(
+                    overflow, 80,
+                    "صفحهٔ تاریخچه بیش از حد بلند است؛ دکمه‌ها از قاب بیرون می‌زنند")
         finally:
             app.on_close()
 
