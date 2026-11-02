@@ -66,6 +66,12 @@ PALETTES = {
         "neon": "#2563eb",
         "neon_2": "#0ea5b7",
         "on_primary": "#ffffff",
+        # سرصفحه در هر دو حالت تیره است، پس متن روی آن همیشه روشن می‌شود
+        # (قبلاً در حالت روشن متن تیره روی سرصفحهٔ تیره می‌افتاد و خوانده
+        # نمی‌شد).
+        "on_header": "#eaf1fb",
+        # رنگ متن لینکی/شبح روی کارت؛ در حالت تیره روشن‌تر از primary است.
+        "link": "#1c4fd0",
         "chip": "#f3eeff",
         "scroll": "#d3c9e8",
         "disabled": "#c0b6d2",
@@ -106,6 +112,8 @@ PALETTES = {
         "neon": "#22d3ee",
         "neon_2": "#a78bfa",
         "on_primary": "#04121f",
+        "on_header": "#eaf1fb",
+        "link": "#7db2ff",
         "chip": "#1d2b3c",
         "scroll": "#2b3949",
         "disabled": "#4a5a6d",
@@ -408,14 +416,15 @@ def apply(root: tk.Tk) -> ttk.Style:
            background=[("pressed", COLORS["bad"]), ("active", COLORS["bad"])],
            relief=[("pressed", "sunken"), ("active", "raised")])
     st.configure("Ghost.TButton", background=COLORS["card"],
-                 foreground=COLORS["primary"], borderwidth=1, relief="flat",
+                 foreground=COLORS["link"], borderwidth=1, relief="flat",
                  lightcolor=COLORS["card"], darkcolor=COLORS["line"],
                  bordercolor=COLORS["line"])
-    st.map("Ghost.TButton", background=[("active", COLORS["primary_soft"])])
+    st.map("Ghost.TButton", background=[("active", COLORS["primary_soft"])],
+           foreground=[("active", COLORS["link"])])
 
     # دکمهٔ آیکونی نوار بالا (ماشین‌حساب، تغییر تم): کوچک، هم‌اندازهٔ نشان‌ها
     st.configure("Icon.TButton", padding=(8, 3), font=f["tab"],
-                 background=COLORS["header_2"], foreground=COLORS["text"],
+                 background=COLORS["header_2"], foreground=COLORS["on_header"],
                  borderwidth=1, relief="raised", lightcolor=COLORS["edge"],
                  darkcolor=COLORS["sidebar"], bordercolor=COLORS["line"])
     st.map("Icon.TButton",

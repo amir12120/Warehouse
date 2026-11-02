@@ -22,6 +22,7 @@ from typing import Optional
 
 from ..core.ptext import fa_digits, format_num, to_latin_digits
 from .theme import COLORS, fonts
+from .widgets import register_themed
 
 _OPERATORS = {"+", "-", "*", "/", "%", ".", "(", ")"}
 _ALIASES = {"×": "*", "÷": "/", "−": "-", "٫": ".", "،": "", ",": ""}
@@ -123,9 +124,20 @@ class CalculatorDialog(tk.Toplevel):
             pass
         self.expr = ""
         self._build()
+        # پنجرهٔ ماشین‌حساب هم مثل بقیهٔ برنامه با تغییر حالت روشن/تیره رنگ
+        # می‌گیرد؛ وگرنه اگر هنگام تغییر تم باز باشد، متن و زمینه هم‌رنگ
+        # می‌شدند و خواندنش سخت بود.
+        register_themed(self)
         self._bind_keys()
         self._center(parent)
         self.after(60, self.focus_force)
+
+    def apply_theme(self):
+        """پس‌زمینهٔ پنجره را با پالت تازه هماهنگ می‌کند."""
+        try:
+            self.configure(bg=COLORS["card"])
+        except tk.TclError:
+            pass
 
     # ------------------------------------------------------------------ ساخت
     def _build(self):

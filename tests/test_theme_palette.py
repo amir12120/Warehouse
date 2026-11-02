@@ -46,7 +46,11 @@ class PaletteTest(unittest.TestCase):
         for name, palette in theme.PALETTES.items():
             pairs = (("text", "card"), ("text", "bg"), ("muted", "card"),
                      ("muted", "bg"), ("on_primary", "primary"),
-                     ("ok", "card"), ("bad", "card"))
+                     ("ok", "card"), ("bad", "card"),
+                     # سرصفحه در هر دو حالت تیره است؛ متن دکمه‌هایش باید روشن باشد
+                     ("on_header", "header_2"), ("on_header", "header_1"),
+                     # متن دکمهٔ شبح/لینکی روی کارت (ماشین‌حساب و …)
+                     ("link", "card"))
             for foreground, background in pairs:
                 ratio = contrast_ratio(palette[foreground], palette[background])
                 self.assertGreaterEqual(
