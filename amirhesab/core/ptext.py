@@ -175,3 +175,64 @@ def clean_display_name(name) -> str:
     s = s.translate(_ZERO_WIDTH)
     s = re.sub(r"\s+", " ", s).strip()
     return s
+
+
+# ------------------------------------------------------- عدد به حروف فارسی
+# روی فاکتور چاپی، مبلغ به حروف هم می‌آید: مشتری لازم نیست عدد را بخواند یا
+# صفرها را بشمارد؛ همین‌جا می‌بیند «هفت میلیون و پانصد هزار تومان».
+
+_ONES = ("", "یک", "دو", "سه", "چهار", "پنج", "شش", "هفت", "هشت", "نه")
+_TEENS = ("ده", "یازده", "دوازده", "سیزده", "چهارده", "پانزده", "شانزده",
+          "هفده", "هجده", "نوزده")
+_TENS = ("", "ده", "بیست", "سی", "چهل", "پنجاه", "شصت", "هفتاد", "هشتاد",
+         "نود")
+_HUNDREDS = ("", "صد", "دویست", "سیصد", "چهارصد", "پانصد", "ششصد", "هفتصد",
+             "هشتصد", "نهصد")
+_SCALES = ("", " هزار", " میلیون", " میلیارد", " هزار میلیارد")
+
+
+def _three_digits_to_words(value: int) -> str:
+    parts = []
+    hundreds, rest = divmod(value, 100)
+    if hundreds:
+        parts.append(_HUNDREDS[hundreds])
+    if 10 <= rest < 20:
+        parts.append(_TEENS[rest - 10])
+    else:
+        tens, ones = divmod(rest, 10)
+        if tens:
+            parts.append(_TENS[tens])
+        if ones:
+            parts.append(_ONES[ones])
+    return " و ".join(part for part in parts if part)
+
+
+def number_to_words_fa(value) -> str:
+    """عدد صحیح را به حروف فارسی برمی‌گرداند (برای فاکتور و چک).
+
+    عدد منفی با پیشوند «منفی» و صفر با «صفر»؛ ورودی اعشاری به نزدیک‌ترین
+    عدد صحیح گرد می‌شود چون فاکتورها به تومان (بدون اعشار) هستند.
+    """
+    try:
+        number = int(round(float(to_latin_digits(str(value)).replace(",", "")
+                                 or 0)))
+    except (TypeError, ValueError):
+        return ""
+    if number == 0:
+        return "صفر"
+    sign = "منفی " if number < 0 else ""
+    number = abs(number)
+    groups = []
+    index = 0
+    while number > 0:
+        number, chunk = divmod(number, 1000)
+        if chunk:
+            # «هزار» تنها خوانده می‌شود، نه «یک هزار» (همان چیزی که در فارسی
+            # می‌گوییم و روی فاکتور طبیعی‌تر است).
+            if chunk == 1 and index == 1:
+                word = "هزار"
+            else:
+                word = _three_digits_to_words(chunk) + _SCALES[min(index, len(_SCALES) - 1)]
+            groups.append(word.strip())
+        index += 1
+    return sign + " و ".join(reversed(groups))

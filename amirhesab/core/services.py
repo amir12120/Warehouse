@@ -22,6 +22,12 @@ from .search import find_by_norm, has_exact, search_products
 
 SETTING_DEFAULTS = {
     "shop_name": "فروشگاه موبایل امیر",
+    # مشخصات تماس فروشگاه روی سربرگ فاکتور چاپی (خالی = چاپ نشدن)
+    "shop_phone": "",
+    "shop_address": "",
+    # ظاهر برنامه: حالت رنگی و ضریب بزرگ‌نمایی متن
+    "theme_mode": "light",
+    "ui_scale": "1",
     "fa_digits": "1",          # نمایش اعداد فارسی
     "low_stock": "2",          # آستانهٔ هشدار کم‌موجودی
     # پشتیبان خودکار هنگام بستن برنامه: مسیر خالی = پوشهٔ backups پیش‌فرض
@@ -273,6 +279,14 @@ class Store:
 
     def shop_name(self) -> str:
         return self.setting("shop_name") or ""
+
+    def shop_phone(self) -> str:
+        """شمارهٔ تماس فروشگاه برای سربرگ فاکتور (خالی = نمایش داده نشود)."""
+        return str(self.setting("shop_phone", "") or "").strip()
+
+    def shop_address(self) -> str:
+        """نشانی فروشگاه برای سربرگ فاکتور (خالی = نمایش داده نشود)."""
+        return str(self.setting("shop_address", "") or "").strip()
 
     def use_fa_digits(self) -> bool:
         return self.setting("fa_digits", "1") == "1"

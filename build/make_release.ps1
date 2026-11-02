@@ -56,8 +56,9 @@ if ($initText -notmatch 'VERSION\s*=\s*.([0-9]+\.[0-9]+\.[0-9]+).') {
 $version = $Matches[1]
 Write-Host "   نسخهٔ این انتشار: $version" -ForegroundColor Green
 
-Write-Host '۲/۸ ساخت آیکون...' -ForegroundColor Cyan
+Write-Host '۲/۸ ساخت آیکون و لوگو...' -ForegroundColor Cyan
 & $python tools\make_icon.py
+& $python tools\make_logo.py
 
 Write-Host '۳/۸ تست‌های منطق و مهاجرت...' -ForegroundColor Cyan
 & $python -m unittest discover -s tests

@@ -64,9 +64,22 @@ class NavigationTest(unittest.TestCase):
         flat = [c[0] for g in NAV_GROUPS for c in g[3]]
         self.assertNotIn("inventory", [g[0] for g in NAV_GROUPS])
         self.assertIn("inventory", flat)
-        # همهٔ ابزارهای ناوبری در سمت راست چیده شده‌اند (راست‌به‌چپ).
-        for widget in self.app.nav_widgets.values():
-            self.assertEqual(widget.pack_info().get("side"), "right")
+        # همهٔ ابزارهای ناوبری با چیدمان راست‌به‌چپ چیده شده‌اند: صفحهٔ اول
+        # (داشبورد) در راست‌ترین ستون است و هر گروه بعدی یک ستون به چپ می‌رود.
+        # این چیدمان با grid انجام می‌شود تا در پنجرهٔ باریک یا با فونت بزرگ،
+        # منو در چند ردیف بچیند و هیچ دکمه‌ای از کادر بیرون نزند.
+        self.app.root.update_idletasks()
+        positions = [self.app.nav_widgets[group[0]] for group in NAV_GROUPS]
+        for widget in positions:
+            self.assertEqual(widget.winfo_manager(), "grid")
+        infos = [widget.grid_info() for widget in positions]
+        rows = {}
+        for info in infos:
+            rows.setdefault(info["row"], []).append(info["column"])
+        for columns in rows.values():
+            self.assertEqual(columns, sorted(columns, reverse=True))
+        # داشبورد (اولین گروه) راست‌ترین ستون است.
+        self.assertEqual(infos[0]["column"], max(info["column"] for info in infos))
 
     def test_selecting_menu_child_swaps_only_that_page(self):
         self.app.select_tab("sale")

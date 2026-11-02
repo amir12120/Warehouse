@@ -34,6 +34,7 @@ class SettingsTab(ttk.Frame):
         self._update_info = None
 
         self._build_shop_card()
+        self._build_appearance_card()
         self._build_view_card()
         self._build_security_card()
         self._build_numbering_card()
@@ -47,16 +48,123 @@ class SettingsTab(ttk.Frame):
 
     # ------------------------------------------------------------------ ساخت
     def _build_shop_card(self):
-        card = Card(self, "مشخصات فروشگاه")
+        card = Card(self, "مشخصات فروشگاه (روی فاکتور چاپی می‌آید)")
         card.pack(fill="x")
         row = ttk.Frame(card.body, style="Card.TFrame")
         row.pack(fill="x")
         ttk.Label(row, text="نام فروشگاه:", style="Field.TLabel").pack(side="right", padx=(0, 6))
         self.shop_entry = tk.Entry(row, width=32, justify="right", font=fonts()["base"],
-                                   bd=1, relief="solid", highlightthickness=0, bg="white")
+                                   bd=1, relief="solid", highlightthickness=0,
+                                   bg=COLORS["input_bg"], fg=COLORS["text"],
+                                   insertbackground=COLORS["text"])
         self.shop_entry.pack(side="right", padx=(0, 10), ipady=3)
         ttk.Button(row, text="💾 ذخیره", style="Primary.TButton",
                    command=self.save_shop).pack(side="right")
+
+        # تلفن و نشانی برای سربرگ فاکتور؛ مشتری باید بداند از کجا و با چه
+        # شماره‌ای خرید کرده است. هر دو اختیاری‌اند (خالی = چاپ نمی‌شود).
+        row2 = ttk.Frame(card.body, style="Card.TFrame")
+        row2.pack(fill="x", pady=(8, 0))
+        ttk.Label(row2, text="تلفن فروشگاه:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.phone_entry = tk.Entry(row2, width=18, justify="right",
+                                    font=fonts()["base"], bd=1, relief="solid",
+                                    highlightthickness=0, bg=COLORS["input_bg"],
+                                    fg=COLORS["text"],
+                                    insertbackground=COLORS["text"])
+        self.phone_entry.pack(side="right", padx=(0, 14), ipady=3)
+        ttk.Label(row2, text="نشانی:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.address_entry = tk.Entry(row2, width=36, justify="right",
+                                      font=fonts()["base"], bd=1, relief="solid",
+                                      highlightthickness=0, bg=COLORS["input_bg"],
+                                      fg=COLORS["text"],
+                                      insertbackground=COLORS["text"])
+        self.address_entry.pack(side="right", ipady=3)
+        ttk.Button(row2, text="💾 ذخیره", style="Primary.TButton",
+                   command=self.save_shop).pack(side="right", padx=(0, 10))
+
+    def _build_appearance_card(self):
+        """حالت رنگ و بزرگ‌نمایی متن — روی نمایشگرهای کوچک و چشم‌های خسته.
+
+        تغییرها همان لحظه اعمال می‌شوند و در فایل اطلاعات ذخیره می‌گردند تا با
+        دفعهٔ بعد باز شدن برنامه هم باقی بمانند.
+        """
+        card = Card(self, "ظاهر برنامه (حالت تیره و بزرگ‌نمایی متن)")
+        card.pack(fill="x", pady=(10, 0))
+        body = card.body
+
+        row = ttk.Frame(body, style="Card.TFrame")
+        row.pack(fill="x")
+        ttk.Label(row, text="حالت رنگی:", style="Field.TLabel").pack(side="right",
+                                                                       padx=(0, 6))
+        self.theme_var = tk.StringVar(value="روشن")
+        self.theme_combo = ttk.Combobox(row, textvariable=self.theme_var, state="readonly",
+                                        width=10, justify="right",
+                                        values=["روشن", "تیره"])
+        self.theme_combo.pack(side="right", padx=(0, 18))
+        self.theme_combo.bind("<<ComboboxSelected>>", lambda e: self._theme_changed())
+
+        ttk.Label(row, text="اندازهٔ متن:", style="Field.TLabel").pack(side="right",
+                                                                        padx=(0, 6))
+        self.scale_var = tk.StringVar(value="معمولی (۱۰۰٪)")
+        self.scale_combo = ttk.Combobox(row, textvariable=self.scale_var, state="readonly",
+                                        width=16, justify="right",
+                                        values=[label for _value, label in self._scale_choices()])
+        self.scale_combo.pack(side="right", padx=(0, 12))
+        self.scale_combo.bind("<<ComboboxSelected>>", lambda e: self._scale_changed())
+        ttk.Button(row, text="بازگشت به پیش‌فرض", style="Ghost.TButton",
+                   command=self.reset_appearance).pack(side="right", padx=(0, 8))
+
+        ttk.Label(body,
+                  text=("با Ctrl+Plus و Ctrl+Minus هم می‌توانی متن را بزرگ و کوچک کنی و "
+                        "با Ctrl+D حالت تیره را عوض کنی. همهٔ صفحه‌ها با هماهنگی تغییر "
+                        "می‌کنند و دکمه‌ها بیرون از کادر نمی‌افتند."),
+                  style="CardMuted.TLabel", justify="right", wraplength=880
+                  ).pack(anchor="e", pady=(8, 0))
+        self.appearance_note = ttk.Label(body, text="", style="CardMuted.TLabel",
+                                         justify="right", wraplength=880)
+        self.appearance_note.pack(anchor="e")
+
+    # ----------------------------------------------------- گزینه‌های ظاهر
+    @staticmethod
+    def _scale_choices():
+        return ((0.85, "کوچک (۸۵٪)"), (1.0, "معمولی (۱۰۰٪)"),
+                (1.15, "بزرگ (۱۱۵٪)"), (1.3, "خیلی بزرگ (۱۳۰٪)"),
+                (1.5, "بزرگ‌ترین (۱۵۰٪)"))
+
+    def _refresh_appearance(self):
+        """کمبوهای تم و اندازهٔ متن با وضعیت واقعیِ برنامه هماهنگ می‌شوند."""
+        dark = str(self.store.setting("theme_mode", "light")) == "dark"
+        self.theme_var.set("تیره" if dark else "روشن")
+        current = float(self.app.current_font_scale() or 1.0)
+        label = next((l for value, l in self._scale_choices()
+                      if abs(value - current) < 0.001), None)
+        if label is None:
+            label = f"سفارشی ({int(round(current * 100))}٪)"
+        self.scale_var.set(label)
+        if hasattr(self, "appearance_note"):
+            self.appearance_note.configure(
+                text=f"وضعیت فعلی: حالت {'تیره' if dark else 'روشن'} • "
+                     f"اندازهٔ متن {int(round(current * 100))}٪")
+
+    def _theme_changed(self):
+        mode = "dark" if self.theme_var.get() == "تیره" else "light"
+        self.app.set_theme_mode(mode)
+        self.refresh()
+
+    def _scale_changed(self):
+        choices = dict(self._scale_choices())
+        label = self.scale_var.get()
+        value = next((v for v, l in self._scale_choices() if l == label), 1.0)
+        self.app.set_font_scale(value)
+        self.refresh()
+
+    def reset_appearance(self):
+        self.app.set_theme_mode("light")
+        self.app.set_font_scale(1.0)
+        self.refresh()
+        info(self, "انجام شد", "حالت روشن و اندازهٔ متن معمولی برگشت.")
 
     def _build_view_card(self):
         card = Card(self, "نمایش و هشدارها")
@@ -460,8 +568,11 @@ class SettingsTab(ttk.Frame):
     def save_shop(self):
         name = self.shop_entry.get().strip()
         self.store.set_setting("shop_name", name)
+        self.store.set_setting("shop_phone", self.phone_entry.get().strip())
+        self.store.set_setting("shop_address", self.address_entry.get().strip())
         self.app.update_shop_name()
-        info(self, "ذخیره شد", "نام فروشگاه ذخیره شد.")
+        info(self, "ذخیره شد",
+             "نام، تلفن و نشانی فروشگاه ذخیره شد و از این پس روی فاکتور چاپی می‌آید.")
 
     def save_auto_backup(self):
         path = self.backup_dir_var.get().strip()
@@ -793,6 +904,11 @@ class SettingsTab(ttk.Frame):
     def refresh(self):
         self.shop_entry.delete(0, "end")
         self.shop_entry.insert(0, self.store.shop_name())
+        self.phone_entry.delete(0, "end")
+        self.phone_entry.insert(0, self.store.shop_phone())
+        self.address_entry.delete(0, "end")
+        self.address_entry.insert(0, self.store.shop_address())
+        self._refresh_appearance()
         self.fa_var.set(self.store.use_fa_digits())
         self.low_entry.delete(0, "end")
         self.low_entry.insert(0, str(self.store.low_stock()))

@@ -177,7 +177,7 @@ def run_selftest() -> int:
     """همهٔ صفحه‌ها را می‌سازد، دادهٔ نمونه می‌ریزد و مسیرهای اصلی را می‌آزماید."""
     import tempfile
 
-    from amirhesab.core import jalali
+    from amirhesab.core import jalali, printing
     from amirhesab.core.services import Store
     from amirhesab.core import db as db_module
     from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_parties,
@@ -642,6 +642,90 @@ def run_selftest() -> int:
         checks.append(("همهٔ دکمه‌های صفحه‌ها به یک کار وصل‌اند" + (
             " (" + "، ".join(unwired[:3]) + ")" if unwired else ""),
             not unwired))
+
+        # --- ظاهر تازه: لوگو، حالت تیره، بزرگ‌نمایی فت، منوی چندردیفه
+        checks.append(("لوگوی برنامه در سرصفحه دیده می‌شود",
+                       getattr(app, "logo_label", None) is not None))
+        before_bg = theme_module.COLORS["bg"]
+        app.set_theme_mode("dark")
+        app.root.update()
+        checks.append(("حالت تیره فوراً روی رنگ پس‌زمینه اعمال می‌شود",
+                       theme_module.COLORS["bg"] != before_bg and
+                       theme_module.mode() == "dark"))
+        app.set_theme_mode("light")
+        app.root.update()
+        checks.append(("برگشت به حالت روشن هم بی‌درنگ اعمال می‌شود",
+                       theme_module.COLORS["bg"] == before_bg and
+                       theme_module.mode() == "light"))
+
+        base_before = theme_module.fonts()["base"][1]
+        app.set_font_scale(1.3)
+        app.root.update()
+        base_big = theme_module.fonts()["base"][1]
+        checks.append(("بزرگ‌نمایی فت اندازهٔ متن را زیاد می‌کند",
+                       base_big > base_before))
+        app.set_font_scale(1.0)
+        app.root.update()
+        checks.append(("برگشت اندازهٔ فت به حالت معمولی",
+                       theme_module.fonts()["base"][1] == base_before))
+
+        # منو در پنجرهٔ باریک باید چندردیفه بچیند و هیچ دکمه‌ای روی دیگری نیفتد
+        try:
+            app.root.deiconify()
+            app.root.geometry("920x680")
+            app.root.update()
+            app._nav_signature = None
+            app._layout_nav()
+            app.root.update()
+            rows = {}
+            for key, widget in app._nav_items:
+                info = widget.grid_info()
+                rows.setdefault(int(info["row"]), []).append(widget)
+            overlap = False
+            outside = False
+            nav_left = app.nav_bar.winfo_rootx()
+            nav_right = nav_left + app.nav_bar.winfo_width()
+            for widgets_in_row in rows.values():
+                spans = sorted((w.winfo_rootx(), w.winfo_rootx() + w.winfo_width())
+                               for w in widgets_in_row)
+                for (start_a, end_a), (start_b, _end_b) in zip(spans, spans[1:]):
+                    if end_a > start_b + 1:
+                        overlap = True
+                for start, end in spans:
+                    if start < nav_left - 1 or end > nav_right + 1:
+                        outside = True
+            checks.append(("منو در پنجرهٔ باریک چندردیفه می‌شود و روی هم نمی‌افتد",
+                           bool(rows) and not overlap and not outside))
+        finally:
+            app.root.withdraw()
+            app.root.update()
+
+        # ماشین‌حساب: باز شدن، محاسبه و بستن
+        app.open_calculator()
+        calc = app._calculator
+        app.root.update()
+        for key in ("7", "×", "8", "="):
+            calc.press(key)
+        result_text = str(calc.display.cget("text"))
+        calc.destroy()
+        app._calculator = None
+        checks.append(("ماشین‌حساب باز می‌شود و ۷×۸ را ۵۶ حساب می‌کند",
+                       calc.result == 56 and
+                       ("56" in result_text or "۵۶" in result_text)))
+
+        # فاکتور چاپی: لوگو، بلوک پرداخت و مبلغ به حروف
+        printed_invoice = store.list_invoices(kind="sell")
+        if printed_invoice:
+            doc = store.invoice(int(printed_invoice[0]["id"]))
+            doc_lines = store.invoice_lines(int(printed_invoice[0]["id"]))
+            html = printing.invoice_html(doc, doc_lines, store, app.fmt)
+            checks.append(("فاکتور چاپی، لوگو و سربرگ فروشگاه را دارد",
+                           "data:image/png;base64" in html and
+                           "brand-logo" in html))
+            checks.append(("فاکتور چاپی، مبلغ کل و مانده را برجسته نشان می‌دهد",
+                           "مبلغ کل فاکتور" in html and
+                           "مانده (بدهی طرف حساب)" in html and
+                           "مبلغ به حروف" in html))
 
         # --- قفل رمز ورود
         store.set_pin("1234")

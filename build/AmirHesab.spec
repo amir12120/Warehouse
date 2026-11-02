@@ -8,13 +8,21 @@ ICON = ROOT / "build" / "amir.ico"
 
 block_cipher = None
 
+# فایل‌های همراه: فونت فارسی و همهٔ لوگو/آیکون‌ها (هر نامی که در assets باشد).
+_asset_files = sorted(
+    p for p in (ROOT / "assets").glob("*.png")
+    if p.name.startswith(("logo", "icon-"))
+)
+_datas = [(str(ROOT / "assets" / "fonts"), "fonts")]
+_datas += [(str(p), "assets") for p in _asset_files]
+
 a = Analysis(
     [str(ROOT / "main.py")],
     pathex=[str(ROOT)],
     binaries=[],
-    # فونت فارسی همراه برنامه (Vazirmatn، مجوز OFL) تا رابط روی هر ویندوزی
-    # — حتی بدون فونت فارسی نصب‌شده — یکدست و خوانا باشد.
-    datas=[(str(ROOT / "assets" / "fonts"), "fonts")],
+    # فونت فارسی (Vazirmatn، مجوز OFL) و لوگو/آیکون‌های همراه برنامه، تا
+    # در نسخهٔ exe هم بدون نصب چیزی دیده شوند.
+    datas=_datas,
     hiddenimports=["amirhesab", "amirhesab.core", "amirhesab.ui"],
     hookspath=[],
     runtime_hooks=[],

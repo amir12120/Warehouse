@@ -12,12 +12,15 @@ from tkinter import ttk
 from typing import Any, Dict, Optional
 
 from .. import APP_NAME, VERSION
-from ..core import printing, sounds
+from ..core import assets, printing, sounds
 from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
+from . import theme
 from .theme import COLORS, Fmt, apply as apply_theme, fonts
-from .widgets import (Dialog, ScrollPage, confirm, error, hide_suggestion_popups,
-                      info, make_scroll_tree, warn)
+from .widgets import (Dialog, ScrollPage, autowrap_tree, confirm, error,
+                      hide_suggestion_popups, info, make_gradient_bar,
+                      make_scroll_tree, refresh_themed_widgets, warn)
+from .calculator import CalculatorDialog
 
 from .tab_cash import CashTab
 from .tab_cheques import ChequesTab
@@ -79,25 +82,35 @@ class AmirApp:
     def __init__(self, db_path=None, start_hidden: bool = False):
         self.root = tk.Tk()
         self.root.title(APP_NAME)
-        self._fit_to_screen()
-        apply_theme(self.root)
+        # ابتدا داده خوانده می‌شود تا حالت روشن/تیره و اندازهٔ فونتِ ذخیره‌شده
+        # از همان اولین قاب پنجره اعمال شود (نه یک لحظه با تم اشتباه).
         self.store = Store(db_path)
         self.fmt = Fmt(self.store)
+        self._load_appearance()
+        self._fit_to_screen()
+        apply_theme(self.root)
+        self._apply_window_icon()
 
         self._nav_var = tk.StringVar(value="")
         self.tabs: Dict[str, Any] = {}
         self.nav_widgets: Dict[str, Any] = {}
+        self.nav_menus: Dict[str, Any] = {}
         self.hosts: Dict[str, Any] = {}
         self.lan_server = None
+        self._calculator = None
+        self._logo_image = None
 
         self._build_header()
         self._build_nav()
         self._build_pages()
         self._build_status()
         self.root.bind_all("<MouseWheel>", self._on_mousewheel, add="+")
+        self._wrap_job = None
+        self.root.bind("<Configure>", self._on_root_configure, add="+")
 
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.root.bind("<Control-q>", lambda e: self.on_close())
+        self._bind_shortcuts()
         self.select_tab("dashboard")
         if start_hidden:
             self.root.withdraw()
@@ -115,54 +128,205 @@ class AmirApp:
             screen_h = self.root.winfo_screenheight()
         except tk.TclError:
             screen_w, screen_h = 1366, 768
-        width = max(1024, min(1340, screen_w - 40))
-        height = max(600, min(830, screen_h - 90))
+        width = max(960, min(1340, screen_w - 40))
+        height = max(560, min(830, screen_h - 90))
         x = max((screen_w - width) // 2, 0)
         y = max((screen_h - height) // 3, 0)
         self.root.geometry(f"{int(width)}x{int(height)}+{int(x)}+{int(y)}")
-        self.root.minsize(min(1080, screen_w - 40), min(680, screen_h - 70))
+        # کمترین اندازه هم به صفحهٔ نمایش وابسته است تا روی نمایشگرهای کوچک،
+        # پنجره هرگز بزرگ‌تر از صفحه نشود.
+        self.root.minsize(max(min(940, screen_w - 60), 640),
+                          max(min(600, screen_h - 80), 480))
+
+    # ---------------------------------------------------------- ظاهر و نماد
+    def _load_appearance(self):
+        """حالت رنگی و اندازهٔ فونتِ ذخیره‌شده را پیش از ساخت پنجره اعمال می‌کند."""
+        try:
+            saved_mode = str(self.store.setting("theme_mode", "light") or "light")
+        except Exception:
+            saved_mode = "light"
+        theme.set_mode(saved_mode)
+        try:
+            saved_scale = float(self.store.setting("ui_scale", "1") or 1)
+        except (TypeError, ValueError):
+            saved_scale = 1.0
+        theme.set_scale(saved_scale)
+
+    @staticmethod
+    def _load_icon(name: str):
+        """بارگذاری آیکون PNG نوار بالا؛ اگر فایل نبود، ``None`` (متن جای آن)."""
+        path = assets.asset_path(name)
+        if not path:
+            return None
+        try:
+            return tk.PhotoImage(file=str(path))
+        except Exception:
+            return None
+
+    def _apply_window_icon(self):
+        """نماد پنجره (Taskbar) از لوگوی برنامه."""
+        path = assets.logo_png(64)
+        if not path:
+            return
+        try:
+            self._window_icon = tk.PhotoImage(file=str(path))
+            self.root.iconphoto(True, self._window_icon)
+        except Exception:
+            pass
 
     def _build_header(self):
-        header = ttk.Frame(self.root, style="Header.TFrame", padding=(14, 10))
+        header = ttk.Frame(self.root, style="Header.TFrame", padding=(12, 8))
         header.pack(fill="x")
+        self.header = header
+
+        # لوگو + نام فروشگاه (راست). لوگو داخل برچسب تصویری می‌نشیند و عرض
+        # ثابتی دارد، پس نام بلند فروشگاه هیچ‌وقت روی آن نمی‌افتد.
+        self.logo_label = None
+        logo_path = assets.logo_png(48)
+        if logo_path:
+            try:
+                self._logo_image = tk.PhotoImage(file=str(logo_path))
+                self.logo_label = ttk.Label(header, image=self._logo_image,
+                                            style="Header.TLabel")
+                self.logo_label.pack(side="right", padx=(0, 10))
+            except Exception:
+                self.logo_label = None
+
         self.shop_label = ttk.Label(header, text=self.store.shop_name() or APP_NAME,
                                     style="Header.TLabel")
         self.shop_label.pack(side="right")
         self.date_label = ttk.Label(header, text=self.fmt.today_label(),
                                     style="HeaderMuted.TLabel")
         self.date_label.pack(side="right", padx=(14, 0))
-        ttk.Label(header, text=f"{APP_NAME} — نسخهٔ {VERSION}",
-                  style="HeaderMuted.TLabel").pack(side="left")
+
+        ttk.Label(header, text=f"نسخهٔ {VERSION}",
+                  style="HeaderMuted.TLabel").pack(side="left", padx=(8, 0))
         # موجودی صندوق همیشه در نوار بالا دیده می‌شود.
         self.cash_var = tk.StringVar(value="")
         ttk.Label(header, textvariable=self.cash_var, style="CashBadge.TLabel").pack(
-            side="left", padx=(0, 12))
-        # خط نورانی زیر سرصفحه، ظاهر برنامه‌های حسابداری مدرن را کامل می‌کند.
-        accent = tk.Frame(self.root, bg=COLORS["primary"], height=3)
-        accent.pack(fill="x")
+            side="left", padx=(0, 10))
+
+        # دو دکمهٔ آیکونی: ماشین‌حساب و تغییر حالت روشن/تیره.
+        # اندازهٔ کوچک و در سرصفحه‌اند تا هیچ کارت یا دکمهٔ صفحه را جابه‌جا نکنند.
+        # آیکون‌ها PNG هستند (نه ایموجی) چون ایموجی در فونت رابط رسم نمی‌شد و
+        # دکمه خالی دیده می‌شد.
+        self._calc_icon = self._load_icon("icon-calc-24.png")
+        self._moon_icon = self._load_icon("icon-moon-24.png")
+        self._sun_icon = self._load_icon("icon-sun-24.png")
+        self.calc_button = ttk.Button(
+            header, text="حساب" if self._calc_icon else "🧮",
+            image=self._calc_icon or "", compound="left", style="Icon.TButton",
+            takefocus=True, command=self.open_calculator)
+        self.calc_button.pack(side="left", padx=(4, 0))
+        self.calc_button.bind("<Enter>", lambda e: self.set_status(
+            "ماشین‌حساب — با Ctrl+K هم باز می‌شود."))
+        self.calc_button.bind("<Leave>", lambda e: self.set_status("آماده"))
+
+        self.theme_button = ttk.Button(header, text="تیره" if self._moon_icon else "🌙",
+                                       image=self._moon_icon or "", compound="left",
+                                       style="Icon.TButton", takefocus=True,
+                                       command=self.toggle_theme_mode)
+        self.theme_button.pack(side="left", padx=(4, 0))
+        self.theme_button.bind("<Enter>", lambda e: self.set_status(
+            "تغییر حالت روشن/تیره — با Ctrl+D هم عوض می‌شود."))
+        self.theme_button.bind("<Leave>", lambda e: self.set_status("آماده"))
+        self._sync_theme_button()
+
+        # نوار نئونی گرادیانی زیر سرصفحه (فقط ۳ پیکسل، بدون جابه‌جایی محتوا)
+        self.accent_bar = make_gradient_bar(self.root, height=3)
+        self.accent_bar.pack(fill="x")
         self._update_cash_badge()
 
     def _build_nav(self):
-        """نوار منو: هر گروه راست‌چین؛ گروه‌های چندصفحه‌ای منوی بازشو دارند."""
+        """نوار منو: هر گروه راست‌چین؛ گروه‌های چندصفحه‌ای منوی بازشو دارند.
+
+        به‌جای ``pack`` از ``grid`` استفاده می‌شود تا وقتی پنجره باریک است (یا
+        اندازهٔ فونت بزرگ شده) منو در چند ردیف بچیند و هیچ دکمه‌ای بیرون از
+        صفحه نماند و روی هم نیفتد.
+        """
         nav = ttk.Frame(self.root, style="Nav.TFrame")
-        nav.pack(fill="x", padx=10, pady=(8, 0))
+        nav.pack(fill="x", padx=10, pady=(6, 0))
         self.nav_bar = nav
+        self._nav_items = []
         for group_key, icon, label, children in NAV_GROUPS:
             if len(children) == 1:
                 key = children[0][0]
                 widget = ttk.Button(nav, text=f"{icon}  {label}", style="Nav.TButton",
                                     command=lambda k=key: self.select_tab(k))
-                widget.pack(side="right")
             else:
                 widget = ttk.Menubutton(nav, text=f"{icon}  {label}  ▾",
                                         style="Nav.TMenubutton")
-                menu = tk.Menu(widget, tearoff=0, font=fonts()["base"])
+                menu = tk.Menu(widget, tearoff=0, font=fonts()["base"],
+                               bg=COLORS["card"], fg=COLORS["text"],
+                               activebackground=COLORS["primary_soft"],
+                               activeforeground=COLORS["primary"],
+                               selectcolor=COLORS["primary"],
+                               bd=1, relief="flat")
                 for key, title, _cls in children:
                     menu.add_command(label=title,
                                      command=lambda k=key: self.select_tab(k))
                 widget.configure(menu=menu)
-                widget.pack(side="right")
+                self.nav_menus[group_key] = menu
             self.nav_widgets[group_key] = widget
+            self._nav_items.append((group_key, widget))
+        nav.bind("<Configure>", self._layout_nav, add="+")
+        self.root.after_idle(self._layout_nav)
+
+    def _layout_nav(self, event=None):
+        """چیدن منوها در ردیف‌هایی که به عرض پنجره می‌خورند (راست‌به‌چپ)."""
+        nav = getattr(self, "nav_bar", None)
+        items = getattr(self, "_nav_items", None)
+        if nav is None or not items:
+            return
+        width = None
+        if event is not None and getattr(event, "width", 0) > 1:
+            width = int(event.width)
+        if not width or width <= 1:
+            try:
+                width = int(nav.winfo_width())
+            except tk.TclError:
+                width = 0
+        if width <= 1:
+            # پنجرهٔ هنوز نمایش‌داده‌نشده (یا کوچک‌شده) عرض واقعی ندارد؛ از
+            # عرض پنجرهٔ اصلی استفاده می‌شود تا چیدمان از همان ابتدا درست باشد.
+            try:
+                width = max(int(self.root.winfo_width()),
+                            int(self.root.winfo_reqwidth()), 1024)
+            except tk.TclError:
+                width = 1024
+        gap = 6
+        widths = []
+        for _key, widget in items:
+            try:
+                widths.append(int(widget.winfo_reqwidth()))
+            except tk.TclError:
+                widths.append(84)
+        # اگر نه عرض پنجره و نه اندازهٔ دکمه‌ها عوض نشده، چیدن دوباره لازم نیست
+        # (وگرنه هر بار <Configure> دوباره چیدمان را تغییر می‌داد).
+        signature = (width, tuple(widths))
+        if getattr(self, "_nav_signature", None) == signature:
+            return
+        self._nav_signature = signature
+        rows, current, used = [], [], 0
+        for (key, widget), needed_size in zip(items, widths):
+            needed = needed_size + gap
+            if current and used + needed > width:
+                rows.append(current)
+                current, used = [], 0
+            current.append((key, widget))
+            used += needed
+        if current:
+            rows.append(current)
+        columns = max(len(row) for row in rows)
+        for key, widget in items:
+            widget.grid_forget()
+        for row_index, row in enumerate(rows):
+            for position, (_key, widget) in enumerate(row):
+                widget.grid(row=row_index, column=columns - 1 - position,
+                            sticky="e", padx=(gap, 0), pady=1)
+        for column in range(columns):
+            nav.grid_columnconfigure(column, weight=1 if column == 0 else 0)
+        nav.grid_columnconfigure(columns - 1, weight=0)
 
     def _build_pages(self):
         self.body = ttk.Frame(self.root, style="TFrame")
@@ -173,6 +337,31 @@ class AmirApp:
             page.pack(fill="both", expand=True)
             self.tabs[key] = page
             self.hosts[key] = host
+
+    def _on_root_configure(self, event=None):
+        """با تغییر اندازهٔ پنجره، چیدمان دکمه‌ها و منو دوباره تنظیم می‌شود."""
+        if event is not None and getattr(event, "widget", None) is not self.root:
+            return
+        if self._wrap_job is not None:
+            try:
+                self.root.after_cancel(self._wrap_job)
+            except tk.TclError:
+                pass
+        self._wrap_job = self.root.after(220, self._auto_wrap_rows)
+
+    def _auto_wrap_rows(self):
+        """ردیف‌های دکمه‌ای که از عرض صفحه بیرون می‌زنند را چندردیفه کن."""
+        self._wrap_job = None
+        try:
+            if not self.root.winfo_exists():
+                return
+            tab = self.current_tab()
+            if tab is None or not tab.winfo_exists():
+                return
+            autowrap_tree(tab)
+        except tk.TclError:
+            # ممکن است پنجره در همین لحظه بسته شده باشد؛ بی‌صدا رد می‌شویم.
+            pass
 
     def _on_mousewheel(self, event):
         """چرخ ماوس صفحهٔ فعال را اسکرول می‌کند.
@@ -202,6 +391,112 @@ class AmirApp:
                                       anchor="e")
         self.status_label.pack(fill="x", side="bottom")
         self.set_status("به برنامهٔ حسابداری و انبارداری امیر خوش آمدید.")
+
+    # ------------------------------------------------------- ظاهر، ماشین‌حساب
+    def _bind_shortcuts(self):
+        """کلیدهای میان‌بر: ماشین‌حساب، بزرگ‌نمایی متن، حالت روشن/تیره."""
+        for sequence in ("<Control-k>", "<Control-K>", "<Control-F9>"):
+            self.root.bind(sequence, lambda e: self.open_calculator())
+        for sequence in ("<Control-plus>", "<Control-equal>", "<Control-KP_Add>",
+                         "<Control-greater>"):
+            self.root.bind(sequence, lambda e: self.zoom_in())
+        for sequence in ("<Control-minus>", "<Control-KP_Subtract>"):
+            self.root.bind(sequence, lambda e: self.zoom_out())
+        self.root.bind("<Control-Key-0>", lambda e: self.zoom_reset())
+        self.root.bind("<Control-d>", lambda e: self.toggle_theme_mode())
+
+    def _sync_theme_button(self):
+        """آیکون و متن دکمهٔ تم با حالت فعلی هماهنگ می‌شود (در تیره = خورشید)."""
+        try:
+            dark = theme.mode() == "dark"
+            if dark and self._sun_icon:
+                self.theme_button.configure(image=self._sun_icon, text="روشن")
+            elif self._moon_icon:
+                self.theme_button.configure(image=self._moon_icon, text="تیره")
+            else:
+                self.theme_button.configure(text="☀️" if dark else "🌙")
+        except (tk.TclError, AttributeError):
+            pass
+
+    def current_theme_mode(self) -> str:
+        return theme.mode()
+
+    def current_font_scale(self) -> float:
+        return theme.scale()
+
+    def toggle_theme_mode(self):
+        self.set_theme_mode("light" if theme.mode() == "dark" else "dark")
+
+    def set_theme_mode(self, value: str, persist: bool = True):
+        """تغییر حالت روشن/تیره و اعمال فوری روی همهٔ صفحه‌ها (بدون ریستارت)."""
+        old_palette = dict(COLORS)
+        old_font = theme.base_font_string()
+        theme.set_mode(value)
+        self._repaint(theme.color_map_from(old_palette), old_font)
+        if persist:
+            self.store.set_setting("theme_mode", theme.mode())
+        self.set_status("حالت «{}» اعمال شد.".format(
+            "تیره" if theme.mode() == "dark" else "روشن"))
+
+    def set_font_scale(self, value: float, persist: bool = True):
+        """بزرگ‌نمایی/کوچک‌نمایی متن روی کل برنامه، بدون تغییر چیدمان کارت‌ها."""
+        old_font = theme.base_font_string()
+        theme.set_scale(value)
+        self._repaint({}, old_font)
+        if persist:
+            self.store.set_setting("ui_scale", f"{theme.scale():g}")
+        self.set_status("اندازهٔ متن: {}٪".format(int(round(theme.scale() * 100))))
+
+    def zoom_in(self):
+        self.set_font_scale(theme.step_scale(+1))
+
+    def zoom_out(self):
+        self.set_font_scale(theme.step_scale(-1))
+
+    def zoom_reset(self):
+        self.set_font_scale(1.0)
+
+    def _repaint(self, color_map: dict, old_font: str):
+        """بازکشیدن استایل‌ها، کارت‌ها و ویجت‌های tk قدیمی با پالت/اندازهٔ تازه."""
+        try:
+            apply_theme(self.root)
+            self.root.configure(bg=COLORS["bg"])
+            # منوهای بازشو (tk.Menu) بیرون از درخت ویجت‌ها هستند و باید صریحاً
+            # رنگ تازه بگیرند، وگرنه متن سفید روی پس‌زمینهٔ روشن می‌ماند.
+            for menu in getattr(self, "nav_menus", {}).values():
+                try:
+                    menu.configure(bg=COLORS["card"], fg=COLORS["text"],
+                                   activebackground=COLORS["primary_soft"],
+                                   activeforeground=COLORS["primary"],
+                                   selectcolor=COLORS["primary"],
+                                   font=fonts()["base"])
+                except tk.TclError:
+                    pass
+            theme.restyle_legacy(self.root, old_font, color_map=color_map)
+            refresh_themed_widgets()
+            self._sync_theme_button()
+            self._layout_nav()
+            self._update_cash_badge()
+            tab = self.current_tab()
+            if tab is not None:
+                try:
+                    tab.refresh()
+                except Exception:
+                    pass
+        except tk.TclError:
+            pass
+
+    def open_calculator(self):
+        """باز كردن ماشین‌حساب (فرم مستقل؛ چیزی از چیدمان صفحه‌ها را عوض نمی‌کند)."""
+        try:
+            if self._calculator is not None and self._calculator.winfo_exists():
+                self._calculator.deiconify()
+                self._calculator.lift()
+                self._calculator.focus_force()
+                return
+        except tk.TclError:
+            pass
+        self._calculator = CalculatorDialog(self.root, self.fmt)
 
     # ------------------------------------------------------------- نمایش موبایلی
     def _auto_start_lan(self):
@@ -299,6 +594,9 @@ class AmirApp:
                 tab.refresh()
             except Exception as exc:      # نباید برنامه را از کار بیندازد
                 self.set_status(f"خطا در بروزرسانی صفحه: {exc}")
+            # بعد از بروزرسانی، عرض دکمه‌ها/متن‌ها عوض می‌شود؛ اگر ردیفی جا نشد
+            # به چند ردیف شکسته می‌شود تا هیچ دکمه‌ای فشرده یا نیمه پنهان نماند.
+            self.root.after_idle(lambda t=tab: autowrap_tree(t))
 
     def refresh_all(self):
         """بعد از هر ثبت/حذف: همهٔ صفحه‌ها با داده‌های تازه بازسازی می‌شوند."""
@@ -446,6 +744,12 @@ class AmirApp:
         if getattr(self, "_closing", False):
             return
         self._closing = True
+        if getattr(self, "_wrap_job", None) is not None:
+            try:
+                self.root.after_cancel(self._wrap_job)
+            except tk.TclError:
+                pass
+            self._wrap_job = None
         try:
             self.set_status("در حال گرفتن پشتیبان و بستن برنامه…")
             self.root.update_idletasks()

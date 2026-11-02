@@ -14,10 +14,81 @@ from typing import Any, Callable, Dict, List, Optional
 
 from ..core import jalali
 from ..core.ptext import format_num, format_thousands, parse_int
+from . import theme
 from .theme import COLORS, fonts
 
 
 POPUP_MAX_ROWS = 10
+
+# ویجت‌هایی که رنگشان را خودشان می‌کشند (Canvas/قاب سفارشی) و با تغییر تم
+# باید دوباره رنگ‌آمیزی شوند. ضعیف نگه داشته می‌شوند تا پنجرهٔ بسته‌شده آزاد شود.
+_THEMED_WIDGETS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def register_themed(widget) -> None:
+    """ثبت ویجتی که متد ``apply_theme`` دارد تا با تغییر تم به‌روز شود."""
+    try:
+        _THEMED_WIDGETS.add(widget)
+    except TypeError:
+        pass
+
+
+def refresh_themed_widgets() -> int:
+    """اعمال دوبارهٔ تم روی همهٔ ویجت‌های ثبت‌شده (کارت، صفحهٔ اسکرول‌دار)."""
+    count = 0
+    for widget in list(_THEMED_WIDGETS):
+        try:
+            widget.apply_theme()
+            count += 1
+        except (tk.TclError, RuntimeError, AttributeError):
+            pass
+    return count
+
+
+def make_gradient_bar(parent, colors: Optional[tuple] = None, height: int = 3,
+                      step: int = 24):
+    """نوار باریک نئونی (گرادیان افقی) برای زیر سرصفحه و بالای نوار منو.
+
+    از یک Canvas با چند مستطیل باریک ساخته می‌شود چون ttk گرادیان ندارد. ارتفاع
+    ثابت و کم است، پس هیچ محتوایی را جابه‌جا نمی‌کند.
+    """
+    bar = tk.Canvas(parent, height=height, highlightthickness=0, bd=0,
+                    bg=COLORS["header_1"])
+
+    def _paint(_event=None):
+        try:
+            width = max(bar.winfo_width(), 1)
+            bar.delete("grad")
+            start, end = colors or (COLORS["neon"], COLORS["neon_2"])
+            rgb_a = _hex_rgb(start)
+            rgb_b = _hex_rgb(end)
+            segments = max(2, min(64, int(width / 30)))
+            seg_w = width / segments
+            for index in range(segments):
+                ratio = index / max(segments - 1, 1)
+                fill = _mix(rgb_a, rgb_b, ratio)
+                bar.create_rectangle(index * seg_w, 0, (index + 1) * seg_w + 1,
+                                     height, fill=fill, outline="", tags="grad")
+        except tk.TclError:
+            pass
+
+    bar.bind("<Configure>", _paint, add="+")
+    bar.after_idle(_paint)
+    register_themed(bar)
+    return bar
+
+
+def _hex_rgb(value: str) -> tuple:
+    value = value.lstrip("#")
+    if len(value) == 3:
+        value = "".join(ch * 2 for ch in value)
+    return tuple(int(value[i:i + 2], 16) for i in (0, 2, 4))
+
+
+def _mix(a: tuple, b: tuple, ratio: float) -> str:
+    ratio = max(0.0, min(1.0, ratio))
+    return "#%02x%02x%02x" % tuple(
+        int(round(x + (y - x) * ratio)) for x, y in zip(a, b))
 
 # فهرست‌های بازشوی انتخاب کالا/طرف حساب پنجرهٔ Toplevel جدا هستند و اگر با
 # فوکوس روی خود فهرست صفحه عوض شود، ممکن است روی صفحهٔ تازه بمانند. هر
@@ -55,6 +126,7 @@ class ScrollPage(ttk.Frame):
     def __init__(self, parent, style: str = "TFrame"):
         super().__init__(parent, style=style)
         self.canvas = tk.Canvas(self, bg=COLORS["bg"], highlightthickness=0, bd=0)
+        register_themed(self)
         self.vsb = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
         self.canvas.configure(yscrollcommand=self.vsb.set)
         self.vsb.pack(side="left", fill="y")
@@ -64,6 +136,12 @@ class ScrollPage(ttk.Frame):
         self.inner.bind("<Configure>", self._sync_region)
         self.canvas.bind("<Configure>", self._sync_width)
 
+    def apply_theme(self):
+        """کانواس صفحه با رنگ پس‌زمینهٔ پالت تازه هماهنگ می‌شود."""
+        try:
+            self.canvas.configure(bg=COLORS["bg"])
+        except tk.TclError:
+            pass
 
     def _sync_region(self, _event=None):
         try:
@@ -136,6 +214,15 @@ class Card(ttk.Frame):
         self.inner.bind("<Configure>", self._sync, add="+")
         self.canvas.bind("<Configure>", self._sync, add="+")
         self.after_idle(self._sync)
+        register_themed(self)
+
+    def apply_theme(self):
+        """کارت با رنگ/سایه/لبهٔ پالت تازه دوباره کشیده می‌شود."""
+        try:
+            self.canvas.configure(bg=COLORS["bg"])
+        except tk.TclError:
+            pass
+        self._sync()
 
     def _sync(self, _event=None):
         try:
@@ -153,10 +240,15 @@ class Card(ttk.Frame):
                 height=max(height - self.PAD_Y * 2, 20))
             self.canvas.coords(self._window, self.PAD_X, self.PAD_Y)
             self.canvas.delete("cardbg")
-            rounded_rect(self.canvas, 6, 7, width - 2, height - 2,
-                         self.RADIUS, fill="#c9d4e3", outline="", tags="cardbg")
+            # سایهٔ چندلایه: عمق سه‌بعدی بدون تغییر اندازهٔ کارت
+            rounded_rect(self.canvas, 8, 9, width - 1, height - 1,
+                         self.RADIUS, fill=COLORS["shadow"], outline="",
+                         tags="cardbg")
+            rounded_rect(self.canvas, 4, 5, width - 4, height - 4,
+                         self.RADIUS, fill=COLORS["shadow"], outline="",
+                         tags="cardbg")
             rounded_rect(self.canvas, 1, 1, width - 7, height - 7,
-                         self.RADIUS, fill=COLORS["card"], outline="#e2e9f2",
+                         self.RADIUS, fill=COLORS["card"], outline=COLORS["edge"],
                          width=1, tags="cardbg")
             self.canvas.tag_lower("cardbg")
         except tk.TclError:
@@ -184,6 +276,145 @@ def wrap_with(label, container, margin: int = 56):
     container.bind("<Configure>", _apply, add="+")
     label.after_idle(_apply)
     return label
+
+
+def _pack_side(widget):
+    """(side، padx) یک ویجت با چیدمان pack، یا None اگر grid/place است."""
+    try:
+        info = widget.pack_info()
+    except (tk.TclError, AttributeError):
+        return None
+    try:
+        padx = int(info.get("padx", 0) or 0)
+    except (TypeError, ValueError):
+        padx = 0
+    return str(info.get("side")), padx
+
+
+def _row_width(widgets) -> int:
+    total = 0
+    for widget in widgets:
+        try:
+            total += int(widget.winfo_reqwidth())
+        except tk.TclError:
+            pass
+    return total
+
+
+def autowrap_row(frame, gap: int = 6) -> bool:
+    """اگر ردیفی از دکمه‌ها از عرض قاب بیرون بزند، آن را چندردیفه می‌کند.
+
+    چرا لازم است: در پنجرهٔ باریک یا با فونت بزرگ، ردیف‌های دکمه‌ایی که با
+    ``pack(side="right")`` چیده شده‌اند آخرین دکمه‌شان را تا چند پیکسل فشرده
+    می‌کنند و متن/آیکونش ناخوانا و غیرقابل کلیک می‌شود (مثلاً «افزودن به
+    فاکتور» با عرض ۱۳ پیکسل). این تابع در همان حالت، چیدمان را به ``grid``
+    تبدیل می‌کند تا در چند ردیف بشیند و هیچ دکمه‌ای فشرده نشود.
+    """
+    try:
+        children = [c for c in frame.winfo_children() if c.winfo_manager() == "pack"]
+    except tk.TclError:
+        return False
+    if len(children) < 3:
+        return False
+    sides = {}
+    for child in children:
+        info = _pack_side(child)
+        if info is None or info[0] not in ("right", "left"):
+            return False
+        sides[child] = info
+    width = frame.winfo_width()
+    if width <= 1:
+        width = frame.winfo_reqwidth()
+    if width <= 1:
+        return False
+    total = _row_width(children) + gap * len(children)
+    if total <= width:
+        return False
+
+    # ترتیب نمایش: اول آیتم‌های راست‌چین (از راست)، بعد چپ‌چین‌ها
+    ordered = ([c for c in children if sides[c][0] == "right"]
+               + [c for c in children if sides[c][0] == "left"])
+    frame._autowrapped = True  # نشانه برای جلوگیری از پردازش دوباره
+
+    def _relayout(event=None):
+        available = None
+        if event is not None and getattr(event, "width", 0) > 1:
+            available = int(event.width)
+        if not available or available <= 1:
+            try:
+                available = int(frame.winfo_width())
+            except tk.TclError:
+                return
+        if available <= 1:
+            return
+        rows, current, used = [], [], 0
+        for child in ordered:
+            try:
+                needed = int(child.winfo_reqwidth()) + gap + sides[child][1]
+            except tk.TclError:
+                needed = 100
+            if current and used + needed > available:
+                rows.append(current)
+                current, used = [], 0
+            current.append(child)
+            used += needed
+        if current:
+            rows.append(current)
+        if not rows:
+            return
+        columns = max(len(row) for row in rows)
+        # امضای چیدمان فقط به «چند ستون و هر ردیف چند دکمه» بستگی دارد؛ عرض با
+        # یک حاشیهٔ ۲۴ پیکسلی گرد می‌شود تا تغییرهای چندپیکسلی (بازشدن نوار
+        # اسکرول) باعث چیدمان بی‌پایان و قفل‌شدن پنجره نشوند.
+        bucket = available // 24
+        signature = (bucket, columns, tuple(len(row) for row in rows))
+        if getattr(frame, "_wrap_signature", None) == signature:
+            return
+        passes = getattr(frame, "_wrap_passes", 0) + 1
+        frame._wrap_passes = passes
+        if passes > 12:
+            # تور ایمنی: بعد از چند بار چیدمان، دیگر به تغییر عرض واکنش نمی‌دهیم.
+            try:
+                frame.unbind("<Configure>")
+            except tk.TclError:
+                pass
+            return
+        frame._wrap_signature = signature
+        for child in ordered:
+            child.grid_forget()
+        for row_index, row in enumerate(rows):
+            for position, child in enumerate(row):
+                child.grid(row=row_index, column=columns - 1 - position,
+                           sticky="e", padx=(gap + sides[child][1], 0), pady=1)
+        for column in range(columns):
+            frame.grid_columnconfigure(column, weight=1 if column == 0 else 0)
+
+    for child in children:
+        child.pack_forget()
+    frame.bind("<Configure>", _relayout, add="+")
+    frame.after_idle(_relayout)
+    return True
+
+
+def autowrap_tree(root, gap: int = 6) -> int:
+    """همهٔ ردیف‌های فشرده زیر یک پنجره/صفحه را چندردیفه می‌کند."""
+    converted = 0
+    stack = [root]
+    while stack:
+        widget = stack.pop()
+        try:
+            stack.extend(widget.winfo_children())
+        except tk.TclError:
+            continue
+        if getattr(widget, "_autowrapped", False):
+            continue
+        try:
+            if widget.winfo_class() in ("TFrame", "Frame", "Frame"):
+                if autowrap_row(widget, gap=gap):
+                    converted += 1
+        except tk.TclError:
+            continue
+    return converted
 
 
 class SplitFooter(ttk.Frame):

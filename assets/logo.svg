@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024"
+     role="img" aria-label="لوگوی امیرحساب">
+  <defs>
+    <linearGradient id="badge" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0a121c"/>
+      <stop offset="1" stop-color="#153454"/>
+    </linearGradient>
+  </defs>
+  <rect x="0" y="0" width="1024" height="1024" rx="240" fill="url(#badge)"/>
+  <rect x="26" y="26" width="972" height="972" rx="220"
+        fill="none" stroke="#22d3ee" stroke-width="12"/>
+  <polygon points="512,236 802,396 512,548 222,396" fill="#22d3ee"/>
+  <polygon points="222,396 512,548 512,830 222,690" fill="#2f6df0"/>
+  <polygon points="802,396 512,548 512,830 802,690" fill="#183e80"/>
+  <g fill="#ffffff">
+    <rect x="307" y="560" width="46" height="200" rx="23"/>
+    <rect x="423" y="600" width="46" height="160" rx="23"/>
+  </g>
+  <rect x="539" y="640" width="46" height="120" rx="23" fill="#34d399"/>
+</svg>

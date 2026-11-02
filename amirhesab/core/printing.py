@@ -22,67 +22,214 @@ def _safe(value: Any) -> str:
     return _html.escape(str(value if value is not None else ""))
 
 
+_BASE_CSS = """
+@page { size: @PAGE_SIZE@; margin: @MARGIN@; }
+* { box-sizing: border-box; }
+body { margin: 0; font-family: @FONT@; font-size: @FONT_SIZE@;
+       color: #16232e; background: #ffffff; direction: rtl; text-align: right;
+       line-height: 1.65; }
+/* پیش‌نمایش روی صفحه: همان حاشیهٔ کاغذ تا فاکتور به لبهٔ پنجره نچسبد. */
+@media screen {
+  body { padding: @MARGIN@; max-width: @PAGE_WIDTH@; margin: 0 auto; }
+  .brand, .meta, .pay-box, .summary { max-width: 100%; }
+  img, table { max-width: 100%; }
+}
+h1 { font-size: 1.45em; margin: 0 0 3mm; }
+h2 { font-size: 1.05em; margin: 0 0 2mm; color: #1558c0; }
+.muted { color: #5d7488; }
+.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* سربرگ: لوگو، نام فروشگاه و مشخصات تماس */
+.brand { display: flex; align-items: center; gap: 4mm; justify-content: space-between;
+         border-bottom: 2px solid #1e6feb; padding-bottom: 3mm; margin-bottom: 4mm; }
+.brand-main { display: flex; align-items: center; gap: 3mm; min-width: 0; }
+.brand-logo { width: @LOGO_SIZE@; height: @LOGO_SIZE@; flex: 0 0 auto;
+              border-radius: 3mm; }
+.brand-text { min-width: 0; }
+.brand strong { font-size: 1.22em; display: block; line-height: 1.4; }
+.brand .contact { font-size: .86em; color: #4a6076; margin-top: .4mm; }
+.brand-side { text-align: left; font-size: .9em; color: #4a6076;
+              display: flex; flex-direction: column; gap: .8mm; align-items: flex-end; }
+.doc-chip { display: inline-block; background: #1e6feb; color: #fff;
+            border-radius: 2mm; padding: 1mm 3mm; font-weight: 700; font-size: .95em; }
+
+/* کادر مشخصات سند */
+.meta { display: flex; gap: 4mm; flex-wrap: wrap; margin-bottom: 3mm; font-size: .93em; }
+.meta > div { background: #f2f6fa; border: 1px solid #e0e8f2; border-radius: 2mm;
+              padding: 1.6mm 2.6mm; flex: 0 1 auto; min-width: 30mm;
+              white-space: nowrap; }
+.meta span { display: block; color: #5d7488; font-size: .82em; margin-bottom: .6mm; }
+.meta b { font-size: 1.02em; }
+
+table { width: 100%; border-collapse: collapse; margin-top: 3mm; }
+th, td { border: 1px solid #b9c7d6; padding: 1.6mm 2mm; vertical-align: top; }
+th { background: #e8eef5; font-weight: 600; }
+tfoot td { background: #f7fafc; font-weight: 600; }
+.totals { margin-top: 4mm; width: 52%; margin-right: auto; border: 0;
+          table-layout: auto; }
+.totals td { border: 0; padding: 1mm 2mm; white-space: nowrap; }
+.totals td:last-child { text-align: left; }
+.totals tr:last-child td { border-top: 1px solid #16232e; font-weight: 700;
+                           font-size: 1.1em; }
+.summary { display: flex; gap: 4mm; flex-wrap: wrap; margin: 3mm 0; }
+.summary div { background: #f2f6fa; border-radius: 2mm; padding: 2mm 3mm; }
+.note { margin-top: 4mm; font-size: .9em; color: #5d7488; }
+.negative { color: #c0392b; }
+.positive { color: #0f7a4f; }
+
+/* جدول‌های اقلام و گردش: بدون خط دور هر خانه، با ردیف‌های یک‌درمیان رنگی */
+table.zebra { border-collapse: collapse; margin-top: 1.5mm; }
+table.zebra th, table.zebra td { border: 0; padding: 1.4mm 2mm; vertical-align: top; }
+table.zebra thead th { border-bottom: 1px solid #9fb3c8; background: #e8eef5; }
+table.zebra tbody tr:nth-child(odd) td { background: #ffffff; }
+table.zebra tbody tr:nth-child(even) td { background: #e9eff6; }
+/* ستون‌های عددی فاکتور بدون شکستن خط می‌مانند تا قیمت‌ها دو تکه نشوند. */
+table.zebra th, table.zebra td.num { white-space: nowrap; }
+table.zebra td.name { white-space: normal; }
+
+.entry { margin: 0; }
+.entry-head { display: flex; flex-wrap: wrap; gap: 3mm; align-items: baseline;
+              padding: 1.2mm 0; font-weight: 600; }
+.entry-head .when { color: #1558c0; font-variant-numeric: tabular-nums; }
+.entry-head .what { flex: 1; }
+.entry-head .chip { font-weight: 600; font-size: .95em; }
+.chip.debit { color: #0f7a4f; }
+.chip.credit { color: #c0392b; }
+.entry-foot { font-size: .92em; color: #33475b; padding: 1mm 0 0; }
+hr.sep { border: 0; border-top: 1px dashed #b9c7d6; margin: 2.5mm 0; }
+.grand { margin-top: 4mm; font-size: 1.15em; font-weight: 700; }
+.status { margin-top: 1mm; font-size: 1.05em; font-weight: 700; }
+.status.debtor { color: #0f7a4f; }
+.status.creditor { color: #c0392b; }
+"""
+
+# --------------------------- بخش‌های مخصوص فاکتور (روشن و قابل فهم برای مشتری)
+
+_INVOICE_CSS = """
+.pay-box { display: flex; gap: 3mm; flex-wrap: wrap; margin-top: 4mm;
+           page-break-inside: avoid; }
+.pay-card { flex: 1 1 46mm; border: 1px solid #d7e0ec; border-radius: 2.5mm;
+            padding: 2.4mm 3mm; background: #f7fafd; }
+.pay-card .label { font-size: .84em; color: #5d7488; }
+.pay-card .value { font-size: 1.22em; font-weight: 700; margin-top: .8mm; }
+.pay-card.due { border-color: #f0b4ad; background: #fdf3f2; }
+.pay-card.due .value { color: #c0392b; }
+.pay-card.cleared { border-color: #b6e3cd; background: #f1fbf6; }
+.pay-card.cleared .value { color: #0f7a4f; }
+.pay-card.total { border-color: #9fc0f5; background: #eef4ff; }
+.pay-card.total .value { color: #1558c0; }
+.words { margin-top: 3mm; background: #f7fafd; border: 1px dashed #b9c7d6;
+         border-radius: 2mm; padding: 2mm 3mm; font-size: .95em; }
+.words b { font-weight: 700; }
+.items-note { font-size: .82em; color: #5d7488; margin-top: 1mm; }
+.sign-row { display: flex; gap: 8mm; margin-top: 8mm; page-break-inside: avoid; }
+.sign-box { flex: 1; border-top: 1px dashed #9fb3c8; padding-top: 1.5mm;
+            font-size: .85em; color: #5d7488; text-align: center; }
+.footer-note { margin-top: 6mm; padding-top: 2mm; border-top: 1px solid #e0e8f2;
+               font-size: .8em; color: #77879a; display: flex;
+               justify-content: space-between; gap: 4mm; flex-wrap: wrap; }
+.stamp { font-size: .8em; color: #77879a; }
+
+/* روی گوشی یا پنجرهٔ باریک، فاکتور نباید افقی سرریز کند. */
+@media screen and (max-width: 620px) {
+  .meta > div { flex: 1 1 100%; }
+  .totals { width: 100%; }
+  .pay-card { flex: 1 1 100%; }
+  .sign-row { display: none; }
+  table.zebra th, table.zebra td { padding: 1mm; font-size: .9em; }
+}
+"""
+
+_THERMAL_CSS = """
+body { width: 74mm; font-size: 8.4pt; }
+.brand { border-bottom: 1px solid #333; padding-bottom: 2mm; margin-bottom: 2mm; }
+.brand-logo { width: 11mm; height: 11mm; }
+.brand-side { font-size: 8pt; }
+.brand strong { font-size: 1.05em; }
+h1 { font-size: 1.1em; }
+table.zebra th, table.zebra td { padding: 1mm 1mm; font-size: 8pt; }
+.meta { display: block; font-size: 8pt; }
+.meta > div { display: block; border: 0; background: transparent; padding: .5mm 0;
+              min-width: 0; }
+.meta span { display: inline; margin: 0 0 0 1mm; }
+.totals { width: 100%; }
+.pay-card { flex: 1 1 100%; padding: 1.6mm 2mm; }
+.pay-card .value { font-size: 1.05em; }
+.pay-box { gap: 1.5mm; }
+.sign-row { display: none; }
+.footer-note { font-size: 7pt; margin-top: 3mm; }
+.words { font-size: 8pt; }
+.note { font-size: 7.5pt; }
+"""
+
+_PRINT_CSS = """
+@media print {
+  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  thead { display: table-header-group; }
+  tr, .pay-box, .pay-card, .sign-row, .words { page-break-inside: avoid;
+                                               break-inside: avoid; }
+  .entry { page-break-inside: avoid; break-inside: avoid; }
+}
+"""
+
+
+def _brand_html(title: str, shop_name: str = "", shop_phone: str = "",
+                shop_address: str = "", subtitle: str = "",
+                side_html: str = "", show_logo: bool = True) -> str:
+    """سربرگ مشترک همهٔ خروجی‌های چاپی: لوگو، نام فروشگاه و راه تماس."""
+    from . import assets
+
+    name = _safe(shop_name or APP_NAME)
+    logo_uri = assets.logo_data_uri() if show_logo else ""
+    logo = (f'<img class="brand-logo" src="{logo_uri}" alt="لوگو">'
+            if logo_uri else "")
+    contact = " • ".join(part for part in
+                         (_safe(shop_phone) if shop_phone else "",
+                          _safe(shop_address) if shop_address else "") if part)
+    contact_html = f'<div class="contact">{contact}</div>' if contact else ""
+    sub_html = (f'<div class="contact">{_safe(subtitle)}</div>' if subtitle else "")
+    side = side_html or f'<div class="doc-chip">{_safe(title)}</div>'
+    return (f'<div class="brand"><div class="brand-main">{logo}'
+            f'<div class="brand-text"><strong>{name}</strong>{sub_html}{contact_html}'
+            f'</div></div><div class="brand-side">{side}</div></div>')
+
+
 def _page(title: str, body: str, paper: str = "A4", thermal: bool = False,
-          auto_print: bool = True) -> str:
-    margin = "8mm" if str(paper).upper() == "A5" else "15mm"
-    font_size = "8.5pt" if str(paper).upper() == "A5" else "10.5pt"
+          auto_print: bool = True, shop_name: str = "", shop_phone: str = "",
+          shop_address: str = "", subtitle: str = "", extra_css: str = "",
+          footer: str = "", show_logo: bool = True) -> str:
+    """پوستهٔ کامل یک صفحهٔ چاپی (A4 / A5 / رول حرارتی ۸۰ میلی‌متری)."""
+    is_a5 = str(paper).upper() == "A5"
+    margin = "8mm" if is_a5 else "15mm"
+    font_size = "9pt" if is_a5 else "10.5pt"
+    page_size = "A5" if is_a5 else "A4"
+    logo_size = "16mm" if is_a5 else "20mm"
+    page_width = "148mm" if is_a5 else "210mm"
     if thermal:
-        margin, font_size = "3mm", "8.3pt"
-    page_size = "80mm auto" if thermal else ("A5" if str(paper).upper() == "A5" else "A4")
+        margin, font_size, page_size, logo_size = "3mm", "8.4pt", "80mm auto", "11mm"
+        page_width = "80mm"
+    css = (_BASE_CSS.replace("@PAGE_SIZE@", page_size)
+           .replace("@MARGIN@", margin)
+           .replace("@FONT_SIZE@", font_size)
+           .replace("@LOGO_SIZE@", logo_size)
+           .replace("@PAGE_WIDTH@", page_width)
+           .replace("@FONT@", _FONT))
+    css += _PRINT_CSS
+    if extra_css:
+        css += extra_css
+    if thermal:
+        css += _THERMAL_CSS
+    brand = _brand_html(title, shop_name, shop_phone, shop_address, subtitle,
+                        show_logo=show_logo)
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{_safe(title)}</title>
-<style>
-@page {{ size: {page_size}; margin: {margin}; }}
-* {{ box-sizing: border-box; }}
-body {{ margin: 0; font-family: {_FONT}; font-size: {font_size};
-        color: #16232e; direction: rtl; text-align: right; }}
-h1 {{ font-size: 1.5em; margin: 0 0 3mm; }}
-h2 {{ font-size: 1.05em; margin: 0 0 2mm; color: #1558c0; }}
-.muted {{ color: #5d7488; }}
-.brand {{ display: flex; justify-content: space-between; align-items: flex-start;
-          border-bottom: 2px solid #1e6feb; padding-bottom: 3mm; margin-bottom: 4mm; }}
-.brand strong {{ font-size: 1.25em; }}
-.meta {{ display: flex; gap: 6mm; flex-wrap: wrap; margin-bottom: 3mm; font-size: .92em; }}
-table {{ width: 100%; border-collapse: collapse; margin-top: 3mm; }}
-th, td {{ border: 1px solid #b9c7d6; padding: 1.6mm 2mm; vertical-align: top; }}
-th {{ background: #e8eef5; font-weight: 600; }}
-tfoot td {{ background: #f7fafc; font-weight: 600; }}
-.num {{ font-variant-numeric: tabular-nums; white-space: nowrap; }}
-.totals {{ margin-top: 4mm; width: 45%; margin-right: auto; border: 0; }}
-.totals td {{ border: 0; padding: 1mm 2mm; }}
-.totals tr:last-child td {{ border-top: 1px solid #16232e; font-weight: 700; font-size: 1.1em; }}
-.summary {{ display: flex; gap: 4mm; flex-wrap: wrap; margin: 3mm 0; }}
-.summary div {{ background: #f2f6fa; border-radius: 2mm; padding: 2mm 3mm; }}
-.note {{ margin-top: 4mm; font-size: .9em; color: #5d7488; }}
-.negative {{ color: #c0392b; }}
-.positive {{ color: #0f7a4f; }}
-/* جدول‌های اقلام و گردش: بدون خط دور هر خانه، با ردیف‌های یک‌درمیان رنگی */
-table.zebra {{ border-collapse: collapse; margin-top: 1.5mm; }}
-table.zebra th, table.zebra td {{ border: 0; padding: 1.4mm 2mm; vertical-align: top; }}
-table.zebra thead th {{ border-bottom: 1px solid #9fb3c8; background: #e8eef5; }}
-table.zebra tbody tr:nth-child(odd) td {{ background: #ffffff; }}
-table.zebra tbody tr:nth-child(even) td {{ background: #e9eff6; }}
-.entry {{ margin: 0; }}
-.entry-head {{ display: flex; flex-wrap: wrap; gap: 3mm; align-items: baseline;
-               padding: 1.2mm 0; font-weight: 600; }}
-.entry-head .when {{ color: #1558c0; font-variant-numeric: tabular-nums; }}
-.entry-head .what {{ flex: 1; }}
-.entry-head .chip {{ font-weight: 600; font-size: .95em; }}
-.chip.debit {{ color: #0f7a4f; }}
-.chip.credit {{ color: #c0392b; }}
-.entry-foot {{ font-size: .92em; color: #33475b; padding: 1mm 0 0; }}
-hr.sep {{ border: 0; border-top: 1px dashed #b9c7d6; margin: 2.5mm 0; }}
-.grand {{ margin-top: 4mm; font-size: 1.15em; font-weight: 700; }}
-.status {{ margin-top: 1mm; font-size: 1.05em; font-weight: 700; }}
-.status.debtor {{ color: #0f7a4f; }}
-.status.creditor {{ color: #c0392b; }}
-{'/* نسخهٔ چاپگر حرارتی ۸۰ میلی‌متری */ body {{ width: 74mm; font-size: 8.3pt; }} .brand {{ border-bottom: 1px solid #333; padding-bottom: 2mm; margin-bottom: 2mm; }} .brand div:last-child {{ display:none; }} h1 {{ font-size: 1.1em; }} table.zebra th, table.zebra td {{ padding: 1mm 1mm; font-size: 8pt; }} .meta {{ display:block; font-size: 8pt; }} .meta span {{ display:block; margin-bottom: .6mm; }} .totals {{ width: 100%; }} .note {{ font-size: 7.5pt; }}' if thermal else ''}
-</style></head>
+<style>{css}</style></head>
 <body{' onload="window.print()"' if auto_print else ''}>
-<div class="brand"><div><strong>{_safe(APP_NAME)}</strong><div class="muted">صورت‌حساب و گزارش رسمی</div></div>
-<div class="muted">{_safe(title)}</div></div>
+{brand}
 {body}
+{footer}
 </body></html>"""
 
 
@@ -125,59 +272,129 @@ def print_invoice(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
 def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
                  store, fmt, paper: str = "A4", thermal: bool = False,
                  auto_print: bool = True) -> str:
-    """HTML فاکتور با اقلام یک‌درمیان رنگی (برای چاپ، PDF یا ذخیرهٔ فایل)."""
+    """HTML فاکتور با اقلام یک‌درمیان رنگی و خلاصهٔ روشن برای مشتری.
+
+    هدف این قالب «فهمیدن بدون فکر کردن» است: مشتری در یک نگاه می‌بیند چه
+    خریده، چقدر بوده، چقدر پرداخت کرده و چقدر مانده — مبلغ کل و مانده با
+    کارت‌های بزرگ و مبلغ به حروف، نه در یک ردیف ریز.
+    """
+    from .ptext import number_to_words_fa
+
     labels = {"sell": "فروش", "buy": "خرید", "sell_return": "برگشت از فروش",
               "buy_return": "برگشت از خرید"}
-    kind = labels.get(str(invoice.get("kind")), "فروش")
+    kind_key = str(invoice.get("kind"))
+    kind = labels.get(kind_key, "فروش")
+    is_sell = kind_key == "sell"
     total = int(invoice.get("total") or 0)
     discount = int(invoice.get("discount") or 0)
     shipping = int(invoice.get("shipping") or 0)
     subtotal = sum(int(line.get("total") or 0) for line in lines)
     if not lines:
         subtotal = total + discount - shipping
-    paid = invoice.get("paid")
+    paid_raw = invoice.get("paid")
+    paid = int(paid_raw or 0)
+    remaining = max(total - paid, 0)
+    party = str(invoice.get("party") or "—")
+
+    shop = shop_phone = shop_address = ""
+    try:
+        shop = store.shop_name() or ""
+        shop_phone = store.shop_phone() or ""
+        shop_address = store.shop_address() or ""
+    except Exception:
+        pass
+
     rows = []
     for idx, line in enumerate(lines, 1):
         name = line.get("product_name") or line.get("name") or ""
         rows.append(
             "<tr>"
-            f"<td class='num'>{idx}</td><td>{_safe(name)}</td>"
+            f"<td class='num'>{fmt.qty(idx)}</td><td class='name'>{_safe(name)}</td>"
             f"<td class='num'>{_safe(fmt.qty(int(line.get('qty') or 0)))}</td>"
             f"<td class='num'>{_money(fmt, line.get('unit_price'))}</td>"
             f"<td class='num'>{_money(fmt, line.get('total'))}</td>"
             "</tr>")
-    shop = ""
-    try:
-        shop = store.shop_name() or ""
-    except Exception:
-        pass
+
     totals = [f'<tr><td>جمع کالاها</td><td class="num">{_money_t(fmt, subtotal)}</td></tr>']
     if discount:
         totals.append(f'<tr><td>تخفیف</td><td class="num">− {_money_t(fmt, discount)}</td></tr>')
     if shipping:
         totals.append(f'<tr><td>هزینهٔ ارسال</td><td class="num">+ {_money_t(fmt, shipping)}</td></tr>')
-    totals.append(f'<tr><td>جمع کل</td><td class="num">{_money_t(fmt, total)}</td></tr>')
-    if paid is not None:
+    totals.append(f'<tr><td><b>مبلغ کل فاکتور</b></td>'
+                  f'<td class="num"><b>{_money_t(fmt, total)}</b></td></tr>')
+    if paid_raw is not None:
         totals.append(f'<tr><td>پرداخت‌شده</td><td class="num">{_money_t(fmt, paid)}</td></tr>')
         totals.append(f'<tr><td>مانده (بدهی طرف حساب)</td>'
-                      f'<td class="num">{_money_t(fmt, max(total - int(paid or 0), 0))}</td></tr>')
+                      f'<td class="num">{_money_t(fmt, remaining)}</td></tr>')
+
+    # کارت‌های خلاصه: خواناترین بخش فاکتور
+    due_label = "مانده بدهی شما" if remaining else "تسویه‌شده"
+    due_class = "due" if remaining else "cleared"
+    pay_cards = (
+        '<div class="pay-box">'
+        f'<div class="pay-card total"><div class="label">مبلغ کل فاکتور</div>'
+        f'<div class="value">{_money_t(fmt, total)}</div></div>'
+        f'<div class="pay-card"><div class="label">پرداخت‌شده</div>'
+        f'<div class="value">{_money_t(fmt, paid)}</div></div>'
+        f'<div class="pay-card {due_class}"><div class="label">{due_label}</div>'
+        f'<div class="value">{_money_t(fmt, remaining)}</div></div>'
+        '</div>')
+
+    words = number_to_words_fa(total)
+    words_html = (f'<div class="words">مبلغ به حروف: '
+                  f'<b>{_safe(words)} تومان</b></div>' if words else "")
+
+    meta = [
+        f'<div><span>نوع سند</span><b>فاکتور {kind}</b></div>',
+        f'<div><span>شمارهٔ فاکتور</span><b>{_safe(invoice.get("invoice_no") or "—")}</b></div>',
+        f'<div><span>تاریخ</span><b>{_safe(fmt.date(invoice.get("jdate") or ""))}</b></div>',
+        f'<div><span>{"خریدار" if is_sell else "فروشنده / طرف حساب"}</span>'
+        f'<b>{_safe(party)}</b></div>',
+    ]
+    items_note = (f'<div class="items-note">تعداد اقلام: '
+                  f'{fmt.qty(len(lines))} قلم — مبالغ به تومان است.</div>')
+    note_html = (f'<div class="note">توضیح: {_safe(invoice.get("note"))}</div>'
+                 if invoice.get("note") else "")
+    sign_html = (
+        '<div class="sign-row">'
+        '<div class="sign-box">مهر و امضای فروشنده</div>'
+        '<div class="sign-box">امضای خریدار</div>'
+        '</div>')
+    stamp = ""
+    try:
+        stamp = fmt.today_label()
+    except Exception:
+        stamp = ""
+    footer = (
+        '<div class="footer-note">'
+        f'<span class="stamp">تاریخ چاپ: {_safe(stamp)}</span>'
+        '<span>با تشکر از خرید شما — این فاکتور سند رسمی حساب شماست.</span>'
+        '</div>')
+
     body = f"""
-<div class="meta"><span>نوع: <b>فاکتور {kind}</b></span>
-<span>شماره: <b>{_safe(invoice.get('invoice_no') or '—')}</b></span>
-<span>تاریخ: <b>{_safe(fmt.date(invoice.get('jdate') or ''))}</b></span>
-<span>طرف حساب: <b>{_safe(invoice.get('party') or '—')}</b></span></div>
-{f'<div class="muted">فروشگاه: {_safe(shop)}</div>' if shop else ''}
-<table class="zebra"><thead><tr><th>#</th><th>کالا</th><th>تعداد</th>
+<div class="meta">{''.join(meta)}</div>
+<table class="zebra">
+<colgroup><col style="width:9mm"><col><col style="width:16mm">
+<col style="width:32mm"><col style="width:32mm"></colgroup>
+<thead><tr><th>#</th><th>شرح کالا / خدمت</th><th>تعداد</th>
 <th>قیمت واحد (تومان)</th><th>جمع (تومان)</th></tr></thead>
 <tbody>{''.join(rows) or '<tr><td colspan="5">سندی ثبت نشده است.</td></tr>'}</tbody></table>
+{items_note}
 <table class="totals">
 {''.join(totals)}
 </table>
-{f'<div class="note">توضیح: {_safe(invoice.get("note"))}</div>' if invoice.get("note") else ''}
-<div class="note">همهٔ مبلغ‌ها به تومان است.</div>
+{pay_cards}
+{words_html}
+{note_html}
+{sign_html}
+<div class="note">این فاکتور سند حساب شماست؛ در صورت اختلاف با فروشگاه تماس بگیرید.</div>
 """
+
     return _page(f"فاکتور {kind}", body, paper, thermal=thermal,
-                 auto_print=auto_print)
+                 auto_print=auto_print, shop_name=shop, shop_phone=shop_phone,
+                 shop_address=shop_address,
+                 subtitle="فروش قطعات و لوازم موبایل" if not shop else "",
+                 extra_css=_INVOICE_CSS, footer=footer)
 
 
 def thermal_invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
