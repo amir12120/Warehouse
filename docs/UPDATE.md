@@ -70,6 +70,7 @@ AmirHesab.exe --version        شمارهٔ نسخهٔ برنامه و نسخه�
 AmirHesab.exe --data-info      گزارش وضعیت فایل اطلاعات، بدون هیچ تغییری در آن
 AmirHesab.exe --upgrade-data   به‌روزرسانی ساختار اطلاعات + پشتیبان خودکار
 AmirHesab.exe --reset-pin      پاک کردن رمز ورود (اطلاعات دست‌نخورده می‌ماند)
+AmirHesab.exe --set-pin 0000   گذاشتن رمز ورود روی 0000 (بازیابی رمز فراموش‌شده)
 AmirHesab.exe --selftest       آزمون خودکار همهٔ صفحه‌ها (کد خروج ۰ = سالم)
 AmirHesab.exe --selftest-core  آزمون منطق برنامه بدون پنجرهٔ گرافیکی
 AmirHesab.exe --check-update   فقط بررسی وجود نسخهٔ جدید (بدون نصب)

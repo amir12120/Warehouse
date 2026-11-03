@@ -183,6 +183,31 @@ class MigrationTestBase(unittest.TestCase):
         return self.db_path
 
 
+class RestoreOldBackupTest(MigrationTestBase):
+    """پشتیبان قدیمی روی نصب تازه بازگردانده و سپس خودکار به‌روزرسانی می‌شود."""
+
+    def test_v1_backup_restored_on_fresh_install_is_migrated(self):
+        old = self.make_v1_database(products=2, invoices=1)
+        backup = self.tmp / "AmirHesab-backup-old.db"
+        shutil.copy2(old, backup)
+        fresh_dir = self.tmp / "fresh"
+        fresh_dir.mkdir()
+
+        fresh = Store(fresh_dir / "amirhesab.db", auto_backup=False, auto_repair=False)
+        self.assertEqual(fresh.db.read_schema_version(), db_module.SCHEMA_VERSION)
+        fresh.restore_from(backup)
+        fresh.close()
+
+        reopened = Store(fresh_dir / "amirhesab.db", auto_backup=False, auto_repair=False)
+        try:
+            self.assertEqual(reopened.db.read_schema_version(), db_module.SCHEMA_VERSION)
+            self.assertEqual(reopened.setting("shop_name"), "موبایل امیر")
+            self.assertEqual(reopened.db.value("SELECT COUNT(*) FROM products"), 2)
+            self.assertEqual(reopened.db.value("SELECT COUNT(*) FROM invoices"), 1)
+        finally:
+            reopened.close()
+
+
 class TestFreshInstall(MigrationTestBase):
     def test_new_database_is_latest_version(self):
         store = Store(self.db_path, auto_backup=False)

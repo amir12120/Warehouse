@@ -8,6 +8,7 @@
     python main.py --data-info        گزارش وضعیت فایل اطلاعات (بدون تغییر)
     python main.py --upgrade-data     به‌روزرسانی ساختار اطلاعات + پشتیبان خودکار
     python main.py --reset-pin        پاک کردن رمز ورود (اگر رمز را فراموش کرده‌ای)
+    python main.py --set-pin 0000     گذاشتن رمز ورود روی یک عدد دلخواه (بازیابی رمز فراموش‌شده)
     python main.py --version          نمایش نسخهٔ برنامه و نسخهٔ ساختار اطلاعات
     python main.py --check-update     بررسی وجود نسخهٔ جدید در گیت‌هاب (بدون نصب)
 
@@ -78,7 +79,7 @@ def _parse_args(argv):
     """پارامترهای خط فرمان: --data-dir، --selftest، --data-info، --version"""
     options = {"data_dir": None, "selftest": False, "selftest_core": False,
                "data_info": False, "upgrade_data": False, "version": False,
-               "reset_pin": False, "check_update": False}
+               "reset_pin": False, "set_pin": None, "check_update": False}
     for index, arg in enumerate(argv):
         if arg == "--selftest-core":
             options["selftest_core"] = True
@@ -90,6 +91,10 @@ def _parse_args(argv):
             options["upgrade_data"] = True
         elif arg == "--reset-pin":
             options["reset_pin"] = True
+        elif arg == "--set-pin" and index + 1 < len(argv):
+            options["set_pin"] = argv[index + 1]
+        elif arg.startswith("--set-pin="):
+            options["set_pin"] = arg.split("=", 1)[1]
         elif arg in ("--version", "-v"):
             options["version"] = True
         elif arg == "--check-update":
@@ -1016,6 +1021,37 @@ def main(argv=None) -> int:
             _emit("پشتیبان قبل از به‌روزرسانی: " + str(database.migration_backup))
         database.close()
         _emit(data_info_text())
+        return 0
+
+    if options["set_pin"] is not None:
+        # بازیابی رمز فراموش‌شده: گذاشتن یک رمز تازه روی همین رایانه
+        # (اطلاعات فروشگاه دست‌نخورده می‌ماند؛ فقط رمز ورود عوض می‌شود)
+        from amirhesab.core import security
+        from amirhesab.core.services import Store, StoreError
+        pin = security.normalize_pin(options["set_pin"])
+        problem = security.pin_problem(pin)
+        if problem:
+            _emit(problem + "\n"
+                  f"The PIN must be {security.MIN_PIN_LENGTH} to "
+                  f"{security.MAX_PIN_LENGTH} digits (0-9).")
+            return 2
+        try:
+            store = Store(auto_backup=False, auto_repair=False)
+        except Exception as exc:  # noqa: BLE001
+            title, message = _data_problem_message(exc)
+            _emit(f"{title}\n{message}")
+            return 2
+        try:
+            store.set_pin(pin)
+        except StoreError as exc:
+            _emit(str(exc))
+            return 2
+        finally:
+            store.close()
+        _emit(f"The login PIN was set to {pin}.\n"
+              "Open the app and enter this PIN to unlock it.\n"
+              "Your shop data (products, invoices, services and expenses) "
+              "was not touched.")
         return 0
 
     if options["reset_pin"]:

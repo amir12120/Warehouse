@@ -22,6 +22,14 @@ from .theme import COLORS, font_status, font_warning, fonts
 from .widgets import Card, Dialog, confirm, error, info, warn, wrap_with
 
 
+def _pin_state(report) -> str:
+    """آیا رمز ورود در یک فایل پشتیبان/دیتابیس هست؟ (برای نمایش در تأییدیه‌ها)"""
+    try:
+        return "دارد" if report.get("meta", {}).get(security.KEY_HASH) else "ندارد"
+    except Exception:  # noqa: BLE001
+        return "نامعلوم"
+
+
 class SettingsTab(ttk.Frame):
     def __init__(self, parent, app):
         super().__init__(parent, style="TFrame", padding=12)
@@ -644,9 +652,10 @@ class SettingsTab(ttk.Frame):
             self.refresh()
             info(self, "رمز ثبت شد",
                  "از این به بعد هر بار که برنامه باز شود، رمز پرسیده می‌شود.\n\n"
-                 "اگر رمز را فراموش کردی، روی همین رایانه فایل «بازنشانی-رمز.cmd» را "
-                 "اجرا کن یا دستور AmirHesab.exe --reset-pin را بزن؛ اطلاعات فروشگاه "
-                 "پاک نمی‌شود.")
+                 "اگر رمز را فراموش کردی، در PowerShell این را بزن:\n"
+                 '& "$env:LOCALAPPDATA\\Programs\\AmirHesab\\AmirHesab.exe" --set-pin 0000\n'
+                 "(رمز می‌شود 0000) یا فایل «بازنشانی-رمز.cmd» را اجرا کن تا رمز "
+                 "کلاً برداشته شود؛ اطلاعات فروشگاه در هر دو حالت پاک نمی‌شود.")
 
     def remove_pin(self):
         if not self.store.has_pin():
@@ -692,7 +701,10 @@ class SettingsTab(ttk.Frame):
         info(self, "دیتابیس دانلود شد",
              f"یک نسخهٔ کامل و سالم از اطلاعات ذخیره شد:\n{path}\n\n"
              f"حجم: {size_text}\n"
-             "این فایل را هر جا نگه داری، با دکمهٔ «آپلود دیتابیس» قابل بازگردانی است.")
+             "همهٔ کالاها، فاکتورها و اسناد، طرف حساب‌ها، صندوق، انبارها، تنظیمات "
+             "و رمز ورود برنامه در همین یک فایل هستند.\n"
+             "این فایل را هر جا نگه داری، با دکمهٔ «آپلود دیتابیس» قابل بازگردانی است "
+             "(حتی روی یک ویندوز تازه).")
 
     def upload_database(self):
         """آپلود فایل دیتابیس، بررسی سلامت و جایگزینی اطلاعات فعلی."""
@@ -726,7 +738,9 @@ class SettingsTab(ttk.Frame):
                 self, "آپلود دیتابیس",
                 "اطلاعات فعلی با محتوای این فایل جایگزین می‌شود.\n"
                 f"فایل: {source.name}\nنسخهٔ ساختار: {report['schema_version']}\n"
-                f"رکوردها: {counts or '—'}\n\n"
+                f"فروشگاه: {report['meta'].get('shop_name') or '—'}\n"
+                f"رکوردها: {counts or '—'}\n"
+                f"رمز ورود در این فایل: {_pin_state(report)}\n\n"
                 "قبل از جایگزینی، یک نسخهٔ امن از اطلاعات فعلی گرفته می‌شود.\n"
                 "ادامه بدهم؟", ok_text="بله، آپلود کن", danger=True):
             return
@@ -783,21 +797,47 @@ class SettingsTab(ttk.Frame):
             filetypes=[("پایگاه‌دادهٔ برنامه", "*.db"), ("همهٔ فایل‌ها", "*.*")])
         if not path:
             return
+        source = Path(path)
+        report = inspect_db(source)
+        if not report["readable"]:
+            error(self, "فایل قابل خواندن نیست",
+                  "این فایل یک دیتابیس سالم برنامه نیست.\n\n"
+                  f"جزئیات: {report['error'] or 'فایل باز نشد.'}")
+            return
+        if report["integrity"] != "ok":
+            error(self, "فایل آسیب‌دیده است",
+                  "بررسی سلامت فایل موفق نشد و برای جلوگیری از خرابی اطلاعات، "
+                  f"بازگردانی انجام نشد.\n\nنتیجه: {report['integrity']}")
+            return
+        if not (1 <= int(report["schema_version"]) <= SCHEMA_VERSION):
+            error(self, "نسخهٔ فایل ناسازگار است",
+                  f"نسخهٔ ساختار این فایل {report['schema_version']} است ولی این برنامه "
+                  f"تا نسخهٔ {SCHEMA_VERSION} را می‌شناسد.")
+            return
+        counts = "، ".join(f"{k}: {v}" for k, v in report["counts"].items() if v)
         if not confirm(self, "بازگردانی پشتیبان",
                        "همهٔ اطلاعات فعلی با فایل پشتیبان جایگزین می‌شود.\n"
+                       f"فایل: {source.name}\n"
+                       f"فروشگاه: {report['meta'].get('shop_name') or '—'}\n"
+                       f"رکوردها: {counts or '—'}\n"
+                       f"رمز ورود در این پشتیبان: {_pin_state(report)}\n"
                        "قبل از بازگردانی، یک پشتیبان از وضعیت فعلی گرفته می‌شود.\n\n"
                        "ادامه بدهم؟", ok_text="بله، بازگردان", danger=True):
             return
         try:
             safety = data_dir() / "قبل-از-بازگردانی.db"
             self.store.backup_to(safety)
-            self.store.restore_from(path)
+            self.store.restore_from(source)
         except Exception as exc:
             error(self, "بازگردانی نشد", str(exc))
             return
+        pin_note = ("\n\nاگر رمز داخل این پشتیبان با رمزی که الان می‌زنی فرق دارد، "
+                    "بعد از باز شدن برنامه همان رمز پشتیبان پرسیده می‌شود."
+                    if report["meta"].get(security.KEY_HASH) else "")
         if confirm(self, "بازگردانی انجام شد",
                    "برای دیدن اطلاعات پشتیبان، برنامه باید بسته و دوباره باز شود.\n"
-                   "همین حالا بسته شود؟", ok_text="بله، ببند"):
+                   f"فروشگاه بازگردانده‌شده: {report['meta'].get('shop_name') or '—'}"
+                   + pin_note + "\n\nهمین حالا بسته شود؟", ok_text="بله، ببند"):
             self.app.quit_app()
 
     def backup_before_update(self):

@@ -20,8 +20,8 @@ It runs on **Windows 10 / 11** and needs no Python and no internet connection.
 - [Customers and suppliers](#customers-and-suppliers)
 - [Cash box](#cash-box)
 - [Right-to-left text and mixed Persian/English](#right-to-left-text-and-mixed-persianenglish)
-- [Where your data lives](#where-your-data-lives)
-- [Login PIN](#login-pin)
+- [Backup, restore and moving to a new computer](#backup-restore-and-moving-to-a-new-computer)
+- [Login PIN and how to recover a forgotten PIN](#login-pin-and-how-to-recover-a-forgotten-pin)
 - [Updating](#updating)
 - [Build from source](#build-from-source)
 - [Tests](#tests)
@@ -265,25 +265,73 @@ dependency on it.
 
 ---
 
-## Where your data lives
+## Backup, restore and moving to a new computer
 
 ```
-%LOCALAPPDATA%\AmirHesab\amirhesab.db        the database
+%LOCALAPPDATA%\AmirHesab\amirhesab.db        the database (everything)
 %LOCALAPPDATA%\AmirHesab\backups\            automatic/manual backups
+%LOCALAPPDATA%\Programs\AmirHesab\           the program itself (safe to replace)
 ```
 
 The data folder is **outside** the program folder, so install, update and
-uninstall never touch it. To move to another computer, copy that folder (or use
-Settings → Backup now and restore the file on the other machine).
+uninstall never touch it.
+
+**A backup is one single file and it holds the whole shop:** products and the
+stock of every warehouse, purchase/sales invoices with all their lines and
+documents, returns, services, expenses, customers and suppliers with their
+balances, receipts and payments, cash-box rows, cheques, the automatic document
+numbers, **every setting** (shop name, phone, address, theme, font size, number
+format, backup folder, phone-view token) and **the login PIN**.
+
+### Taking a backup
+
+- Settings → *Data and backup* → **⬇️ Download database** — save it anywhere
+  (USB stick, cloud folder, another PC).
+- Settings → *Automatic backup* → **Backup now**, or just set a folder there: a
+  file named `AmirHesab-backup-1405-08-09-23-59.db` is written every time the
+  app closes (the last 10 stay).
+- The app also backs itself up automatically before every update and before
+  upgrading the data structure.
+
+### Restoring on a fresh install (tested end to end)
+
+1. Install the app on the new computer and open it once.
+2. Settings → *Data and backup* → **⬆️ Upload database** (for any `.db` file) or
+   **♻️ Restore from backup** (to pick one of the files in the backups folder).
+3. The app shows what the file contains — shop name, record counts, and whether
+   it carries a login PIN — takes a safety copy of the current data, replaces it
+   and restarts itself.
+
+After the restart everything is back: invoices and documents, stock, customers,
+cash box and settings. The app asks for the **same PIN that was stored in the
+backup** (if the backup had one). A backup taken by an older version is upgraded
+automatically on first start, and a damaged or unknown file is refused instead
+of being installed.
 
 ---
 
-## Login PIN
+## Login PIN and how to recover a forgotten PIN
 
-Settings → *Login PIN* → **Set PIN** (digits only, at least 4). The PIN is asked
-every time the app starts. If you forget it, run `reset_pin.ps1` (installed next
-to the app, also as `بازنشانی-رمز.cmd`): it removes only the PIN and keeps all
-shop data.
+Settings → *Login PIN* → **Set PIN** (digits only, 4 to 12). The PIN is stored as
+a salted PBKDF2-SHA256 hash inside the data file, so it is **also carried by
+every backup** and comes back when you restore one. The PIN is asked every time
+the app starts; five wrong tries lock the window for 30 seconds.
+
+**Forgot the PIN?** The app runs locally (no server, no e-mail, no SMS), so the
+recovery is a command that only the owner of the computer can run. Open
+**PowerShell** (no administrator rights needed) and run:
+
+```powershell
+& "$env:LOCALAPPDATA\Programs\AmirHesab\AmirHesab.exe" --set-pin 0000
+```
+
+That sets the login PIN to **0000**; open the app and type `0000`, then change
+it from Settings. Shop data is never touched. From source use
+`python main.py --set-pin 0000`; any 4–12 digit PIN works (`--set-pin 1375`).
+
+To **remove** the PIN entirely instead, run `AmirHesab.exe --reset-pin` (or the
+installed `reset_pin.ps1` / `بازنشانی-رمز.cmd`): the app then starts without
+asking for anything.
 
 ---
 
@@ -362,7 +410,8 @@ tools/                       development helpers (icon, screenshots)
 | Wrong characters in the command prompt | The installer prints English exactly for this reason; the app itself is Persian inside its own window. |
 | Persian text looks reversed somewhere | Report the page and the exact text; direction is handled centrally in `amirhesab/ui/rtl.py`. |
 | Data does not open after copying a PC | Copy the whole `%LOCALAPPDATA%\AmirHesab` folder, not only the exe. |
-| Forgot the PIN | Run `بازنشانی-رمز.cmd` / `reset_pin.ps1`. |
+| Forgot the PIN | Run `& "$env:LOCALAPPDATA\Programs\AmirHesab\AmirHesab.exe" --set-pin 0000` in PowerShell (see [Login PIN](#login-pin-and-how-to-recover-a-forgotten-pin)). |
+| Moving to a new PC | Take a backup, install the app there, then **Upload database** with that file. |
 
 ---
 
