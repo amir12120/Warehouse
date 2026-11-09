@@ -135,6 +135,12 @@ class Store:
                     self.recalc_all()
             except Exception:
                 pass
+        # اولین اجرا: حساب پیش‌فرض مدیر اصلی (admin / 1111) ساخته می‌شود و
+        # برنامه در اولین ورود، کاربر را مجبور به عوض کردن آن می‌کند.
+        try:
+            self.ensure_default_admin()
+        except Exception:      # نباید جلوی باز شدن برنامه را بگیرد
+            pass
 
     def close(self):
         self.db.close()
@@ -2008,6 +2014,199 @@ class Store:
 
     def pin_set_at(self) -> str:
         return str(self.db.meta_value(security.KEY_SET_AT, "") or "")
+
+    # ------------------------------------------------------------ کاربران برنامه
+    @staticmethod
+    def _public_user(row: Any) -> Dict[str, Any]:
+        """کاربر بدون نمک و هش رمز (چیزی که به رابط کاربری می‌رود)."""
+        user = dict(row)
+        user.pop("salt", None)
+        user.pop("hash", None)
+        user["role_label"] = security.role_label(user.get("role"))
+        return user
+
+    def has_users(self) -> bool:
+        """آیا هیچ حساب کاربری ساخته شده است؟"""
+        row = self.db.one("SELECT COUNT(*) AS total FROM users")
+        return int(row["total"] if row else 0) > 0
+
+    def users(self, include_inactive: bool = True) -> List[Dict[str, Any]]:
+        sql = ("SELECT * FROM users" if include_inactive else
+               "SELECT * FROM users WHERE active=1")
+        sql += (" ORDER BY CASE role WHEN 'owner' THEN 0 WHEN 'admin' THEN 1"
+                " ELSE 2 END, username")
+        return [self._public_user(row) for row in self.db.query(sql)]
+
+    def user(self, user_id: int) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM users WHERE id=?", (int(user_id),))
+        return self._public_user(row) if row else None
+
+    def user_by_username(self, username: str) -> Optional[Dict[str, Any]]:
+        key = security.username_key(username)
+        if not key:
+            return None
+        row = self.db.one("SELECT * FROM users WHERE norm=?", (key,))
+        return self._public_user(row) if row else None
+
+    def owner(self) -> Optional[Dict[str, Any]]:
+        row = self.db.one("SELECT * FROM users WHERE role='owner' "
+                          "ORDER BY id LIMIT 1")
+        return self._public_user(row) if row else None
+
+    def _check_username(self, username: str, ignore_id: Optional[int] = None) -> str:
+        problem = security.username_problem(username)
+        if problem:
+            raise StoreError(problem)
+        key = security.username_key(username)
+        row = self.db.one("SELECT id FROM users WHERE norm=?", (key,))
+        if row and int(row["id"]) != int(ignore_id or 0):
+            raise StoreError("این نام کاربری قبلاً برای کاربر دیگری ثبت شده است.")
+        return security.normalize_username(username)
+
+    def ensure_default_admin(self) -> Optional[Dict[str, Any]]:
+        """اگر هیچ کاربری ساخته نشده، حساب پیش‌فرض مدیر اصلی را بساز.
+
+        نام کاربری ``admin`` و رمز ``1111`` است و پرچم «باید عوض شود» دارد؛
+        ورود اول کاربر را به صفحهٔ تغییر نام کاربری و رمز می‌برد.
+        """
+        if self.has_users():
+            return None
+        return self._insert_user("admin", "1111", "owner", "مدیر اصلی",
+                                 must_change=True)
+
+    def complete_account_setup(self, user_id: int, username: str, password: str,
+                               name: Optional[str] = None) -> Dict[str, Any]:
+        """تغییر اجباری نام کاربری/رمز در اولین ورود (پرچم را پاک می‌کند)."""
+        current = self.user(int(user_id))
+        if not current:
+            raise StoreError("کاربر پیدا نشد.")
+        problem = (security.username_problem(username)
+                   or security.password_problem(password))
+        if problem:
+            raise StoreError(problem)
+        display = self._check_username(username, ignore_id=int(user_id))
+        data = security.make_password(password)
+        with self._tx():
+            self._x(
+                "UPDATE users SET username=?, norm=?, name=?, salt=?, hash=?,"
+                " iterations=?, must_change=0 WHERE id=?",
+                (display, security.username_key(display),
+                 str(name if name is not None else current.get("name")
+                     or "").strip(),
+                 data[security.KEY_SALT], data[security.KEY_HASH],
+                 data[security.KEY_ITERATIONS], int(user_id)))
+        return self.user(int(user_id)) or {}
+
+    def _insert_user(self, username: str, password: str, role: str,
+                     name: str = "", must_change: bool = False
+                     ) -> Dict[str, Any]:
+        display = self._check_username(username)
+        problem = security.password_problem(password)
+        if problem:
+            raise StoreError(problem)
+        data = security.make_password(password)
+        with self._tx():
+            cur = self._x(
+                "INSERT INTO users(username, norm, name, role, salt, hash,"
+                " iterations, active, must_change) VALUES(?, ?, ?, ?, ?, ?, ?, 1, ?)",
+                (display, security.username_key(display), str(name or "").strip(),
+                 role, data[security.KEY_SALT], data[security.KEY_HASH],
+                 data[security.KEY_ITERATIONS], 1 if must_change else 0))
+            user_id = int(cur.lastrowid)
+        return self.user(user_id) or {}
+
+    def create_owner(self, username: str, password: str,
+                     name: str = "مدیر اصلی") -> Dict[str, Any]:
+        """ساختن حساب مدیر اصلی در اولین اجرا (فقط یک بار)."""
+        if self.has_users():
+            raise StoreError("حساب مدیر اصلی قبلاً ساخته شده است.")
+        return self._insert_user(username, password, "owner", name or "مدیر اصلی")
+
+    def add_user(self, username: str, password: str, role: str = "admin",
+                 name: str = "") -> Dict[str, Any]:
+        """افزودن ادمین یا کاربر (مدیر اصلی فقط از طریق create_owner ساخته می‌شود)."""
+        if role not in ("admin", "user"):
+            raise StoreError("نقش کاربر باید «ادمین» یا «کاربر» باشد.")
+        return self._insert_user(username, password, role, name)
+
+    def set_user_password(self, user_id: int, password: str) -> None:
+        problem = security.password_problem(password)
+        if problem:
+            raise StoreError(problem)
+        data = security.make_password(password)
+        with self._tx():
+            cur = self._x(
+                "UPDATE users SET salt=?, hash=?, iterations=? WHERE id=?",
+                (data[security.KEY_SALT], data[security.KEY_HASH],
+                 data[security.KEY_ITERATIONS], int(user_id)))
+        if cur.rowcount == 0:
+            raise StoreError("کاربر پیدا نشد.")
+
+    def update_user(self, user_id: int, username: Optional[str] = None,
+                    name: Optional[str] = None, role: Optional[str] = None,
+                    active: Optional[bool] = None) -> Dict[str, Any]:
+        current = self.user(int(user_id))
+        if not current:
+            raise StoreError("کاربر پیدا نشد.")
+        fields: List[Any] = []
+        values: List[Any] = []
+        if username is not None:
+            display = self._check_username(username, ignore_id=int(user_id))
+            fields += ["username=?", "norm=?"]
+            values += [display, security.username_key(display)]
+        if name is not None:
+            fields.append("name=?")
+            values.append(str(name).strip())
+        if role is not None:
+            if role not in security.ROLE_ORDER:
+                raise StoreError("نقش نامعتبر است.")
+            if current["role"] == "owner" and role != "owner":
+                raise StoreError("حساب مدیر اصلی را نمی‌توان تغییر نقش داد.")
+            if role == "owner" and current["role"] != "owner":
+                raise StoreError("مدیر اصلی فقط یک نفر است و از این فرم ساخته نمی‌شود.")
+            fields.append("role=?")
+            values.append(role)
+        if active is not None:
+            if current["role"] == "owner" and not active:
+                raise StoreError("حساب مدیر اصلی را نمی‌توان غیرفعال کرد.")
+            fields.append("active=?")
+            values.append(1 if active else 0)
+        if not fields:
+            return current
+        values.append(int(user_id))
+        with self._tx():
+            self._x("UPDATE users SET " + ", ".join(fields) + " WHERE id=?",
+                    tuple(values))
+        return self.user(int(user_id)) or {}
+
+    def delete_user(self, user_id: int) -> None:
+        """حذف کامل یک کاربر غیرمدیر (برای بازگرداندن دسترسی، غیرفعال کردن بهتر است)."""
+        current = self.user(int(user_id))
+        if not current:
+            raise StoreError("کاربر پیدا نشد.")
+        if current["role"] == "owner":
+            raise StoreError("حساب مدیر اصلی حذف نمی‌شود.")
+        with self._tx():
+            self._x("DELETE FROM users WHERE id=?", (int(user_id),))
+
+    def authenticate(self, username: str, password: str) -> Optional[Dict[str, Any]]:
+        """بررسی نام کاربری و رمز؛ کاربر عمومی یا None برمی‌گرداند."""
+        key = security.username_key(username)
+        if not key:
+            return None
+        row = self.db.one("SELECT * FROM users WHERE norm=?", (key,))
+        if not row or not int(row["active"] or 0):
+            return None
+        if not security.check_password(password, row["salt"], row["hash"],
+                                       row["iterations"]):
+            return None
+        try:
+            with self._tx():
+                self._x("UPDATE users SET last_login=? WHERE id=?",
+                        (jalali.gdate_today_iso(), int(row["id"])))
+        except Exception:  # noqa: BLE001 - ثبت آخرین ورود نباید ورود را بشکند
+            pass
+        return self._public_user(row)
 
     # ------------------------------------------------------------ کالاها
     def products(self, refresh: bool = False) -> List[Dict[str, Any]]:

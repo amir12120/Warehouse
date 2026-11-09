@@ -19,7 +19,8 @@ from ..core.db import (SCHEMA_VERSION, backups_dir, data_dir, data_info_text,
                        inspect_db, list_backups)
 from ..core.services import StoreError
 from .theme import COLORS, font_status, font_warning, fonts
-from .widgets import Card, Dialog, confirm, error, info, warn, wrap_with
+from .widgets import (Card, Dialog, SortableTree, confirm, error, info, warn,
+                      wrap_with)
 
 
 def _pin_state(report) -> str:
@@ -44,7 +45,7 @@ class SettingsTab(ttk.Frame):
         self._build_shop_card()
         self._build_appearance_card()
         self._build_view_card()
-        self._build_security_card()
+        self._build_users_card()
         self._build_numbering_card()
         self._build_update_card()
         self._build_data_card()
@@ -200,22 +201,31 @@ class SettingsTab(ttk.Frame):
         self.low_entry.pack(side="right", ipady=3)
         ttk.Button(row, text="ذخیره", command=self.save_view).pack(side="right", padx=8)
 
-    def _build_security_card(self):
-        card = Card(self, "رمز ورود (امنیت برنامه)")
+    def _build_users_card(self):
+        card = Card(self, "کاربران برنامه (ورود با نام کاربری و رمز)")
         card.pack(fill="x", pady=(10, 0))
         body = card.body
-        self.pin_label = wrap_with(
+        self.users_label = wrap_with(
             ttk.Label(body, text="", style="CardMuted.TLabel", justify="right",
                       wraplength=900), card.canvas)
-        self.pin_label.pack(anchor="e", pady=(0, 8))
+        self.users_label.pack(anchor="e", pady=(0, 8))
         row = ttk.Frame(body, style="Card.TFrame")
         row.pack(fill="x")
-        self.pin_button = ttk.Button(row, text="🔑 گذاشتن رمز", style="Primary.TButton",
-                                     command=self.manage_pin)
-        self.pin_button.pack(side="right")
-        self.pin_remove_button = ttk.Button(row, text="🔓 برداشتن رمز", command=self.remove_pin)
-        ttk.Label(row, text="رمز حداقل ۴ رقم است؛ هر بار باز شدن برنامه پرسیده می‌شود.",
-                  style="CardMuted.TLabel").pack(side="right", padx=(0, 12))
+        ttk.Button(row, text="➕ کاربر جدید", style="Primary.TButton",
+                   command=self.add_user).pack(side="right")
+        ttk.Button(row, text="✏️ ویرایش", command=self.edit_user).pack(side="right", padx=6)
+        ttk.Button(row, text="🔑 تغییر رمز",
+                   command=self.change_user_password).pack(side="right")
+        ttk.Button(row, text="⛔ غیرفعال / فعال",
+                   command=self.toggle_user_active).pack(side="right", padx=6)
+        self.users_tree = SortableTree(body, columns=[
+            {"key": "username", "title": "نام کاربری", "width": 150, "anchor": "e"},
+            {"key": "name", "title": "نام", "width": 160, "anchor": "e"},
+            {"key": "role", "title": "نقش", "width": 110, "anchor": "center"},
+            {"key": "status", "title": "وضعیت", "width": 90, "anchor": "center"},
+            {"key": "last", "title": "آخرین ورود", "width": 110, "anchor": "center"},
+        ], height=4)
+        self.users_tree.pack(fill="x", pady=(6, 0))
 
     def _build_numbering_card(self):
         card = Card(self, "شمارهٔ خودکار اسناد")
@@ -654,26 +664,84 @@ class SettingsTab(ttk.Frame):
         self.store.set_setting("low_stock", str(low))
         self.app.refresh_all()
 
-    # ------------------------------------------------------------------ رمز ورود
-    def manage_pin(self):
-        dialog = PinDialog(self, self.store, changing=self.store.has_pin())
-        if dialog.show():
-            self.refresh()
-            info(self, "رمز ثبت شد",
-                 "از این به بعد هر بار که برنامه باز شود، رمز پرسیده می‌شود.\n\n"
-                 "اگر رمز را فراموش کردی، در PowerShell این را بزن:\n"
-                 '& "$env:LOCALAPPDATA\\Programs\\AmirHesab\\AmirHesab.exe" --set-pin 0000\n'
-                 "(رمز می‌شود 0000) یا فایل «بازنشانی-رمز.cmd» را اجرا کن تا رمز "
-                 "کلاً برداشته شود؛ اطلاعات فروشگاه در هر دو حالت پاک نمی‌شود.")
+    # ------------------------------------------------------------------ کاربران
+    def _selected_user(self):
+        selection = self.users_tree.tree.selection()
+        if not selection:
+            return None
+        return self.store.user(int(selection[0]))
 
-    def remove_pin(self):
-        if not self.store.has_pin():
-            warn(self, "رمزی گذاشته نشده", "برای برنامه رمزی تنظیم نشده است.")
-            return
-        dialog = PinDialog(self, self.store, removing=True)
+    def add_user(self):
+        dialog = UserDialog(self, self.store, mode="add")
         if dialog.show():
             self.refresh()
-            info(self, "رمز برداشته شد", "از این به بعد برنامه بدون رمز باز می‌شود.")
+            info(self, "کاربر ساخته شد",
+                 "کاربر تازه می‌تواند با نام کاربری و رمز خودش وارد شود.\n\n"
+                 "ادمین و کاربر به تنظیمات، دیتابیس و مدیریت کاربران دسترسی ندارند.")
+
+    def edit_user(self):
+        user = self._selected_user()
+        if not user:
+            warn(self, "کاربری انتخاب نشده", "اول یک کاربر را در جدول انتخاب کنید.")
+            return
+        if user.get("role") == "owner":
+            warn(self, "مدیر اصلی", "حساب مدیر اصلی از این فرم تغییر نمی‌کند.")
+            return
+        dialog = UserDialog(self, self.store, user=user, mode="edit")
+        if dialog.show():
+            self.refresh()
+
+    def change_user_password(self):
+        user = self._selected_user()
+        if not user:
+            warn(self, "کاربری انتخاب نشده", "اول یک کاربر را در جدول انتخاب کنید.")
+            return
+        dialog = UserDialog(self, self.store, user=user, mode="password")
+        if dialog.show():
+            self.refresh()
+            info(self, "رمز عوض شد", f"رمز کاربر «{user['username']}» تغییر کرد.")
+
+    def toggle_user_active(self):
+        user = self._selected_user()
+        if not user:
+            warn(self, "کاربری انتخاب نشده", "اول یک کاربر را در جدول انتخاب کنید.")
+            return
+        if user.get("role") == "owner":
+            warn(self, "مدیر اصلی", "حساب مدیر اصلی غیرفعال نمی‌شود.")
+            return
+        target = not bool(user.get("active"))
+        if not target and not confirm(
+                self, "غیرفعال کردن کاربر",
+                f"کاربر «{user['username']}» دیگر نتواند وارد شود؟"):
+            return
+        try:
+            self.store.update_user(int(user["id"]), active=target)
+        except StoreError as exc:
+            error(self, "انجام نشد", str(exc))
+            return
+        self.refresh()
+
+    def _refresh_users(self):
+        users = self.store.users(include_inactive=True)
+        self.users_tree.set_rows([
+            {
+                "__iid": str(u["id"]),
+                "username": u["username"],
+                "name": u.get("name") or "—",
+                "role": u.get("role_label") or security.role_label(u.get("role")),
+                "status": "فعال" if int(u.get("active") or 0) else "غیرفعال",
+                "last": self.fmt.date(u["last_login"]) if u.get("last_login") else "—",
+                "__tags": () if int(u.get("active") or 0) else ("off",),
+            }
+            for u in users
+        ])
+        owners = sum(1 for u in users if u.get("role") == "owner")
+        self.users_tree.tree.tag_configure("off", foreground=COLORS["muted"])
+        self.users_label.configure(
+            text=(f"{self.fmt.qty(len(users))} کاربر — {self.fmt.qty(owners)} مدیر اصلی.\n"
+                  "فقط مدیر اصلی به تنظیمات، دیتابیس و مدیریت کاربران دسترسی دارد؛ "
+                  "ادمین و کاربر فقط بخش‌های فروش، خرید، انبار، طرف حساب و گزارش‌ها "
+                  "را می‌بینند."))
 
     def open_folder(self):
         path = str(data_dir())
@@ -1004,21 +1072,7 @@ class SettingsTab(ttk.Frame):
         if not self._update_busy:
             self.update_status.configure(
                 text=f"نسخهٔ نصب‌شده: {VERSION} — برای بررسی نسخهٔ جدید دکمه را بزنید.")
-        if self.store.has_pin():
-            since = self.store.pin_set_at()
-            self.pin_label.configure(
-                text=("وضعیت: رمز گذاشته شده است" + (f" (از تاریخ {since})" if since else "")
-                      + "\nبا هر بار باز شدن برنامه، رمز پرسیده می‌شود."),
-                foreground=COLORS["ok"])
-            self.pin_button.configure(text="🔑 تغییر رمز")
-            self.pin_remove_button.pack(side="right", padx=6)
-        else:
-            self.pin_label.configure(
-                text=("وضعیت: رمزی گذاشته نشده — هر کسی که این رایانه را باز کند، "
-                      "اطلاعات فروش را می‌بیند."),
-                foreground=COLORS["warn"])
-            self.pin_button.configure(text="🔑 گذاشتن رمز")
-            self.pin_remove_button.pack_forget()
+        self._refresh_users()
 
         jy, _, _ = jalali.today()
         lines = []
@@ -1039,80 +1093,102 @@ class SettingsTab(ttk.Frame):
                 text="تا حالا به‌روزرسانی ساختار لازم نشده است؛ اطلاعات با این نسخه هماهنگ است.")
 
 
-class PinDialog(Dialog):
-    """گذاشتن، تغییر یا برداشتن رمز ورود."""
+class UserDialog(Dialog):
+    """افزودن کاربر، ویرایش کاربر یا تغییر رمز او."""
 
-    def __init__(self, parent, store, changing: bool = False, removing: bool = False):
-        title = ("برداشتن رمز ورود" if removing else
-                 ("تغییر رمز ورود" if changing else "گذاشتن رمز ورود"))
-        super().__init__(parent, title, width=470)
+    def __init__(self, parent, store, user=None, mode: str = "add"):
+        title = {"add": "کاربر جدید", "edit": "ویرایش کاربر",
+                 "password": "تغییر رمز کاربر"}[mode]
+        super().__init__(parent, title, width=480)
         self.store = store
-        self.changing = changing
-        self.removing = removing
+        self.user = user or {}
+        self.mode = mode
         self.result = False
+        self.active = tk.BooleanVar(value=bool(self.user.get("active", 1)))
 
         body = self.body
-        ttk.Label(body,
-                  text=("رمز فقط رقم است و حداقل ۴ رقم." if not removing else
-                        "برای برداشتن رمز، رمز فعلی را وارد کن."),
-                  style="CardMuted.TLabel", justify="right").pack(anchor="e", pady=(0, 6))
-
-        self.current = None
-        self.new = None
+        self.username = None
+        self.name = None
+        self.role = None
+        self.password = None
         self.repeat = None
-        if changing or removing:
-            self.current = self._field(body, "رمز فعلی")
-        if not removing:
-            self.new = self._field(body, "رمز جدید")
-            self.repeat = self._field(body, "تکرار رمز جدید")
+        if mode in ("add", "edit"):
+            self.username = self._field(body, "نام کاربری")
+            self.name = self._field(body, "نام نمایشی (اختیاری)")
+            ttk.Label(body, text="نقش:", style="Field.TLabel").pack(
+                anchor="e", pady=(8, 0))
+            self.role = ttk.Combobox(body, state="readonly", justify="right",
+                                     values=["ادمین", "کاربر"])
+            self.role.set("ادمین")
+            self.role.pack(anchor="e")
+        if mode in ("add", "password"):
+            ttk.Label(body, text="رمز حداقل ۴ نویسه است.",
+                      style="CardMuted.TLabel").pack(anchor="e", pady=(8, 0))
+            self.password = self._field(body, "رمز عبور", secret=True)
+            self.repeat = self._field(body, "تکرار رمز عبور", secret=True)
+        if mode == "edit":
+            ttk.Checkbutton(body, text="فعال (می‌تواند وارد شود)",
+                            variable=self.active).pack(anchor="e", pady=(10, 0))
+        if self.user:
+            if self.username is not None:
+                self.username.insert(0, self.user.get("username", ""))
+                self.name.insert(0, self.user.get("name", ""))
+                self.role.set(security.role_label(self.user.get("role")))
+                if self.user.get("role") == "owner":
+                    self.role.configure(state="disabled")
 
-        self.add_buttons(ok_text="اعمال", on_ok=self._apply, danger=removing)
-        focus = self.current if (changing or removing) else self.new
+        self.add_buttons(ok_text="ذخیره", on_ok=self._apply)
+        focus = self.username or self.password
         self.after(80, focus.focus_set)
 
-    def _field(self, parent, label: str) -> tk.Entry:
+    def _field(self, parent, label: str, secret: bool = False) -> tk.Entry:
         ttk.Label(parent, text=label, style="Field.TLabel").pack(anchor="e", pady=(8, 0))
-        entry = tk.Entry(parent, justify="center", show="●", font=fonts()["base"],
-                         width=18, bd=1, relief="solid", highlightthickness=0, bg="white")
+        entry = tk.Entry(parent, justify="right", show="●" if secret else "",
+                         font=fonts()["base"], width=24, bd=1, relief="solid",
+                         highlightthickness=0, bg="white")
         entry.pack(anchor="e", ipady=4)
         entry.bind("<Return>", lambda e: self._apply())
         return entry
 
     def _apply(self):
+        role = "admin"
+        if self.role is not None:
+            role = "admin" if str(self.role.get()) == "ادمین" else "user"
         try:
-            if self.removing:
-                self.store.clear_pin(self.current.get())
-            elif self.changing:
-                pin = security.normalize_pin(self.new.get())
-                problem = security.pin_problem(pin)
+            if self.mode == "add":
+                password = self.password.get()
+                problem = security.password_problem(password)
                 if problem:
                     warn(self, "رمز نامعتبر", problem)
-                    self.new.focus_set()
                     return
-                if pin != security.normalize_pin(self.repeat.get()):
-                    warn(self, "رمزها یکسان نیستند", "رمز جدید و تکرار آن یکی نیست.")
+                if security.normalize_password(password) != \
+                        security.normalize_password(self.repeat.get()):
+                    warn(self, "رمزها یکسان نیستند", "رمز و تکرار آن یکی نیست.")
                     self.repeat.delete(0, "end")
                     self.repeat.focus_set()
                     return
-                self.store.set_pin(pin, current_pin=self.current.get())
+                self.store.add_user(self.username.get(), password, role,
+                                    self.name.get())
+            elif self.mode == "edit":
+                self.store.update_user(int(self.user["id"]),
+                                       username=self.username.get(),
+                                       name=self.name.get(), role=role,
+                                       active=bool(self.active.get()))
             else:
-                pin = security.normalize_pin(self.new.get())
-                problem = security.pin_problem(pin)
+                password = self.password.get()
+                problem = security.password_problem(password)
                 if problem:
                     warn(self, "رمز نامعتبر", problem)
-                    self.new.focus_set()
                     return
-                if pin != security.normalize_pin(self.repeat.get()):
-                    warn(self, "رمزها یکسان نیستند", "رمز جدید و تکرار آن یکی نیست.")
+                if security.normalize_password(password) != \
+                        security.normalize_password(self.repeat.get()):
+                    warn(self, "رمزها یکسان نیستند", "رمز و تکرار آن یکی نیست.")
                     self.repeat.delete(0, "end")
                     self.repeat.focus_set()
                     return
-                self.store.set_pin(pin)
+                self.store.set_user_password(int(self.user["id"]), password)
         except StoreError as exc:
             error(self, "انجام نشد", str(exc))
-            if self.current is not None:
-                self.current.delete(0, "end")
-                self.current.focus_set()
             return
         self.result = True
         self.destroy()

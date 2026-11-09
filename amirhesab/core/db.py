@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -415,9 +415,37 @@ SCHEMA_V5 = SCHEMA_V4 + STOCK_TRANSFERS_TABLE + ";\n"
 SCHEMA_V6 = (SCHEMA_V5 + ";\n" + PARTIES_TABLES + ";\n" + PAYMENTS_TABLES
              + ";\n")
 
+# ------------------------------------------------------------------ کاربران
+# چند کاربره: هر کاربر نام کاربری و رمز خودش را دارد و نقش او سطح دسترسی را
+# تعیین می‌کند. رمز فقط به‌صورت هش PBKDF2 با نمک تصادفی ذخیره می‌شود؛ متن رمز
+# هیچ‌وقت در فایل اطلاعات نوشته نمی‌شود.
+#   owner : مدیر اصلی — همهٔ دسترسی‌ها (تنظیمات، پشتیبان/دیتابیس، مدیریت کاربران)
+#   admin : ادمین — بدون تنظیمات/دیتابیس و بدون مدیریت کاربران
+#   user  : کاربر — مثل ادمین (بعداً می‌توان محدودیت بیشتری اضافه کرد)
+USERS_TABLE = """
+CREATE TABLE IF NOT EXISTS users (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    username    TEXT    NOT NULL UNIQUE,
+    norm        TEXT    NOT NULL UNIQUE,
+    name        TEXT    NOT NULL DEFAULT '',
+    role        TEXT    NOT NULL DEFAULT 'admin'
+                CHECK (role IN ('owner','admin','user')),
+    salt        TEXT    NOT NULL,
+    hash        TEXT    NOT NULL,
+    iterations  INTEGER NOT NULL DEFAULT 120000,
+    active      INTEGER NOT NULL DEFAULT 1,
+    must_change INTEGER NOT NULL DEFAULT 0,
+    last_login  TEXT    NOT NULL DEFAULT '',
+    created_at  TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
+)
+"""
+
 # ساختار نصب تازه: نسخهٔ ۶ + برگشت از فروش/خرید و دفتر چک
 SCHEMA_V8 = (SCHEMA_V6 + ";\n" + RETURNS_TABLES + ";\n" + CHEQUES_TABLES
              + ";\n")
+
+# ساختار نصب تازه: نسخهٔ ۹ + جدول کاربران
+SCHEMA_V10 = SCHEMA_V8 + ";\n" + USERS_TABLE + ";\n"
 
 
 # ------------------------------------------------------------------ خطاها
@@ -653,6 +681,29 @@ def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
                      (normalize_key(str(row[1] or "")), int(row[0])))
 
 
+def _migrate_9_to_10(conn: sqlite3.Connection) -> None:
+    """۹ → ۱۰ : چند کاربره با نام کاربری و رمز.
+
+    اگر برای برنامه رمز (PIN) گذاشته شده باشد، همان رمز به رمز کاربر «admin»
+    با نقش مدیر اصلی تبدیل می‌شود تا کاربر با همان رمزی که می‌شناسد وارد شود.
+    اگر رمزی گذاشته نشده باشد، جدول کاربران خالی می‌ماند و برنامه در اولین
+    اجرا از کاربر می‌خواهد حساب مدیر اصلی را بسازد. هیچ سند، مانده یا موجودی‌ای
+    دست نمی‌خورد.
+    """
+    for statement in _split_sql(USERS_TABLE):
+        conn.execute(statement)
+    meta = {str(row[0]): str(row[1] or "") for row in conn.execute(
+        "SELECT key, value FROM meta")}
+    salt = meta.get("pin_salt", "")
+    hashed = meta.get("pin_hash", "")
+    if salt and hashed:
+        conn.execute(
+            "INSERT OR IGNORE INTO users(username, norm, name, role, salt, hash,"
+            " iterations, active) VALUES('admin', 'admin', 'مدیر اصلی', 'owner',"
+            " ?, ?, ?, 1)",
+            (salt, hashed, meta.get("pin_iterations", "120000") or "120000"))
+
+
 def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
     """۸ → ۹ : گروه طرف حساب (مشتری/تأمین‌کننده).
 
@@ -672,6 +723,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     6: ("تخفیف و هزینهٔ ارسال فاکتور، مبلغ دریافتی خدمت", _migrate_6_to_7),
     7: ("برگشت از فروش/خرید و دفتر چک", _migrate_7_to_8),
     8: ("گروه طرف حساب", _migrate_8_to_9),
+    9: ("چند کاربره: نام کاربری، رمز و نقش", _migrate_9_to_10),
 }
 
 
@@ -814,7 +866,7 @@ class Database:
         tables = self._table_names()
         if not tables:
             # نصب تازه: ساخت کامل ساختار نسخهٔ فعلی
-            self.conn.executescript(SCHEMA_V8)
+            self.conn.executescript(SCHEMA_V10)
             _seed_default_warehouse(self.conn)
             _meta_set(self.conn, "schema_version", SCHEMA_VERSION)
             _meta_set(self.conn, "app_version", VERSION)
@@ -1050,7 +1102,8 @@ def data_info_text(path: str | Path | None = None) -> str:
 
 
 __all__ = [
-    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_V6", "SCHEMA_V8", "SCHEMA_VERSION",
+    "SCHEMA", "SCHEMA_V4", "SCHEMA_V5", "SCHEMA_V6", "SCHEMA_V8", "SCHEMA_V10",
+    "USERS_TABLE", "SCHEMA_VERSION",
     "RETURNS_TABLES", "CHEQUES_TABLES",
     "CASH_ENTRIES_TABLE", "CASH_ENTRIES_INDEXES", "PARTIES_TABLES", "PAYMENTS_TABLES",
     "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE",

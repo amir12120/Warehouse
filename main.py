@@ -144,37 +144,59 @@ def _report_problem(exc) -> None:
 
 
 def run_app(data_dir: str | None = None) -> int:
+    from amirhesab.core import single_instance
     from amirhesab.core.db import DataTooNewError, MigrationError
     from amirhesab.core.services import Store
     from amirhesab.ui.app import AmirApp
-    from amirhesab.ui.login import ask_pin
+    from amirhesab.ui.login import ask_login
+
+    # فقط یک نسخه از برنامه می‌تواند روی این رایانه باز باشد؛ وگرنه دو پنجره
+    # هم‌زمان روی همان فایل اطلاعات می‌نویسند.
+    lock = single_instance.acquire()
+    if lock is None:
+        message = single_instance.already_running_message("امیرحساب")
+        try:
+            import tkinter.messagebox as mb
+            mb.showwarning("برنامه باز است", message)
+        except Exception:
+            _emit(message)
+        return 0
 
     path = Path(data_dir) / "amirhesab.db" if data_dir else None
 
-    # دروازهٔ رمز: اگر رمزی گذاشته شده باشد، بدون رمز پنجرهٔ اصلی باز نمی‌شود.
+    # دروازهٔ ورود: نام کاربری و رمز (یا ساخت مدیر اصلی در اولین اجرا).
     try:
         guard = Store(path, auto_backup=False, auto_repair=False)
     except (MigrationError, DataTooNewError) as exc:
+        single_instance.release(lock)
         _report_problem(exc)
         return 2
     try:
-        allowed = ask_pin(guard)
+        user = ask_login(guard)
+        # اولین ورود مدیر اصلی: تا نام کاربری و رمز عوض نشود، پنجرهٔ اصلی
+        # باز نمی‌شود (رمز پیش‌فرض admin/1111 فقط یک بار کار می‌کند).
+        if user and user.get("must_change"):
+            from amirhesab.ui.login import ChangeAccountWindow
+            user = ChangeAccountWindow(guard, user).run()
     finally:
         try:
             guard.close()
         except Exception:
             pass
-    if not allowed:
+    if not user:
+        single_instance.release(lock)
         return 0
 
     try:
-        app = AmirApp(db_path=path)
+        app = AmirApp(db_path=path, user=user)
     except (MigrationError, DataTooNewError) as exc:
+        single_instance.release(lock)
         _report_problem(exc)
         return 2
     # صدای روشن‌شدن، پس از ورود موفق و بالا آمدن پنجرهٔ اصلی
     app.play_startup_sound()
     app.run()
+    single_instance.release(lock)
     return 0
 
 
@@ -182,7 +204,7 @@ def run_selftest() -> int:
     """همهٔ صفحه‌ها را می‌سازد، دادهٔ نمونه می‌ریزد و مسیرهای اصلی را می‌آزماید."""
     import tempfile
 
-    from amirhesab.core import jalali, printing
+    from amirhesab.core import jalali, printing, security
     from amirhesab.core.services import Store
     from amirhesab.core import db as db_module
     from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_parties,
@@ -805,7 +827,7 @@ def run_core_selftest() -> int:
 
     from amirhesab.core import db as db_module
     from amirhesab.core import fontcheck
-    from amirhesab.core import jalali
+    from amirhesab.core import jalali, security
     from amirhesab.core.services import Store, StoreError
 
     tmp = Path(tempfile.mkdtemp(prefix="amirhesab-core-selftest-"))
@@ -956,6 +978,25 @@ def run_core_selftest() -> int:
         store.clear_pin("1234")
         checks.append(("رمز برداشته می‌شود", not store.has_pin()))
 
+        # --- کاربران و سطوح دسترسی
+        owner = store.owner()
+        checks.append(("حساب پیش‌فرض مدیر اصلی با admin/1111 وارد می‌شود",
+                       store.has_users() and owner is not None and
+                       owner["role"] == "owner" and
+                       store.authenticate("admin", "1111") is not None and
+                       store.authenticate("admin", "0000") is None))
+        checks.append(("اولین ورود مدیر اصلی تغییر نام کاربری و رمز می‌خواهد",
+                       bool(owner and owner.get("must_change"))))
+        store.add_user("فروشنده", "5678", role="admin", name="فروشندهٔ مغازه")
+        admin = store.user_by_username("فروشنده")
+        checks.append(("ادمین بدون دسترسی به تنظیمات و مدیریت کاربران است",
+                       admin is not None and
+                       store.authenticate("فروشنده", "5678") is not None and
+                       not security.can_manage_users(admin) and
+                       not security.can_access_settings(admin)))
+        checks.append(("امنیت حساب‌ها بدون نمک و هش رمز به رابط می‌رود",
+                       "hash" not in admin and "salt" not in admin))
+
         try:
             store.add_cash_entry("expense", "", 0, jy, jm, 1)
             checks.append(("جلوی ثبت نادرست خدمات/هزینه گرفته می‌شود", False))
@@ -1053,6 +1094,13 @@ def main(argv=None) -> int:
             return 2
         try:
             store.set_pin(pin)
+            # همان رمز روی حساب مدیر اصلی هم گذاشته می‌شود تا ورود با
+            # نام کاربری «admin» و همین رمز انجام شود (مسیر بازیابی رمز).
+            owner = store.owner()
+            if owner:
+                store.set_user_password(int(owner["id"]), pin)
+            else:
+                store.create_owner("admin", pin, name="مدیر اصلی")
         except StoreError as exc:
             _emit(str(exc))
             return 2
@@ -1075,11 +1123,13 @@ def main(argv=None) -> int:
             _emit(f"{title}\n{message}")
             return 2
         had_pin = bool(database.meta_value(security.KEY_HASH))
+        had_users = int(database.value("SELECT COUNT(*) FROM users", (), 0) or 0)
         try:
             with database.transaction():
                 for key in (security.KEY_SALT, security.KEY_HASH,
                             security.KEY_ITERATIONS, security.KEY_SET_AT):
                     database.conn.execute("DELETE FROM meta WHERE key=?", (key,))
+                database.conn.execute("DELETE FROM users")
         finally:
             database.close()
         if had_pin:

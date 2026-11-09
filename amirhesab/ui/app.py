@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any, Dict, Optional
 
 from .. import APP_NAME, VERSION
-from ..core import assets, printing, sounds
+from ..core import assets, printing, security, sounds
 from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
 from . import anim, theme
@@ -123,9 +123,13 @@ GROUP_OF_TAB = {key: gkey for gkey, _icon, _label, children in NAV_GROUPS
 
 
 class AmirApp:
-    def __init__(self, db_path=None, start_hidden: bool = False):
+    def __init__(self, db_path=None, start_hidden: bool = False, user=None):
         self.root = tk.Tk()
         self.root.title(APP_NAME)
+        # کاربر واردشده: نقش او مشخص می‌کند به تنظیمات/دیتابیس دسترسی دارد یا نه.
+        # در آزمون‌های خودکار که کاربری داده نمی‌شود، مدیر اصلی فرض می‌شود.
+        self.current_user = dict(user or {"username": "admin", "name": "مدیر اصلی",
+                                          "role": "owner"})
         # ابتدا داده خوانده می‌شود تا حالت روشن/تیره و اندازهٔ فونتِ ذخیره‌شده
         # از همان اولین قاب پنجره اعمال شود (نه یک لحظه با تم اشتباه).
         self.store = Store(db_path)
@@ -284,6 +288,12 @@ class AmirApp:
         self.date_label = ttk.Label(header, text=self.fmt.today_label(),
                                     style="HeaderMuted.TLabel")
         self.date_label.pack(side="right", padx=(14, 0))
+        # نشان کاربر واردشده (برای اینکه مدیر بداند با کدام حساب کار می‌کند)
+        account = (self.current_user.get("name")
+                   or self.current_user.get("username") or "")
+        ttk.Label(header,
+                  text=f"👤 {account} — {security.role_label(self.current_user.get('role'))}",
+                  style="HeaderMuted.TLabel").pack(side="right", padx=(14, 0))
 
         ttk.Label(header, text=f"نسخهٔ {VERSION}",
                   style="HeaderMuted.TLabel").pack(side="left", padx=(8, 0))
@@ -343,7 +353,10 @@ class AmirApp:
         nav.pack(fill="x", padx=10, pady=(6, 0))
         self.nav_bar = nav
         self._nav_items = []
-        for group_key, icon, label, children in NAV_GROUPS:
+        groups = [g for g in NAV_GROUPS
+                  if g[0] != "settings" or
+                  security.can_access_settings(self.current_user)]
+        for group_key, icon, label, children in groups:
             if len(children) == 1:
                 key = children[0][0]
                 widget = ttk.Button(nav, text=f"{icon}  {label}", style="Nav.TButton",
@@ -436,6 +449,9 @@ class AmirApp:
         self.body.grid_columnconfigure(0, weight=1)
         factories = {}
         for key, _title, cls in TAB_SPECS:
+            if key == "settings" and \
+                    not security.can_access_settings(self.current_user):
+                continue
             host = ScrollPage(self.body)
             host.grid(row=0, column=0, sticky="nsew")
             self.hosts[key] = host
@@ -710,6 +726,9 @@ class AmirApp:
     def select_tab(self, key: str):
         """صفحهٔ انتخاب‌شده را بالا بیاور؛ بقیه زیر آن پنهان می‌مانند."""
         if key not in self.hosts:
+            return
+        if key == "settings" and not security.can_access_settings(self.current_user):
+            self.set_status("تنظیمات، پشتیبان‌گیری و دیتابیس فقط برای مدیر اصلی است.")
             return
         # فهرست بازشوی کالا/طرف حساب نباید روی صفحهٔ تازه بماند.
         hide_suggestion_popups()
