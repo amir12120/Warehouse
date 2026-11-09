@@ -142,8 +142,17 @@ class SettingsTab(ttk.Frame):
                 (1.5, "بزرگ‌ترین (۱۵۰٪)"))
 
     def _refresh_appearance(self):
-        """کمبوهای تم و اندازهٔ متن با وضعیت واقعیِ برنامه هماهنگ می‌شوند."""
-        dark = str(self.store.setting("theme_mode", "light")) == "dark"
+        """کمبوهای تم و اندازهٔ متن با وضعیت واقعیِ برنامه هماهنگ می‌شوند.
+
+        حالت رنگی از خودِ تم زنده خوانده می‌شود، نه فقط از مقدار ذخیره‌شده؛
+        وگرنه اگر تم با میان‌بر (Ctrl+D) یا از جای دیگری عوض شود، کمبو مقدار
+        قدیمی نشان می‌دهد.
+        """
+        try:
+            from . import theme as _theme
+            dark = _theme.mode() == "dark"
+        except Exception:  # noqa: BLE001 - نبود تم نباید صفحه را بشکند
+            dark = str(self.store.setting("theme_mode", "light")) == "dark"
         self.theme_var.set("تیره" if dark else "روشن")
         current = float(self.app.current_font_scale() or 1.0)
         label = next((l for value, l in self._scale_choices()

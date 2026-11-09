@@ -73,7 +73,13 @@ PALETTES = {
         # رنگ متن لینکی/شبح روی کارت؛ در حالت تیره روشن‌تر از primary است.
         "link": "#1c4fd0",
         "chip": "#f3eeff",
-        "scroll": "#d3c9e8",
+        # نوار اسکرول عمداً تیره است تا روی زمینهٔ روشن و روی کارت سفید
+        # یکدست دیده شود؛ قبلاً (#d3c9e8) تقریباً هم‌رنگ زمینه بود و گم می‌شد.
+        "scroll": "#7d6ba8",
+        "scroll_hover": "#5f4d8c",
+        "scroll_active": "#4a3a72",
+        "scroll_trough": "#e4dcf5",
+        "scroll_arrow": "#f6f2ff",
         "disabled": "#c0b6d2",
         "hover": "#ebe4f9",
         "pressed": "#ded5f0",
@@ -115,7 +121,15 @@ PALETTES = {
         "on_header": "#eaf1fb",
         "link": "#7db2ff",
         "chip": "#1d2b3c",
-        "scroll": "#2b3949",
+        # در حالت شب زمینه #0a1118 و کارت #1a2431 است؛ نوار اسکرول باید روشن‌تر
+        # از هر دو باشد تا در تاریکی دیده شود (قبلاً #2b3949 روی کارت گم می‌شد).
+        "scroll": "#5c7f9e",
+        "scroll_hover": "#7ba3c4",
+        "scroll_active": "#93bcd9",
+        "scroll_trough": "#0d151e",
+        # فلش‌ها روی بدنهٔ روشن‌ترِ نوار باید تیره باشند، نه روشن؛ وگرنه در
+        # حالت شب روی نوار روشن محو می‌شوند.
+        "scroll_arrow": "#0a1118",
         "disabled": "#4a5a6d",
         "hover": "#1d2937",
         "pressed": "#131c27",
@@ -503,14 +517,29 @@ def apply(root: tk.Tk) -> ttk.Style:
     st.configure("TLabelframe", background=COLORS["card"], borderwidth=0)
     st.configure("TLabelframe.Label", background=COLORS["card"], font=f["bold"],
                  foreground=COLORS["text"])
+    # نوار اسکرول: تیره و ضخیم‌تر از پیش‌فرض تا در هر دو حالت راحت دیده و
+    # گرفته شود. ``lightcolor``/``darkcolor`` لبهٔ برجستهٔ سه‌بعدی می‌سازند و
+    # ``arrowcolor`` فلش‌ها را روشن نگه می‌دارد تا روی بدنهٔ تیره گم نشوند.
     st.configure("Vertical.TScrollbar", background=COLORS["scroll"],
-                 troughcolor=COLORS["bg"], borderwidth=0, arrowsize=13,
-                 lightcolor=COLORS["card"], darkcolor=COLORS["scroll"],
-                 arrowcolor=COLORS["text"])
+                 troughcolor=COLORS["scroll_trough"], borderwidth=0, arrowsize=14,
+                 width=15, relief="flat",
+                 lightcolor=COLORS["scroll_hover"], darkcolor=COLORS["scroll_active"],
+                 arrowcolor=COLORS["scroll_arrow"], gripcount=0)
+    st.map("Vertical.TScrollbar",
+           background=[("pressed", COLORS["scroll_active"]),
+                       ("active", COLORS["scroll_hover"])],
+           arrowcolor=[("pressed", COLORS["scroll_arrow"]),
+                       ("active", COLORS["scroll_arrow"])])
     st.configure("Horizontal.TScrollbar", background=COLORS["scroll"],
-                 troughcolor=COLORS["bg"], borderwidth=0, arrowsize=13,
-                 lightcolor=COLORS["card"], darkcolor=COLORS["scroll"],
-                 arrowcolor=COLORS["text"])
+                 troughcolor=COLORS["scroll_trough"], borderwidth=0, arrowsize=14,
+                 width=15, relief="flat",
+                 lightcolor=COLORS["scroll_hover"], darkcolor=COLORS["scroll_active"],
+                 arrowcolor=COLORS["scroll_arrow"], gripcount=0)
+    st.map("Horizontal.TScrollbar",
+           background=[("pressed", COLORS["scroll_active"]),
+                       ("active", COLORS["scroll_hover"])],
+           arrowcolor=[("pressed", COLORS["scroll_arrow"]),
+                       ("active", COLORS["scroll_arrow"])])
     st.configure("Status.TLabel", background=COLORS["status_bg"],
                  foreground=COLORS["muted"], font=f["small"], padding=(10, 5))
     st.configure("Header.TFrame", background=COLORS["header_1"])

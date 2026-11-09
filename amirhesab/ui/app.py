@@ -211,8 +211,13 @@ class AmirApp:
             return None
 
     def _apply_window_icon(self):
-        """نماد پنجره (Taskbar) از لوگوی برنامه."""
-        path = assets.logo_png(64)
+        """نماد پنجره (Taskbar) از لوگوی برنامه.
+
+        از بزرگ‌ترین PNG موجود استفاده می‌شود تا ویندوز هنگام تغییر مقیاس
+        نمایشگر (۱۲۵٪/۱۵۰٪) آیکون را از نو و شارپ بسازد؛ قبلاً ۶۴ پیکسلی بود
+        و در نوار وظیفهٔ پرتراکم تار دیده می‌شد.
+        """
+        path = assets.logo_png(512)
         if not path:
             return
         try:
@@ -221,21 +226,55 @@ class AmirApp:
         except Exception:
             pass
 
+    def _draw_logo_plate(self):
+        """صفحهٔ پشت لوگو: دایرهٔ تیره با لبهٔ نئونی و سایهٔ نرم (عمق سه‌بعدی).
+
+        فقط چند شکل روی یک کانواس کوچک است، پس هیچ چیدمانی را جابه‌جا نمی‌کند
+        و با تغییر تم دوباره کشیده می‌شود.
+        """
+        plate = getattr(self, "_logo_plate", None)
+        if plate is None:
+            return
+        try:
+            plate.configure(bg=COLORS["header_1"])
+            plate.delete("plate")
+            # سایهٔ پایین (کمی پایین‌تر و تیره‌تر)
+            plate.create_oval(5, 9, 51, 55, fill=COLORS["shadow"], outline="",
+                              tags="plate")
+            # بدنهٔ صفحه با لبهٔ روشن
+            plate.create_oval(4, 4, 52, 52, fill=COLORS["header_2"],
+                              outline=COLORS["glow"], width=1, tags="plate")
+            # درخشش بالای صفحه (حس برجستگی)
+            plate.create_arc(8, 8, 48, 48, start=20, extent=140,
+                             style="arc", outline=COLORS["neon"], width=1,
+                             tags="plate")
+        except tk.TclError:
+            pass
+
     def _build_header(self):
         header = ttk.Frame(self.root, style="Header.TFrame", padding=(12, 8))
         header.pack(fill="x")
         self.header = header
 
-        # لوگو + نام فروشگاه (راست). لوگو داخل برچسب تصویری می‌نشیند و عرض
-        # ثابتی دارد، پس نام بلند فروشگاه هیچ‌وقت روی آن نمی‌افتد.
+        # لوگوی برنامه در نوک سرصفحه: نشان برنامه روی یک صفحهٔ گرد با لبهٔ
+        # روشن و سایهٔ ملایم می‌نشیند تا هم هویت برنامه در همهٔ صفحه‌ها دیده
+        # شود و هم تخت و چسبیده به پس‌زمینه نباشد. عرضش ثابت است، پس نام بلند
+        # فروشگاه هیچ‌وقت روی آن نمی‌افتد.
         self.logo_label = None
         logo_path = assets.logo_png(48)
         if logo_path:
             try:
                 self._logo_image = tk.PhotoImage(file=str(logo_path))
-                self.logo_label = ttk.Label(header, image=self._logo_image,
-                                            style="Header.TLabel")
-                self.logo_label.pack(side="right", padx=(0, 10))
+                # صفحه ۵۶ پیکسلی و لوگوی ۴۸ پیکسلی: لوگو کامل داخل حلقه
+                # می‌نشیند و لبه‌اش بریده نمی‌شود (قبلاً ۶۴ در ۵۲ بریده می‌شد).
+                self._logo_plate = tk.Canvas(header, width=56, height=56,
+                                             bg=COLORS["header_1"],
+                                             highlightthickness=0, bd=0)
+                self._logo_plate.pack(side="right", padx=(0, 12))
+                self._draw_logo_plate()
+                self.logo_label = ttk.Label(self._logo_plate, image=self._logo_image,
+                                            style="Header.TLabel", borderwidth=0)
+                self.logo_label.place(relx=0.5, rely=0.5, anchor="center")
             except Exception:
                 self.logo_label = None
 
@@ -539,6 +578,7 @@ class AmirApp:
                     pass
             theme.restyle_legacy(self.root, old_font, color_map=color_map)
             refresh_themed_widgets()
+            self._draw_logo_plate()
             self._sync_theme_button()
             self._layout_nav()
             self._update_cash_badge()

@@ -58,6 +58,35 @@ class PaletteTest(unittest.TestCase):
                     f"کنتراست {foreground}/{background} در پالت {name} کم است: "
                     f"{ratio:.1f}")
 
+    def test_scrollbar_is_dark_and_distinct_in_both_modes(self):
+        """نوار اسکرول باید تیره و از زمینه/کارت متمایز باشد، در هر دو حالت.
+
+        قبلاً در حالت روشن تقریباً هم‌رنگ زمینه بود و در حالت شب روی کارت
+        تیره گم می‌شد؛ این تست جلوی برگشتن آن را می‌گیرد.
+        """
+        for name, palette in theme.PALETTES.items():
+            for key in ("scroll", "scroll_hover", "scroll_active",
+                        "scroll_trough", "scroll_arrow"):
+                self.assertIn(key, palette, f"کلید {key} در پالت {name} نیست")
+            # بدنهٔ نوار باید از پس‌زمینه و کارت جدا دیده شود (حداقل ~۲:۱)
+            for background in ("bg", "card"):
+                ratio = contrast_ratio(palette["scroll"], palette[background])
+                self.assertGreaterEqual(
+                    ratio, 2.0,
+                    f"نوار اسکرول در پالت {name} روی {background} گم می‌شود: "
+                    f"{ratio:.1f}")
+            # فلش‌ها باید روی بدنهٔ نوار خوانا باشند
+            for state in ("scroll", "scroll_hover", "scroll_active"):
+                ratio = contrast_ratio(palette["scroll_arrow"], palette[state])
+                self.assertGreaterEqual(
+                    ratio, 3.0,
+                    f"فلش اسکرول در پالت {name} روی {state} خوانا نیست: {ratio:.1f}")
+            # حالت‌های هاور/کلیک باید از حالت عادی پرکنتراست‌تر باشند
+            self.assertGreater(
+                contrast_ratio(palette["scroll_hover"], palette["card"]),
+                contrast_ratio(palette["scroll"], palette["card"]),
+                f"هاور نوار اسکرول در پالت {name} از حالت عادی جدا نمی‌شود")
+
     def test_switching_mode_updates_the_live_style_palette_in_place(self):
         original = theme.mode()
         try:

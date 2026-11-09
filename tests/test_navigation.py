@@ -201,6 +201,78 @@ class NavigationTest(unittest.TestCase):
         self.app.root.update()
         self.assertEqual(popup.state(), "withdrawn")
 
+    def test_header_shows_the_app_logo_above_every_page(self):
+        """لوگوی برنامه باید در سرصفحه (بالای همهٔ صفحه‌ها) دیده شود.
+
+        لوگو داخل یک صفحهٔ گرد می‌نشیند و عرض ثابتی دارد، پس نام بلند فروشگاه
+        روی آن نمی‌افتد و لوگو کامل (بدون بریدگی) داخل حلقه جا می‌شود.
+        """
+        self.assertIsNotNone(self.app.logo_label, "لوگوی سرصفحه ساخته نشد")
+        self.assertTrue(self.app.logo_label.winfo_exists())
+        plate = self.app._logo_plate
+        self.assertIsNotNone(plate)
+        # لوگو نباید از صفحهٔ پشتش بزرگ‌تر باشد (وگرنه لبه‌اش بریده می‌شود)
+        self.assertLessEqual(self.app._logo_image.width(), int(plate.cget("width")))
+        self.assertLessEqual(self.app._logo_image.height(), int(plate.cget("height")))
+        # سرصفحه بالای صفحهٔ فعال است، نه داخل یکی از صفحه‌ها
+        self.assertIs(self.app.logo_label.winfo_toplevel(), self.app.root)
+        # آیکون پنجره/نوار وظیفه هم از لوگو گرفته شده است
+        self.assertIsNotNone(getattr(self.app, "_window_icon", None))
+
+    def test_switching_pages_does_not_rewalk_the_widget_tree(self):
+        """تعویض صفحه نباید هر بار کل درخت ویجت‌ها را برای چندردیفه‌سازی بپیماید.
+
+        پیمایش کامل درخت گران است و قبلاً با هر تعویض اجرا می‌شد؛ حالا نتیجه
+        با امضای چیدمان کش می‌شود تا تعویض صفحه فوری بماند.
+        """
+        from amirhesab.ui import widgets
+
+        self.app.root.deiconify()
+        self.app.root.update()
+        # دو گذر گرم‌کردن: بار اول صفحه تازه ساخته می‌شود و هنوز عرض واقعی
+        # ندارد، بار دوم چیده و امضایش ذخیره می‌شود.
+        for _ in range(2):
+            for key in ("sale", "purchase", "settings", "dashboard"):
+                self.app.select_tab(key)
+                self.app.root.update()
+
+        calls = {"n": 0}
+        original = widgets.autowrap_row
+
+        def counting(frame, gap=6):
+            calls["n"] += 1
+            return original(frame, gap)
+
+        saved = widgets.autowrap_row
+        widgets.autowrap_row = counting
+        try:
+            for key in ("sale", "purchase", "settings", "dashboard"):
+                self.app.select_tab(key)
+                self.app.root.update()
+        finally:
+            widgets.autowrap_row = saved
+        # بعد از گرم‌شدن، تعویض صفحه نباید هیچ ردیفی را دوباره بپیماید؛ اگر کش
+        # کار نکند این شمارنده به ده‌ها/صدها می‌رسد.
+        self.assertEqual(calls["n"], 0,
+                         f"پیمایش ردیف‌ها با تعویض صفحه تکرار شد: {calls['n']}")
+
+    def test_scroll_position_survives_content_remeasure(self):
+        """بروزرسانی محتوا نباید صفحه را به بالا بپراند."""
+        self.app.root.deiconify()
+        self.app.select_tab("settings")
+        self.app.root.update()
+        host = self.app.hosts["settings"]
+        host.canvas.yview_moveto(0.5)
+        self.app.root.update()
+        before = host.canvas.yview()[0]
+        self.assertGreater(before, 0.1)
+        # اندازه‌گیری دوبارهٔ ناحیه (همان کاری که بروزرسانی صفحه می‌کند)
+        host._apply_region()
+        self.app.root.update()
+        after = host.canvas.yview()[0]
+        self.assertAlmostEqual(before, after, delta=0.05,
+                               msg="صفحه هنگام اندازه‌گیری دوباره جابه‌جا شد")
+
     def test_download_database_writes_valid_copy(self):
         from amirhesab.ui import tab_settings
 

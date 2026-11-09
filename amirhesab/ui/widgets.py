@@ -170,9 +170,18 @@ class ScrollPage(ttk.Frame):
     def _apply_region(self):
         self._region_job = None
         try:
+            # نقطهٔ دید فعلی (به پیکسل) را نگه می‌داریم: اگر محتوا هنگام
+            # بروزرسانی یک لحظه کوتاه‌تر اندازه گرفته شود، ناحیهٔ اسکرول کوچک
+            # می‌شد و صفحه با یک پرش به بالا می‌پرید.
+            old_top = self.canvas.canvasy(0)
+            old_height = getattr(self, "_region_height", 0)
             height = max(self.inner.winfo_reqheight(), self.canvas.winfo_height())
             width = max(self.canvas.winfo_width(), 1)
             self.canvas.configure(scrollregion=(0, 0, width, height))
+            self._region_height = height
+            if old_top > 0 and height > 0 and height != old_height:
+                # همان جای قبلی را در ناحیهٔ تازه پیدا می‌کنیم (نه پرش به بالا).
+                self.canvas.yview_moveto(min(old_top / height, 1.0))
         except tk.TclError:
             pass
 
@@ -318,8 +327,13 @@ class Card(ttk.Frame):
                 height=max(height - self.PAD_Y * 2, 20))
             self.canvas.coords(self._window, self.PAD_X, self.PAD_Y)
             self.canvas.delete("cardbg")
-            # سایهٔ چندلایه: عمق سه‌بعدی بدون تغییر اندازهٔ کارت
-            rounded_rect(self.canvas, 8, 9, width - 1, height - 1,
+            # سایهٔ چندلایه: عمق سه‌بعدی بدون تغییر اندازهٔ کارت. سه لایهٔ
+            # پشت‌سرهم سایهٔ نرم می‌سازند و لبهٔ بالای کارت یک خط روشن می‌گیرد
+            # تا کارت از زمینه «برجسته» دیده شود، نه چسبیده به آن.
+            rounded_rect(self.canvas, 9, 11, width - 1, height - 1,
+                         self.RADIUS, fill=COLORS["shadow"], outline="",
+                         tags="cardbg")
+            rounded_rect(self.canvas, 6, 8, width - 3, height - 3,
                          self.RADIUS, fill=COLORS["shadow"], outline="",
                          tags="cardbg")
             rounded_rect(self.canvas, 4, 5, width - 4, height - 4,
@@ -328,6 +342,9 @@ class Card(ttk.Frame):
             rounded_rect(self.canvas, 1, 1, width - 7, height - 7,
                          self.RADIUS, fill=COLORS["card"], outline=COLORS["edge"],
                          width=1, tags="cardbg")
+            # خط روشن بالای کارت (لبهٔ نور) — فقط یک خط یک‌پیکسلی داخلی است
+            self.canvas.create_line(self.RADIUS, 2, max(width - self.RADIUS - 7, 20), 2,
+                                    fill=COLORS["card_alt"], width=1, tags="cardbg")
             self.canvas.tag_lower("cardbg")
         except tk.TclError:
             pass
@@ -475,7 +492,16 @@ def autowrap_row(frame, gap: int = 6) -> bool:
 
 
 def autowrap_tree(root, gap: int = 6) -> int:
-    """همهٔ ردیف‌های فشرده زیر یک پنجره/صفحه را چندردیفه می‌کند."""
+    """همهٔ ردیف‌های فشرده زیر یک پنجره/صفحه را چندردیفه می‌کند.
+
+    پیمایش درخت ویجت‌ها گران است و قبلاً با هر تعویض صفحه یک بار کامل اجرا
+    می‌شد. حالا نتیجهٔ هر پیمایش با یک «امضای چیدمان» روی خود صفحه ذخیره
+    می‌شود؛ تا وقتی عرض پنجره و اندازهٔ فونت عوض نشده باشد، پیمایش دوباره
+    انجام نمی‌شود و تعویض صفحه فوری می‌ماند.
+    """
+    signature = _layout_signature(root, gap)
+    if signature is not None and getattr(root, "_autowrap_signature", None) == signature:
+        return 0
     converted = 0
     stack = [root]
     while stack:
@@ -492,7 +518,28 @@ def autowrap_tree(root, gap: int = 6) -> int:
                     converted += 1
         except tk.TclError:
             continue
+    if signature is not None:
+        try:
+            root._autowrap_signature = signature
+        except (tk.TclError, AttributeError):
+            pass
     return converted
+
+
+def _layout_signature(root, gap: int):
+    """(عرض، گام، اندازهٔ فونت) — کلید تشخیص «چیدمان عوض شده یا نه»."""
+    try:
+        width = int(root.winfo_width())
+    except (tk.TclError, AttributeError):
+        return None
+    if width <= 1:
+        return None
+    try:
+        from .theme import fonts
+        size = int(fonts()["base"][1])
+    except Exception:  # noqa: BLE001 - نبود تم نباید چیدمان را بشکند
+        size = 0
+    return (width, gap, size)
 
 
 class SplitFooter(ttk.Frame):
