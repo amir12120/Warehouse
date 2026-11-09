@@ -169,7 +169,7 @@ class UserAccountTest(unittest.TestCase):
 
 
 class LegacyPinMigrationTest(unittest.TestCase):
-    """رمز قدیمی برنامه به رمز حساب مدیر اصلی تبدیل می‌شود."""
+    """مهاجرت از نسخهٔ ۹: حساب پیش‌فرض admin/1111 با تغییر اجباری."""
 
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-users-migrate-"))
@@ -178,7 +178,7 @@ class LegacyPinMigrationTest(unittest.TestCase):
     def tearDown(self):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def test_pin_becomes_the_owner_password(self):
+    def test_old_pin_does_not_block_the_default_login(self):
         store = Store(self.path, auto_backup=False)
         store.set_pin("9876")
         store.close()
@@ -195,8 +195,9 @@ class LegacyPinMigrationTest(unittest.TestCase):
             owner = store.owner()
             self.assertEqual(owner["username"], "admin")
             self.assertEqual(owner["role"], "owner")
-            self.assertIsNotNone(store.authenticate("admin", "9876"))
-            self.assertIsNone(store.authenticate("admin", "1111"))
+            self.assertEqual(int(owner["must_change"]), 1)
+            self.assertIsNotNone(store.authenticate("admin", "1111"))
+            self.assertIsNone(store.authenticate("admin", "9876"))
         finally:
             store.close()
 

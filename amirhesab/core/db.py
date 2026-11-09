@@ -684,24 +684,13 @@ def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
 def _migrate_9_to_10(conn: sqlite3.Connection) -> None:
     """۹ → ۱۰ : چند کاربره با نام کاربری و رمز.
 
-    اگر برای برنامه رمز (PIN) گذاشته شده باشد، همان رمز به رمز کاربر «admin»
-    با نقش مدیر اصلی تبدیل می‌شود تا کاربر با همان رمزی که می‌شناسد وارد شود.
-    اگر رمزی گذاشته نشده باشد، جدول کاربران خالی می‌ماند و برنامه در اولین
-    اجرا از کاربر می‌خواهد حساب مدیر اصلی را بسازد. هیچ سند، مانده یا موجودی‌ای
-    دست نمی‌خورد.
+    جدول کاربران خالی ساخته می‌شود؛ سپس Store حساب پیش‌فرض مدیر اصلی را با
+    نام کاربری ``admin`` و رمز ``1111`` و پرچم «تغییر اجباری در اولین ورود»
+    می‌سازد. رمز PIN نسخهٔ قبل دیگر برای ورود استفاده نمی‌شود. هیچ سند، مانده یا
+    موجودی‌ای دست نمی‌خورد.
     """
     for statement in _split_sql(USERS_TABLE):
         conn.execute(statement)
-    meta = {str(row[0]): str(row[1] or "") for row in conn.execute(
-        "SELECT key, value FROM meta")}
-    salt = meta.get("pin_salt", "")
-    hashed = meta.get("pin_hash", "")
-    if salt and hashed:
-        conn.execute(
-            "INSERT OR IGNORE INTO users(username, norm, name, role, salt, hash,"
-            " iterations, active) VALUES('admin', 'admin', 'مدیر اصلی', 'owner',"
-            " ?, ?, ?, 1)",
-            (salt, hashed, meta.get("pin_iterations", "120000") or "120000"))
 
 
 def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
