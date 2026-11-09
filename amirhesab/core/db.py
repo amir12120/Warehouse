@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS parties (
     phone           TEXT    NOT NULL DEFAULT '',
     address         TEXT    NOT NULL DEFAULT '',
     note            TEXT    NOT NULL DEFAULT '',
+    party_group     TEXT    NOT NULL DEFAULT '',
     opening_balance INTEGER NOT NULL DEFAULT 0,
     archived        INTEGER NOT NULL DEFAULT 0,
     created_at      TEXT    NOT NULL DEFAULT (datetime('now','localtime'))
@@ -652,6 +653,15 @@ def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
                      (normalize_key(str(row[1] or "")), int(row[0])))
 
 
+def _migrate_8_to_9(conn: sqlite3.Connection) -> None:
+    """۸ → ۹ : گروه طرف حساب (مشتری/تأمین‌کننده).
+
+    فقط یک ستون افزودنی است؛ گروه خالی یعنی «بدون گروه» و هیچ سند یا مانده‌ای
+    عوض نمی‌شود.
+    """
+    add_column_if_missing(conn, "parties", "party_group", "TEXT NOT NULL DEFAULT ''")
+
+
 # نگاشت: از نسخه → (توضیح فارسی، تابع مهاجرت)
 MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     1: ("افزودن دفتر خدمات و هزینه‌ها", _migrate_1_to_2),
@@ -661,6 +671,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     5: ("طرف حساب‌ها، صندوق و دفتر بدهکار/بستانکار", _migrate_5_to_6),
     6: ("تخفیف و هزینهٔ ارسال فاکتور، مبلغ دریافتی خدمت", _migrate_6_to_7),
     7: ("برگشت از فروش/خرید و دفتر چک", _migrate_7_to_8),
+    8: ("گروه طرف حساب", _migrate_8_to_9),
 }
 
 

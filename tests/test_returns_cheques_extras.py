@@ -40,7 +40,7 @@ class Base(unittest.TestCase):
 
 class TestReturns(Base):
     def test_schema_has_returns_and_cheques(self):
-        self.assertEqual(self.store.db.schema_version, 8)
+        self.assertEqual(self.store.db.schema_version, 9)
         tables = {r[0] for r in self.store.db.query(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("returns", tables)

@@ -831,7 +831,8 @@ class Store:
         return d
 
     def parties(self, kind: Optional[str] = None, text: str = "",
-                include_archived: bool = False) -> List[Dict[str, Any]]:
+                include_archived: bool = False,
+                group: Optional[str] = None) -> List[Dict[str, Any]]:
         """فهرست طرف حساب‌ها با فیلتر نوع و جست‌وجو."""
         sql = "SELECT * FROM parties WHERE 1=1"
         params: List[Any] = []
@@ -847,13 +848,23 @@ class Store:
             rows = [r for r in rows
                     if needle in normalize(r["name"])
                     or needle in normalize(r["phone"])]
+        if group:
+            rows = [r for r in rows if str(r.get("party_group") or "") == str(group)]
         for row in rows:
             row["kind_label"] = PARTY_KINDS.get(row["kind"], row["kind"])
         return rows
 
+    def party_groups(self) -> List[str]:
+        """گروه‌های تعریف‌شدهٔ طرف حساب‌ها (برای فیلتر و گزارش)."""
+        rows = self.db.query(
+            "SELECT DISTINCT party_group FROM parties WHERE TRIM(party_group)<>'' "
+            "ORDER BY party_group")
+        return [str(r["party_group"]) for r in rows]
+
     def save_party(self, name: str, kind: str = "both", phone: str = "",
                    address: str = "", note: str = "", opening_balance: int = 0,
-                   party_id: Optional[int] = None) -> Dict[str, Any]:
+                   party_id: Optional[int] = None,
+                   party_group: str = "") -> Dict[str, Any]:
         """ساخت یا ویرایش طرف حساب؛ با تغییر نام، سابقه هم به نام تازه می‌رود."""
         display = self._clean_party_name(name)
         if not display:
@@ -877,9 +888,9 @@ class Store:
                 old_norm = str(old["norm"])
                 self._x(
                     "UPDATE parties SET name=?, norm=?, kind=?, phone=?, address=?, "
-                    "note=?, opening_balance=? WHERE id=?",
+                    "note=?, party_group=?, opening_balance=? WHERE id=?",
                     (display, norm, kind, phone.strip(), address.strip(), note.strip(),
-                     opening, int(party_id)))
+                     party_group.strip(), opening, int(party_id)))
                 if old_norm != norm:
                     # نام تازه در همهٔ سندهای قبلی هم نوشته می‌شود تا صورت‌حساب
                     # و فهرست بدهکاران یکپارچه بماند.
@@ -895,9 +906,9 @@ class Store:
             else:
                 cur = self._x(
                     "INSERT INTO parties(name, norm, kind, phone, address, note, "
-                    "opening_balance) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    "party_group, opening_balance) VALUES(?, ?, ?, ?, ?, ?, ?, ?)",
                     (display, norm, kind, phone.strip(), address.strip(), note.strip(),
-                     opening))
+                     party_group.strip(), opening))
                 result_id = int(cur.lastrowid)
         return self.party(result_id) or {}
 
@@ -1745,14 +1756,96 @@ class Store:
         rows = rows if rows is not None else self.party_balances()
         with open(path, "w", encoding="utf-8-sig", newline="") as fh:
             w = csv.writer(fh)
-            w.writerow(["نام", "نوع", "تلفن", "نشانی", "ماندهٔ اولیه", "جمع فروش",
+            w.writerow(["نام", "نوع", "گروه", "تلفن", "نشانی", "ماندهٔ اولیه", "جمع فروش",
                         "جمع خرید", "دریافت‌شده", "پرداخت‌شده", "مانده (مثبت=طلب ما)",
                         "آخرین گردش", "یادداشت"])
             for r in rows:
-                w.writerow([r["name"], r["kind_label"], r.get("phone", ""),
+                w.writerow([r["name"], r["kind_label"], r.get("party_group", ""),
+                            r.get("phone", ""),
                             r.get("address", ""), r["opening_balance"], r["sell"],
                             r["buy"], r["paid_in"], r["paid_out"], r["balance"],
                             r.get("last_jdate", ""), r.get("note", "")])
+        return path
+
+    def inventory_turnover(self, jy: Optional[int] = None,
+                           jm: Optional[int] = None) -> List[Dict[str, Any]]:
+        """گزارش گردش موجودی: فروش، خرید و روزهای بی‌حرکتی هر کالا.
+
+        «گردش» نسبت تعداد فروش‌رفته به موجودی فعلی است و «روزهای بی‌حرکتی» از
+        آخرین فاکتور فروش همان کالا شمرده می‌شود؛ با این دو، کالاهای کم‌گردش و
+        راکد — که سرمایه را خوابانده‌اند — پیدا می‌شوند.
+        """
+        from datetime import date as _date
+
+        period = ""
+        params: List[Any] = []
+        if jy and jm:
+            period = " AND i.jyear=? AND i.jmonth=?"
+            params = [int(jy), int(jm)]
+        elif jy:
+            period = " AND i.jyear=?"
+            params = [int(jy)]
+
+        sold = {int(r["product_id"]): dict(r) for r in self.db.query(
+            "SELECT l.product_id AS product_id, SUM(l.qty) AS qty,"
+            " SUM(l.total) AS sell_total, SUM(l.profit) AS profit"
+            " FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id"
+            " WHERE i.kind='sell'" + period + " GROUP BY l.product_id",
+            tuple(params))}
+        bought = {int(r["product_id"]): int(r["qty"] or 0) for r in self.db.query(
+            "SELECT l.product_id AS product_id, SUM(l.qty) AS qty"
+            " FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id"
+            " WHERE i.kind='buy'" + period + " GROUP BY l.product_id",
+            tuple(params))}
+        last_sale = {int(r["product_id"]): str(r["last"])
+                     for r in self.db.query(
+                         "SELECT l.product_id AS product_id, MAX(i.gdate) AS last"
+                         " FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id"
+                         " WHERE i.kind='sell' GROUP BY l.product_id")}
+        today = _date.today()
+        out: List[Dict[str, Any]] = []
+        for product in self.products():
+            if int(product.get("archived") or 0):
+                continue
+            pid = int(product["id"])
+            sold_row = sold.get(pid, {})
+            sold_qty = int(sold_row.get("qty") or 0)
+            stock = int(product.get("stock") or 0)
+            last = last_sale.get(pid)
+            idle = (today - jalali.parse_g(last)).days if last else None
+            out.append({
+                "product_id": pid,
+                "name": product["name"],
+                "category": product.get("category") or "",
+                "stock": stock,
+                "sold": sold_qty,
+                "bought": int(bought.get(pid) or 0),
+                "sell_total": int(sold_row.get("sell_total") or 0),
+                "profit": int(sold_row.get("profit") or 0),
+                "last_sale": last or "",
+                "days_idle": idle,
+                "turnover": round(sold_qty / stock, 2) if stock > 0 else float(sold_qty),
+            })
+        # کالاهایی که هرگز فروش نرفته‌اند اول می‌آیند؛ بعد قدیمی‌ترین فروش.
+        out.sort(key=lambda r: (r["days_idle"] is not None,
+                                -(r["days_idle"] or 0), -int(r["sold"])))
+        return out
+
+    def export_turnover_csv(self, path: str | Path,
+                            rows: Optional[List[Dict[str, Any]]] = None) -> Path:
+        path = Path(path)
+        rows = rows if rows is not None else self.inventory_turnover()
+        with open(path, "w", encoding="utf-8-sig", newline="") as fh:
+            writer = csv.writer(fh)
+            writer.writerow(["کالا", "دسته", "موجودی", "فروش‌رفته", "خریداری‌شده",
+                             "جمع فروش", "سود", "آخرین فروش", "روزهای بی‌حرکتی",
+                             "گردش"])
+            for row in rows:
+                writer.writerow([row["name"], row["category"], row["stock"],
+                                 row["sold"], row["bought"], row["sell_total"],
+                                 row["profit"], row["last_sale"],
+                                 row["days_idle"] if row["days_idle"] is not None else "",
+                                 row["turnover"]])
         return path
 
     def export_statement_csv(self, path: str | Path, statement: Dict[str, Any]) -> Path:

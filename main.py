@@ -958,6 +958,16 @@ def run_core_selftest() -> int:
         checks.append(("تنظیم موجودی اولیهٔ صندوق اعمال می‌شود",
                        store.cash_balance() == cash_before - 1000 + 250000))
 
+        # --- گروه طرف حساب و گزارش گردش موجودی
+        store.save_party("گروه آزمون", party_group="همکار")
+        checks.append(("گروه طرف حساب ذخیره و فهرست می‌شود",
+                       "همکار" in store.party_groups() and
+                       len(store.parties(group="همکار")) == 1))
+        turnover = store.inventory_turnover()
+        checks.append(("گزارش گردش موجودی برای همهٔ کالاها ساخته می‌شود",
+                       len(turnover) == len(store.products()) and
+                       any(int(row["sold"]) for row in turnover)))
+
         # --- حذف کالا
         temp_pid = store.save_product("کالای بدون سابقه (آزمون)")
         store.delete_product(temp_pid)

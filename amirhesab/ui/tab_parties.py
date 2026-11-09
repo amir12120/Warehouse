@@ -76,6 +76,19 @@ class PartyFormDialog(Dialog):
                                       highlightthickness=0, bg="white")
         self.address_entry.pack(side="right", ipady=3)
 
+        # گروه طرف حساب: برای دسته‌بندی مشتریان (همکار، عمده، فروشگاه زنجیره‌ای…)
+        # و فیلتر/گزارش‌گیری همان گروه.
+        row_group = ttk.Frame(self.body, style="Card.TFrame")
+        row_group.pack(fill="x", pady=(10, 0))
+        ttk.Label(row_group, text="گروه:", style="Field.TLabel").pack(
+            side="right", padx=(0, 6))
+        self.group_entry = tk.Entry(row_group, width=24, justify="right",
+                                    font=fonts()["base"], bd=1, relief="solid",
+                                    highlightthickness=0, bg="white")
+        self.group_entry.pack(side="right", padx=(0, 10), ipady=3)
+        ttk.Label(row_group, text="مثلاً «همکار» یا «عمده» — در فهرست و خروجی قابل فیلتر است",
+                  style="CardMuted.TLabel").pack(side="right")
+
         row3 = ttk.Frame(self.body, style="Card.TFrame")
         row3.pack(fill="x", pady=(10, 0))
         ttk.Label(row3, text="ماندهٔ اولیه (تومان):", style="Field.TLabel").pack(
@@ -96,6 +109,7 @@ class PartyFormDialog(Dialog):
         self.phone_entry.insert(0, self.party.get("phone") or "")
         self.address_entry.insert(0, self.party.get("address") or "")
         self.note_entry.insert(0, self.party.get("note") or "")
+        self.group_entry.insert(0, self.party.get("party_group") or "")
         self.kind_combo.set(_kind_label(self.party.get("kind") or "both"))
         self.add_buttons(ok_text="💾 ذخیره", on_ok=self._save)
         self.focus_after(self.name_entry)
@@ -113,7 +127,8 @@ class PartyFormDialog(Dialog):
                 address=self.address_entry.get(),
                 note=self.note_entry.get(),
                 opening_balance=self.opening.get_value(0) or 0,
-                party_id=self.party.get("id"))
+                party_id=self.party.get("id"),
+                party_group=self.group_entry.get())
         except StoreError as exc:
             error(self, "ذخیره نشد", str(exc))
             return
@@ -838,6 +853,13 @@ class PartiesTab(ttk.Frame):
                                        state="readonly", width=27, justify="right")
         self.only_combo.pack(side="right", padx=(0, 12))
         self.only_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh())
+        ttk.Label(filters, text="گروه:", style="TLabel").pack(side="right", padx=(0, 4))
+        self.group_var = tk.StringVar(value="همهٔ گروه‌ها")
+        self.group_combo = ttk.Combobox(filters, textvariable=self.group_var,
+                                        values=["همهٔ گروه‌ها"], state="readonly",
+                                        width=16, justify="right")
+        self.group_combo.pack(side="right", padx=(0, 12))
+        self.group_combo.bind("<<ComboboxSelected>>", lambda e: self.refresh())
         ttk.Label(filters, text="جست‌وجو:", style="TLabel").pack(side="right", padx=(0, 4))
         self.search_entry = tk.Entry(filters, width=24, justify="right",
                                      font=fonts()["base"], bd=1, relief="solid",
@@ -855,6 +877,7 @@ class PartiesTab(ttk.Frame):
             {"key": "name", "title": "نام طرف حساب", "width": 230, "anchor": "e"},
             {"key": "kind", "title": "نوع", "width": 140, "anchor": "center"},
             {"key": "phone", "title": "تلفن", "width": 115, "anchor": "center"},
+            {"key": "group", "title": "گروه", "width": 115, "anchor": "e"},
             {"key": "count", "title": "تعداد سند", "width": 85, "anchor": "center",
              "sort": "count_raw", "numeric": True},
             {"key": "last", "title": "آخرین گردش", "width": 105, "anchor": "center"},
@@ -883,6 +906,7 @@ class PartiesTab(ttk.Frame):
 
     def clear_filters(self):
         self.only_var.set(ONLY_CHOICES[0][0])
+        self.group_var.set("همهٔ گروه‌ها")
         self.search_entry.delete(0, "end")
         self.refresh()
 
@@ -974,8 +998,21 @@ class PartiesTab(ttk.Frame):
         only = next((value for text, value in ONLY_CHOICES if text == label), None)
         kind = only if only in ("customer", "supplier") else None
         only_filter = only if only in ("receivable", "payable", "settled") else None
+        groups = self.store.party_groups()
+        group_values = ["همهٔ گروه‌ها"] + groups
+        self.group_combo.configure(values=group_values)
+        if self.group_var.get() not in group_values:
+            self.group_var.set("همهٔ گروه‌ها")
+        chosen_group = self.group_var.get()
         rows = self.store.party_balances(kind=kind, text=self.search_entry.get().strip(),
                                          only=only_filter)
+        # گروه در party_balances نیست؛ از رکورد خود طرف حساب خوانده می‌شود.
+        group_of = {str(p.get("norm")): str(p.get("party_group") or "")
+                    for p in self.store.parties(include_archived=True)}
+        for row in rows:
+            row["party_group"] = group_of.get(str(row.get("norm")), "")
+        if chosen_group and chosen_group != "همهٔ گروه‌ها":
+            rows = [r for r in rows if r["party_group"] == chosen_group]
         self.rows = rows
         tree_rows = []
         receivable = 0
@@ -998,6 +1035,7 @@ class PartiesTab(ttk.Frame):
                 "name": row["name"],
                 "kind": row["kind_label"],
                 "phone": row.get("phone") or "—",
+                "group": row.get("party_group") or "—",
                 "count": self.fmt.qty(int(row["invoice_count"]) + int(row["payment_count"])),
                 "last": self.fmt.date(row.get("last_jdate") or "") or "—",
                 "balance": self.fmt.signed_money(balance),

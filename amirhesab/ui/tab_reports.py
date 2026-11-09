@@ -118,6 +118,35 @@ class ReportsTab(ttk.Frame):
         ], height=8)
         self.entries_tree.pack(fill="both", expand=True)
 
+        # گردش موجودی: کالاهای کم‌گردش و راکد که سرمایه را خوابانده‌اند.
+        turnover_card = Card(body, "گردش موجودی و کالاهای بی‌حرکت")
+        turnover_card.pack(fill="both", expand=True, pady=(10, 0))
+        turnover_bar = ttk.Frame(turnover_card.body, style="Card.TFrame")
+        turnover_bar.pack(fill="x")
+        self.turnover_hint = ttk.Label(turnover_bar, text="", style="CardMuted.TLabel")
+        self.turnover_hint.pack(side="right")
+        ttk.Button(turnover_bar, text="⬇️ خروجی CSV گردش موجودی",
+                   command=self.export_turnover_csv).pack(side="left")
+        ttk.Button(turnover_bar, text="📦 کالاها",
+                   command=lambda: self.app.select_tab("inventory")).pack(
+            side="left", padx=6)
+        self.turnover_tree = SortableTree(turnover_card.body, columns=[
+            {"key": "name", "title": "کالا", "width": 220, "anchor": "e"},
+            {"key": "category", "title": "دسته", "width": 110, "anchor": "e"},
+            {"key": "stock", "title": "موجودی", "width": 75, "anchor": "center",
+             "sort": "stock_raw", "numeric": True},
+            {"key": "sold", "title": "فروش‌رفته", "width": 85, "anchor": "center",
+             "sort": "sold_raw", "numeric": True},
+            {"key": "last", "title": "آخرین فروش", "width": 100, "anchor": "center"},
+            {"key": "idle", "title": "روز بی‌حرکتی", "width": 120, "anchor": "center",
+             "sort": "idle_raw", "numeric": True},
+            {"key": "ratio", "title": "گردش (٪ موجودی)", "width": 120,
+             "anchor": "center", "sort": "ratio_raw", "numeric": True},
+        ], height=7)
+        self.turnover_tree.pack(fill="both", expand=True, pady=(6, 0))
+        self.turnover_tree.tree.tag_configure("stale", foreground=COLORS["bad"])
+        self.turnover_rows: List[Dict[str, Any]] = []
+
         self.refresh()
 
     # ------------------------------------------------------------------ نمودار سود
@@ -283,6 +312,49 @@ class ReportsTab(ttk.Frame):
                            font=fonts()["small"])
 
     # ------------------------------------------------------------------ رخدادها
+    def _refresh_turnover(self, year=None):
+        """پر کردن جدول گردش موجودی برای همان بازهٔ سال انتخاب‌شده."""
+        rows = self.store.inventory_turnover(jy=year)
+        self.turnover_rows = rows
+        self.turnover_tree.set_rows([
+            {
+                "__iid": str(row["product_id"]),
+                "name": row["name"],
+                "category": row["category"] or "—",
+                "stock": self.fmt.qty(row["stock"]),
+                "sold": self.fmt.qty(row["sold"]),
+                "last": self.fmt.date(row["last_sale"]) if row["last_sale"] else "—",
+                "idle": (self.fmt.qty(row["days_idle"])
+                         if row["days_idle"] is not None
+                         else "هرگز فروش نرفته"),
+                "ratio": self.fmt.qty(int(round(row["turnover"] * 100))) + "٪",
+                "stock_raw": row["stock"], "sold_raw": row["sold"],
+                "idle_raw": row["days_idle"] if row["days_idle"] is not None else -1,
+                "ratio_raw": int(round(row["turnover"] * 100)),
+                "__tags": ("stale",) if (row["days_idle"] is None or
+                                          row["days_idle"] > 90) else (),
+            }
+            for row in rows
+        ])
+        stale = sum(1 for row in rows if row["days_idle"] is None or row["days_idle"] > 90)
+        self.turnover_hint.configure(
+            text=(f"{self.fmt.qty(len(rows))} کالا  •  {self.fmt.qty(stale)} کالا بیش "
+                  "از ۹۰ روز فروش نرفته یا هیچ‌وقت فروش نرفته"))
+
+    def export_turnover_csv(self):
+        path = filedialog.asksaveasfilename(
+            parent=self, title="ذخیرهٔ خروجی گردش موجودی", defaultextension=".csv",
+            initialfile="گردش-موجودی.csv",
+            filetypes=[("CSV (اکسل)", "*.csv"), ("همهٔ فایل‌ها", "*.*")])
+        if not path:
+            return
+        try:
+            self.store.export_turnover_csv(path, self.turnover_rows)
+        except OSError as exc:
+            error(self, "خروجی گرفته نشد", str(exc))
+            return
+        info(self, "خروجی آماده شد", f"فایل ذخیره شد:\n{path}")
+
     def show_parties(self):
         self.app.select_tab("parties")
 
@@ -388,6 +460,7 @@ class ReportsTab(ttk.Frame):
         self.months_tree.tree.tag_configure("neg", foreground=COLORS["bad"])
 
         self._refresh_range()
+        self._refresh_turnover(year)
 
         if self.selected_ym:
             self._render_detail()
