@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from tkinter import ttk
 
+from ..core import security
 from .theme import COLORS
 from .widgets import Card, SortableTree, StatCard
 
@@ -35,9 +36,13 @@ class DashboardTab(ttk.Frame):
 
         tools = ttk.Frame(self, style="TFrame")
         tools.pack(fill="x", pady=(6, 8))
+        self.tools_bar = tools
         ttk.Label(tools, text="ابزارهای برنامه:", style="Muted.TLabel").pack(side="right")
-        ttk.Button(tools, text="⬆️  به‌روزرسانی برنامه", style="Ghost.TButton",
-                   command=self.start_update).pack(side="right", padx=6)
+        # به‌روزرسانی از صفحهٔ تنظیمات انجام می‌شود؛ برای ادمین/کاربر که به
+        # تنظیمات دسترسی ندارند، دکمه هم نمایش داده نمی‌شود.
+        if security.can_access_settings(self.app.current_user):
+            ttk.Button(tools, text="⬆️  به‌روزرسانی برنامه", style="Ghost.TButton",
+                       command=self.start_update).pack(side="right", padx=6)
         ttk.Button(tools, text="🔄  بروزرسانی صفحه", style="Ghost.TButton",
                    command=self.refresh).pack(side="right")
 

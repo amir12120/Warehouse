@@ -2084,6 +2084,10 @@ class Store:
                    or security.password_problem(password))
         if problem:
             raise StoreError(problem)
+        if security.username_key(username) == "admin" and \
+                security.normalize_password(password) == "1111":
+            raise StoreError("ورود پیش‌فرض (admin / 1111) پذیرفته نمی‌شود؛ نام "
+                             "کاربری یا رمز را عوض کنید.")
         display = self._check_username(username, ignore_id=int(user_id))
         data = security.make_password(password)
         with self._tx():
@@ -2144,7 +2148,8 @@ class Store:
 
     def update_user(self, user_id: int, username: Optional[str] = None,
                     name: Optional[str] = None, role: Optional[str] = None,
-                    active: Optional[bool] = None) -> Dict[str, Any]:
+                    active: Optional[bool] = None,
+                    must_change: Optional[bool] = None) -> Dict[str, Any]:
         current = self.user(int(user_id))
         if not current:
             raise StoreError("کاربر پیدا نشد.")
@@ -2171,6 +2176,9 @@ class Store:
                 raise StoreError("حساب مدیر اصلی را نمی‌توان غیرفعال کرد.")
             fields.append("active=?")
             values.append(1 if active else 0)
+        if must_change is not None:
+            fields.append("must_change=?")
+            values.append(1 if must_change else 0)
         if not fields:
             return current
         values.append(int(user_id))

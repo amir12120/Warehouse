@@ -58,6 +58,19 @@ class DefaultAdminTest(unittest.TestCase):
         with self.assertRaises(StoreError):
             self.store.complete_account_setup(int(owner["id"]), "فروشنده", "1234")
 
+    def test_staying_on_the_default_credentials_is_rejected(self):
+        owner = self.store.owner()
+        with self.assertRaises(StoreError):
+            self.store.complete_account_setup(int(owner["id"]), "admin", "1111")
+        # عوض کردن فقط یکی از دو مورد کافی است
+        updated = self.store.complete_account_setup(int(owner["id"]), "admin", "2222")
+        self.assertEqual(int(updated["must_change"]), 0)
+
+    def test_update_user_can_clear_the_change_flag(self):
+        owner = self.store.owner()
+        self.store.update_user(int(owner["id"]), must_change=False)
+        self.assertEqual(int(self.store.owner()["must_change"]), 0)
+
     def test_short_password_is_rejected(self):
         owner = self.store.owner()
         with self.assertRaises(StoreError):

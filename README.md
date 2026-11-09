@@ -21,7 +21,7 @@ It runs on **Windows 10 / 11** and needs no Python and no internet connection.
 - [Cash box](#cash-box)
 - [Right-to-left text and mixed Persian/English](#right-to-left-text-and-mixed-persianenglish)
 - [Backup, restore and moving to a new computer](#backup-restore-and-moving-to-a-new-computer)
-- [Login PIN and how to recover a forgotten PIN](#login-pin-and-how-to-recover-a-forgotten-pin)
+- [Logins, users and password recovery](#logins-users-and-password-recovery)
 - [Updating](#updating)
 - [Build from source](#build-from-source)
 - [Tests](#tests)
@@ -310,28 +310,35 @@ of being installed.
 
 ---
 
-## Login PIN and how to recover a forgotten PIN
+## Logins, users and password recovery
 
-Settings → *Login PIN* → **Set PIN** (digits only, 4 to 12). The PIN is stored as
-a salted PBKDF2-SHA256 hash inside the data file, so it is **also carried by
-every backup** and comes back when you restore one. The PIN is asked every time
-the app starts; five wrong tries lock the window for 30 seconds.
+The app ships with one **owner account: `admin` / `1111`**. The very first
+sign-in must replace **both** the username and the password before the main
+window opens; after that the default stops working and later sign-ins are never
+interrupted. Passwords are stored as salted PBKDF2-SHA256 hashes inside the data
+file, so a backup carries them too; five wrong tries lock the window for 30
+seconds.
 
-**Forgot the PIN?** The app runs locally (no server, no e-mail, no SMS), so the
-recovery is a command that only the owner of the computer can run. Open
-**PowerShell** (no administrator rights needed) and run:
+The owner creates more accounts in **Settings → Users**. *Admins* and *users* get
+sales, purchases, stock, customers and reports, but **not** Settings, the
+backup/database tools or user management — only the owner has those. The owner
+account can never be deleted, disabled or demoted.
+
+**Forgot the password?** The app runs locally (no server, no e-mail, no SMS), so
+recovery is a command only the computer's owner can run. Open **PowerShell** (no
+administrator rights needed) and run:
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\AmirHesab\AmirHesab.exe" --set-pin 0000
 ```
 
-That sets the login PIN to **0000**; open the app and type `0000`, then change
-it from Settings. Shop data is never touched. From source use
-`python main.py --set-pin 0000`; any 4–12 digit PIN works (`--set-pin 1375`).
+That resets the main admin to `admin` / `0000`; sign in, change the password and
+shop data stays untouched. From source use `python main.py --set-pin 0000`.
+`--reset-pin` instead removes every account, so the next launch starts again
+with `admin` / `1111` and the forced change.
 
-To **remove** the PIN entirely instead, run `AmirHesab.exe --reset-pin` (or the
-installed `reset_pin.ps1` / `بازنشانی-رمز.cmd`): the app then starts without
-asking for anything.
+Only **one copy** of the app can run at a time: launching a second one shows
+“the program is already running” and closes.
 
 ---
 
@@ -410,7 +417,7 @@ tools/                       development helpers (icon, screenshots)
 | Wrong characters in the command prompt | The installer prints English exactly for this reason; the app itself is Persian inside its own window. |
 | Persian text looks reversed somewhere | Report the page and the exact text; direction is handled centrally in `amirhesab/ui/rtl.py`. |
 | Data does not open after copying a PC | Copy the whole `%LOCALAPPDATA%\AmirHesab` folder, not only the exe. |
-| Forgot the PIN | Run `& "$env:LOCALAPPDATA\Programs\AmirHesab\AmirHesab.exe" --set-pin 0000` in PowerShell (see [Login PIN](#login-pin-and-how-to-recover-a-forgotten-pin)). |
+| Forgot the PIN | Run `& "$env:LOCALAPPDATA\Programs\AmirHesab\AmirHesab.exe" --set-pin 0000` in PowerShell (see [Login PIN](#logins-users-and-password-recovery)). |
 | Moving to a new PC | Take a backup, install the app there, then **Upload database** with that file. |
 
 ---

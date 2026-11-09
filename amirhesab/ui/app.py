@@ -725,10 +725,12 @@ class AmirApp:
 
     def select_tab(self, key: str):
         """صفحهٔ انتخاب‌شده را بالا بیاور؛ بقیه زیر آن پنهان می‌مانند."""
-        if key not in self.hosts:
-            return
+        # اول بررسی دسترسی (صفحهٔ تنظیمات برای ادمین/کاربر اصلاً ساخته نمی‌شود،
+        # پس اگر این بررسی بعد از «صفحه وجود ندارد» بیاید هرگز اجرا نمی‌شد).
         if key == "settings" and not security.can_access_settings(self.current_user):
             self.set_status("تنظیمات، پشتیبان‌گیری و دیتابیس فقط برای مدیر اصلی است.")
+            return
+        if key not in self.hosts:
             return
         # فهرست بازشوی کالا/طرف حساب نباید روی صفحهٔ تازه بماند.
         hide_suggestion_popups()

@@ -1099,6 +1099,8 @@ def main(argv=None) -> int:
             owner = store.owner()
             if owner:
                 store.set_user_password(int(owner["id"]), pin)
+                # کاربر همین حالا رمز دلخواه گذاشته است؛ تغییر اجباری لازم نیست.
+                store.update_user(int(owner["id"]), must_change=False)
             else:
                 store.create_owner("admin", pin, name="مدیر اصلی")
         except StoreError as exc:
@@ -1106,8 +1108,9 @@ def main(argv=None) -> int:
             return 2
         finally:
             store.close()
-        _emit(f"The login PIN was set to {pin}.\n"
-              "Open the app and enter this PIN to unlock it.\n"
+        _emit(f"The main admin password was reset.\n"
+              f"Username: admin\nNew password: {pin}\n"
+              "Open the app and sign in with this username and password.\n"
               "Your shop data (products, invoices, services and expenses) "
               "was not touched.")
         return 0
@@ -1132,12 +1135,14 @@ def main(argv=None) -> int:
                 database.conn.execute("DELETE FROM users")
         finally:
             database.close()
-        if had_pin:
-            _emit("The login PIN was removed. The app now starts without a PIN.\n"
+        if had_pin or had_users:
+            _emit("The login accounts were reset.\n"
+                  "The next launch signs in with admin / 1111 and asks for a new "
+                  "username and password.\n"
                   "Your shop data (products, invoices, services and expenses) "
                   "was not touched.")
         else:
-            _emit("No login PIN was set for this app.")
+            _emit("No login account was set for this app.")
         return 0
 
     if options["selftest_core"]:
