@@ -186,8 +186,8 @@ def run_selftest() -> int:
     from amirhesab.core.services import Store
     from amirhesab.core import db as db_module
     from amirhesab.ui import (tab_cash, tab_history, tab_inventory, tab_parties,
-                              tab_purchase, tab_reports, tab_sale, tab_settings,
-                              tab_till, tab_warehouses)
+                              tab_pos, tab_purchase, tab_reports, tab_sale,
+                              tab_settings, tab_till, tab_warehouses)
     from amirhesab.ui import widgets as widgets_module
     from amirhesab.ui.app import AmirApp
     from amirhesab import VERSION
@@ -205,7 +205,7 @@ def run_selftest() -> int:
 
         for module in (tab_purchase, tab_sale, tab_cash, tab_inventory, tab_reports,
                        tab_history, tab_settings, tab_warehouses, tab_parties,
-                       tab_till, widgets_module):
+                       tab_till, tab_pos, widgets_module):
             for name in ("info", "warn", "error"):
                 setattr(module, name, _noop)
             setattr(module, "confirm", _noop)
@@ -298,6 +298,36 @@ def run_selftest() -> int:
         checks.append(("فروش، موجودی انبار را کم کرد", after_stock == 8))
         checks.append(("سود به سود همین ماه اضافه شد",
                        int(month["profit"]) == (60000 - 45000) * 2))
+
+        # --- فروش سریع (صندوق): کارت کالا ← سبد ← تکمیل فروش نقدی
+        app.select_tab("pos")
+        pos = app.tabs["pos"]
+        pos.refresh()
+        pos_product = store.product(int(klg["id"]))
+        stock_before_pos = int(pos_product["stock"])
+        pos._add_to_cart(pos_product)
+        pos._change_qty(int(klg["id"]), +1)
+        checks.append(("سبد فروش سریع، دو کلیک را در یک سطر جمع می‌کند",
+                       len(pos.cart) == 1 and int(pos.cart[0]["qty"]) == 2))
+        pos_total = int(pos.cart[0]["qty"]) * int(pos.cart[0]["unit_price"])
+        pos.checkout()
+        app.root.update()
+        pos_invoices = store.list_invoices(kind="sell")
+        checks.append(("تکمیل فروش، فاکتور نقدی با جمع سبد ثبت کرد",
+                       bool(pos_invoices) and
+                       int(pos_invoices[0]["total"]) == pos_total))
+        checks.append(("فروش سریع موجودی انبار را کم کرد",
+                       int(store.product(int(klg["id"]))["stock"]) ==
+                       stock_before_pos - 2))
+        checks.append(("سبد بعد از تکمیل فروش خالی شد", pos.cart == []))
+        # فاکتور آزمایشی صندوق پاک می‌شود تا موجودی و سود برای بخش‌های بعدی
+        # آزمون به حالت قبل برگردد.
+        store.delete_invoice(int(pos_invoices[0]["id"]))
+        app.refresh_all()
+        checks.append(("حذف فاکتور صندوق، موجودی را برگرداند",
+                       int(store.product(int(klg["id"]))["stock"]) == stock_before_pos))
+        checks.append(("محاسبات انبار بعد از فروش سریع سالم است",
+                       store.consistency_check() == []))
 
         # --- داشبورد و گزارش‌ها با داده‌های واقعی بالا بیایند
         app.select_tab("dashboard")

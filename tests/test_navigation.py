@@ -52,13 +52,15 @@ class NavigationTest(unittest.TestCase):
         from amirhesab.ui.app import NAV_GROUPS
 
         self.assertEqual([g[0] for g in NAV_GROUPS],
-                         ["dashboard", "invoices", "money", "parties", "stock",
-                          "reports", "settings"])
-        self.assertEqual([c[0] for c in NAV_GROUPS[1][3]],
-                         ["sale", "purchase", "returns", "history"])
+                         ["dashboard", "pos", "invoices", "money", "parties",
+                          "stock", "reports", "settings"])
+        # «فروش سریع» صفحهٔ تک‌صفحه‌ای است و بلافاصله بعد از داشبورد می‌آید.
+        self.assertEqual([c[0] for c in NAV_GROUPS[1][3]], ["pos"])
         self.assertEqual([c[0] for c in NAV_GROUPS[2][3]],
+                         ["sale", "purchase", "returns", "history"])
+        self.assertEqual([c[0] for c in NAV_GROUPS[3][3]],
                          ["till", "cash", "cheques"])
-        self.assertEqual([c[0] for c in NAV_GROUPS[4][3]],
+        self.assertEqual([c[0] for c in NAV_GROUPS[5][3]],
                          ["inventory", "warehouses"])
         # منوی تکراری «انبار» حذف شده و فقط زیر «انبارها» است.
         flat = [c[0] for g in NAV_GROUPS for c in g[3]]

@@ -29,6 +29,7 @@ from .tab_dashboard import DashboardTab
 from .tab_history import HistoryTab
 from .tab_inventory import InventoryTab
 from .tab_parties import PartiesTab
+from .tab_pos import PosTab
 from .tab_purchase import PurchaseTab
 from .tab_reports import ReportsTab
 from .tab_returns import ReturnsTab
@@ -87,6 +88,9 @@ class LazyTabs(Mapping):
 NAV_GROUPS = [
     ("dashboard", "🏠", "داشبورد", [
         ("dashboard", "🏠  داشبورد", DashboardTab),
+    ]),
+    ("pos", "🛒", "فروش سریع", [
+        ("pos", "🛒  فروش سریع (صندوق)", PosTab),
     ]),
     ("invoices", "🧾", "فاکتور", [
         ("sale", "🧾  فروش", SaleTab),
