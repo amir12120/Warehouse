@@ -248,6 +248,16 @@ class SingleInstanceTest(unittest.TestCase):
         text = single_instance.already_running_message("امیرحساب")
         self.assertIn("باز است", text)
 
+    def test_posix_lock_refuses_second_acquire_in_same_process(self):
+        """CI لینوکس همین فرایند را دو بار acquire می‌کند؛ قفل نباید آزاد شود."""
+        name = "AmirHesab-Posix-" + uuid.uuid4().hex[:10]
+        first = single_instance._acquire_posix(name)
+        self.assertTrue(first)
+        try:
+            self.assertIsNone(single_instance._acquire_posix(name))
+        finally:
+            single_instance.release(first)
+
 
 if __name__ == "__main__":
     unittest.main()

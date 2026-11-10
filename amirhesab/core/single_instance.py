@@ -57,7 +57,10 @@ def _acquire_posix(name: str):
                 pid = int(path.read_text(encoding="utf-8").strip() or 0)
             except (OSError, ValueError):
                 pid = 0
-            if pid and pid != os.getpid():
+            if pid == os.getpid():
+                # همین فرایند قبلاً قفل را گرفته؛ گرفتن دوباره یعنی نسخهٔ دوم.
+                return None
+            if pid:
                 try:
                     os.kill(pid, 0)
                     return None
