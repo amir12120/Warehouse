@@ -27,7 +27,8 @@ WIDTH = int(sys.argv[1]) if len(sys.argv) > 1 else 1100
 WATCH = {
     "sale": ("paid_entry", "discount_entry", "shipping_entry", "remaining_label",
              "qty", "price", "party_picker"),
-    "purchase": ("paid_entry", "party_picker"),
+    "purchase": ("paid_entry", "party_entry", "number_label", "mode_label",
+                 "warehouse_combo", "qty", "price"),
     "cash": ("amount", "received", "received_hint"),
     "till": ("search_entry", "party_picker", "customer_hint"),
     "parties": ("search_entry",),

@@ -20,7 +20,7 @@ from ..core import jalali
 from ..core.services import StoreError
 from .theme import COLORS, fonts
 from .widgets import (Card, DateEntry, LineEditDialog, MoneyEntry, ProductPicker, QtyEntry,
-                      SortableTree, SplitFooter, confirm, error, info, warn)
+                      SortableTree, SplitFooter, confirm, error, info, warn, wrap_with)
 
 
 class PurchaseTab(ttk.Frame):
@@ -44,7 +44,10 @@ class PurchaseTab(ttk.Frame):
     def _build_header(self):
         card = Card(self, "مشخصات فاکتور خرید")
         card.pack(fill="x")
-        row = card.body
+        # هر سطر در قاب جدا: pack از راست روی card.body عرض سطرهای بعدی را
+        # می‌خورد و شماره فاکتور / انبار روی هم می‌افتند.
+        row = ttk.Frame(card.body, style="Card.TFrame")
+        row.pack(fill="x")
 
         ttk.Label(row, text="تاریخ:", style="Field.TLabel").pack(side="right", padx=(0, 4))
         self.date = DateEntry(row, width=13)
@@ -65,8 +68,10 @@ class PurchaseTab(ttk.Frame):
         self.number_label.pack(side="right")
         ttk.Label(number_row, text="شمارهٔ فاکتور (خودکار و یکتا):",
                   style="Field.TLabel").pack(side="right", padx=(0, 6))
-        self.mode_label = ttk.Label(number_row, text="", style="Warn.TLabel")
-        self.mode_label.pack(side="left")
+        self.mode_label = ttk.Label(card.body, text="", style="Warn.TLabel",
+                                    justify="right")
+        self.mode_label.pack(anchor="e", fill="x", pady=(4, 0))
+        wrap_with(self.mode_label, card.body, margin=48)
 
         # انتخاب انبار مقصد: کالای این فاکتور به کدام انبار می‌رود
         wh_row = ttk.Frame(card.body, style="Card.TFrame")
@@ -93,8 +98,10 @@ class PurchaseTab(ttk.Frame):
             side="right", padx=(0, 4))
         ttk.Button(pay_row, text="نسیه", command=self._pay_none).pack(
             side="right", padx=(0, 12))
-        self.remaining_label = ttk.Label(pay_row, text="", style="Money.TLabel")
-        self.remaining_label.pack(side="left")
+        self.remaining_label = ttk.Label(card.body, text="", style="Money.TLabel",
+                                         justify="right")
+        self.remaining_label.pack(anchor="e", fill="x", pady=(6, 0))
+        wrap_with(self.remaining_label, card.body, margin=48)
         self._paid_touched = False
         self.paid_entry.bind("<KeyRelease>", lambda e: self._paid_changed(), add="+")
         self.paid_entry.bind("<FocusOut>", lambda e: self._paid_changed(), add="+")
@@ -119,17 +126,19 @@ class PurchaseTab(ttk.Frame):
                             on_enter=lambda: self.price.focus_set())
         self.qty.pack(side="right", padx=(0, 12), ipady=3)
 
-        ttk.Label(top, text="قیمت خرید واحد:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.price = MoneyEntry(top, value=0, width=12, on_enter=lambda: self.sell_price.focus_set() if hasattr(self, 'sell_price') else self.add_line)
+        prices = ttk.Frame(body, style="Card.TFrame")
+        prices.pack(fill="x", pady=(8, 0))
+        ttk.Label(prices, text="قیمت خرید واحد:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.price = MoneyEntry(prices, value=0, width=12, on_enter=lambda: self.sell_price.focus_set() if hasattr(self, 'sell_price') else self.add_line)
         self.price.pack(side="right", padx=(0, 8), ipady=3)
-        ttk.Label(top, text="قیمت فروش پیشفروش:", style="Field.TLabel").pack(side="right", padx=(0, 4))
-        self.sell_price = MoneyEntry(top, value=0, width=12, on_enter=self.add_line)
+        ttk.Label(prices, text="قیمت فروش پیشفروش:", style="Field.TLabel").pack(side="right", padx=(0, 4))
+        self.sell_price = MoneyEntry(prices, value=0, width=12, on_enter=self.add_line)
         self.sell_price.pack(side="right", padx=(0, 8), ipady=3)
 
-        self.add_button = ttk.Button(top, text="افزودن به فاکتور  (Enter)",
+        self.add_button = ttk.Button(prices, text="افزودن به فاکتور  (Enter)",
                                      style="Primary.TButton", command=self.add_line)
         self.add_button.pack(side="right")
-        ttk.Label(top, text="(ویرایش هر سطر: روی آن دوبار کلیک کن)",
+        ttk.Label(prices, text="(ویرایش هر سطر: روی آن دوبار کلیک کن)",
                   style="CardMuted.TLabel").pack(side="left", padx=(8, 0))
 
         details = ttk.Frame(body, style="Card.TFrame")

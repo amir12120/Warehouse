@@ -212,5 +212,53 @@ class TestInvoiceWindows(WindowLayoutTest):
                                 "دکمه‌های پنجرهٔ جزئیات فاکتور پنهان شده‌اند")
 
 
+@unittest.skipUnless(_display_available(), "بدون نمایشگر گرافیکی")
+class TestPurchaseHeaderLayout(unittest.TestCase):
+    """شماره فاکتور، راهنما و انبار مقصد نباید روی هم بیفتند."""
+
+    def setUp(self):
+        import os
+        from amirhesab.ui.app import AmirApp
+
+        self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-buy-layout-"))
+        self.old = os.environ.get("AMIRHESAB_DATA_DIR")
+        os.environ["AMIRHESAB_DATA_DIR"] = str(self.tmp / "data")
+        self.app = AmirApp(db_path=self.tmp / "test.db", start_hidden=False)
+        self.app.root.geometry("1100x800+0+0")
+        self.app.select_tab("purchase")
+        self.app.root.update()
+
+    def tearDown(self):
+        import os
+        try:
+            self.app.on_close()
+        except Exception:
+            pass
+        if self.old is None:
+            os.environ.pop("AMIRHESAB_DATA_DIR", None)
+        else:
+            os.environ["AMIRHESAB_DATA_DIR"] = self.old
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_number_hint_and_warehouse_are_stacked(self):
+        tab = self.app.tabs["purchase"]
+        self.app.root.update_idletasks()
+        ny = int(tab.number_label.winfo_rooty())
+        nh = int(tab.number_label.winfo_height())
+        my = int(tab.mode_label.winfo_rooty())
+        wy = int(tab.warehouse_combo.winfo_rooty())
+        self.assertGreaterEqual(my, ny, "راهنمای شماره روی شماره فاکتور افتاده")
+        self.assertGreaterEqual(wy, ny + max(nh, 8) - 4,
+                                "انبار مقصد روی سطر شماره فاکتور افتاده")
+        left = int(self.app.root.winfo_rootx())
+        width = int(self.app.root.winfo_width())
+        for name in ("number_label", "mode_label", "warehouse_combo", "paid_entry"):
+            widget = getattr(tab, name)
+            x = int(widget.winfo_rootx()) - left
+            right = x + int(widget.winfo_width())
+            self.assertGreaterEqual(x, -2, f"{name} از چپ بیرون است")
+            self.assertLessEqual(right, width + 4, f"{name} از راست بیرون است")
+
+
 if __name__ == "__main__":
     unittest.main()

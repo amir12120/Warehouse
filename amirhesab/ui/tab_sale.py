@@ -19,7 +19,7 @@ from ..core.services import InsufficientStock, StoreError
 from .theme import COLORS, fonts
 from .widgets import (Card, DateEntry, Dialog, LineEditDialog, MoneyEntry, PartyPicker,
                       ProductPicker, QtyEntry, SortableTree, SplitFooter, confirm, error,
-                      info, warn)
+                      info, warn, wrap_with)
 
 
 class SaleTab(ttk.Frame):
@@ -68,8 +68,10 @@ class SaleTab(ttk.Frame):
         self.number_label.pack(side="right")
         ttk.Label(number_row, text="شمارهٔ فاکتور (خودکار و یکتا):",
                   style="Field.TLabel").pack(side="right", padx=(0, 6))
-        self.mode_label = ttk.Label(number_row, text="", style="Warn.TLabel")
-        self.mode_label.pack(side="left")
+        self.mode_label = ttk.Label(card.body, text="", style="Warn.TLabel",
+                                    justify="right")
+        self.mode_label.pack(anchor="e", fill="x", pady=(4, 0))
+        wrap_with(self.mode_label, card.body, margin=48)
 
         # انبار مبدأ: کالا از کدام انبار فروخته می‌شود
         self.party_hint = ttk.Label(card.body, text="", style="CardMuted.TLabel",
