@@ -176,8 +176,8 @@ def run_app(data_dir: str | None = None) -> int:
         # اولین ورود مدیر اصلی: تا نام کاربری و رمز عوض نشود، پنجرهٔ اصلی
         # باز نمی‌شود (رمز پیش‌فرض admin/1111 فقط یک بار کار می‌کند).
         if user and user.get("must_change"):
-            from amirhesab.ui.login import ChangeAccountWindow
-            user = ChangeAccountWindow(guard, user).run()
+            from amirhesab.qt.login import ask_change_account
+            user = ask_change_account(guard, user)
     finally:
         try:
             guard.close()

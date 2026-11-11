@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME
+from ..core import security
 from ..core.services import StoreError
 from .style import qss
 from .widgets import error as show_error
@@ -91,9 +92,80 @@ def ensure_qt_app() -> QApplication:
     return QApplication.instance() or QApplication(sys.argv)
 
 
+class ChangeAccountDialog(QDialog):
+    """تغییر اجباری نام کاربری و رمز در اولین ورود (admin/1111)."""
+
+    def __init__(self, store, user, parent=None):
+        super().__init__(parent)
+        self.store = store
+        self.user_in = dict(user or {})
+        self.user: Optional[Dict[str, Any]] = None
+        self.setWindowTitle(f"تغییر نام کاربری و رمز — {APP_NAME}")
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setStyleSheet(qss())
+        self.setMinimumWidth(440)
+
+        root = QVBoxLayout(self)
+        title = QLabel("اولین ورود مدیر اصلی")
+        title.setAlignment(Qt.AlignCenter)
+        root.addWidget(title)
+        hint = QLabel(
+            "برای امنیت، نام کاربری و رمز پیش‌فرض (admin / 1111) را عوض کنید. "
+            "این درخواست فقط همین یک بار نشان داده می‌شود."
+        )
+        hint.setWordWrap(True)
+        hint.setAlignment(Qt.AlignCenter)
+        root.addWidget(hint)
+
+        form = QFormLayout()
+        form.setLabelAlignment(Qt.AlignRight)
+        self.username = QLineEdit(str(self.user_in.get("username") or ""))
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.Password)
+        self.repeat = QLineEdit()
+        self.repeat.setEchoMode(QLineEdit.Password)
+        form.addRow("نام کاربری تازه", self.username)
+        form.addRow("رمز تازه", self.password)
+        form.addRow("تکرار رمز تازه", self.repeat)
+        root.addLayout(form)
+
+        go = QPushButton("ذخیره و ادامه")
+        go.setObjectName("primary")
+        go.clicked.connect(self.submit)
+        root.addWidget(go)
+        self.repeat.returnPressed.connect(self.submit)
+
+    def submit(self):
+        username = security.normalize_username(self.username.text())
+        password = self.password.text()
+        problem = (security.username_problem(username)
+                   or security.password_problem(password))
+        if not problem and security.normalize_password(password) != \
+                security.normalize_password(self.repeat.text()):
+            problem = "رمز و تکرار آن یکسان نیستند."
+        if problem:
+            show_error(self, "تغییر حساب", problem)
+            return
+        try:
+            self.user = self.store.complete_account_setup(
+                int(self.user_in["id"]), username, password)
+        except StoreError as exc:
+            show_error(self, "تغییر حساب", str(exc))
+            return
+        self.accept()
+
+
 def ask_login(store) -> Optional[Dict[str, Any]]:
     ensure_qt_app()
     dlg = LoginDialog(store)
+    if dlg.exec() == QDialog.Accepted:
+        return dlg.user
+    return None
+
+
+def ask_change_account(store, user) -> Optional[Dict[str, Any]]:
+    ensure_qt_app()
+    dlg = ChangeAccountDialog(store, user)
     if dlg.exec() == QDialog.Accepted:
         return dlg.user
     return None

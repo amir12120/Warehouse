@@ -42,7 +42,9 @@ class InventoryTab(QWidget):
                           ("🔢 اصلاح موجودی", self.adjust_stock),("📄 کاردکس کالا", self.show_kardex),
                           ("🗄 آرشیو/بازگرداندن", self.toggle_archive),("🗑 حذف کالا", self.delete_product)]:
             b = QPushButton(text); b.clicked.connect(cmd); row2.addWidget(b)
-        row2.addWidget(QPushButton("();++ CSV", ))
+        csvb = QPushButton("خروجی CSV")
+        csvb.clicked.connect(self.export_csv)
+        row2.addWidget(csvb)
         cl.addLayout(row2)
         layout.addWidget(c)
         # table

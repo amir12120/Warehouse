@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Iterable, List, Optional, Sequence, Callable
+from typing import Any, Iterable, List, Optional, Sequence, Callable
 
 from PySide6.QtCore import Qt, QTimer, QDate
 from PySide6.QtGui import QFont
@@ -55,15 +55,28 @@ def table(headers: Sequence[str]) -> QTableWidget:
     return t
 
 
-def fill_table(widget: QTableWidget, rows: Iterable[Sequence[str]]) -> None:
+def fill_table(widget: QTableWidget, rows: Iterable[Sequence[str]],
+               ids: Optional[Sequence[Any]] = None) -> None:
     widget.setRowCount(0)
-    for row in rows:
+    for i, row in enumerate(rows):
         r = widget.rowCount()
         widget.insertRow(r)
         for c, value in enumerate(row):
             item = QTableWidgetItem(str(value))
             item.setTextAlignment(Qt.AlignCenter)
+            if c == 0 and ids is not None and i < len(ids):
+                item.setData(Qt.UserRole, ids[i])
             widget.setItem(r, c, item)
+
+
+def selected_id(widget: QTableWidget):
+    row = widget.currentRow()
+    if row < 0:
+        return None
+    item = widget.item(row, 0)
+    if item is None:
+        return None
+    return item.data(Qt.UserRole)
 
 
 def info(parent, title: str, text: str) -> None:

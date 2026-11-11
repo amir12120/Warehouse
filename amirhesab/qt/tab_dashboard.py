@@ -25,15 +25,28 @@ class DashboardTab(QWidget):
         layout.addLayout(bar)
         # cards row (simple labels)
         self.cards = {}
-        specs = ["today_profit","today_sell","month_profit","month_service","month_expense",
-                 "month_buy","last_month_profit","inventory","cash","receivables","payables","month_sell"]
+        specs = [
+            ("today_profit", "سود امروز"),
+            ("today_sell", "فروش امروز"),
+            ("month_profit", "سود این ماه"),
+            ("month_service", "خدمات این ماه"),
+            ("month_expense", "هزینه این ماه"),
+            ("month_buy", "خرید این ماه"),
+            ("last_month_profit", "سود ماه قبل"),
+            ("inventory", "ارزش انبار"),
+            ("cash", "موجودی صندوق"),
+            ("receivables", "طلب از مشتریان"),
+            ("payables", "بدهی به تأمین‌کنندگان"),
+            ("month_sell", "فروش این ماه"),
+        ]
         grid = QHBoxLayout()
-        for s in specs:
+        for key, title in specs:
             f = QFrame(); f.setObjectName("card")
             vl = QVBoxLayout(f)
-            vl.addWidget(QLabel(s))
+            cap = QLabel(title); cap.setObjectName("muted")
+            vl.addWidget(cap)
             lab = QLabel("—"); vl.addWidget(lab)
-            self.cards[s] = lab
+            self.cards[key] = lab
             grid.addWidget(f)
         layout.addLayout(grid)
         # months table

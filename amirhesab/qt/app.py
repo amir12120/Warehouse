@@ -356,12 +356,12 @@ class QtApp:
         dlg.exec()
 
     def open_calculator(self):
-        try:
-            from ..ui.calculator import CalculatorDialog
-            # calculator is Tkinter; skip in Qt for now
-        except Exception:
-            pass
-        self.set_status("ماشین‌حساب در نسخهٔ Qt در دست توسعه است.")
+        from .calculator import CalculatorDialog
+        if self._calculator is None:
+            self._calculator = CalculatorDialog(self.root, use_fa=self.store.use_fa_digits())
+        self._calculator.show()
+        self._calculator.raise_()
+        self._calculator.activateWindow()
 
     def toggle_theme_mode(self):
         self.set_theme_mode("light" if theme.mode() == "dark" else "dark")
