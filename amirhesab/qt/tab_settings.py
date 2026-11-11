@@ -1,13 +1,25 @@
 # -*- coding: utf-8 -*-
+"""تنظیمات: اطلاعات فروشگاه، ظاهر، پشتیبان، به‌روزرسانی، کاربران و نمایش موبایلی."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (
-    QComboBox, QFileDialog, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QVBoxLayout, QWidget,
-)
+import os
+import tempfile
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtCore import QUrl
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel,
+                               QLineEdit, QProgressDialog, QPushButton, QScrollArea,
+                               QVBoxLayout, QWidget)
 
 from .. import APP_NAME, VERSION
-from .widgets import card, error, info, primary_btn, warn
+from ..core import db as db_module
+from ..core import security, updater
+from ..core.services import StoreError
+from .dialogs import UserFormDialog
+from .widgets import (card, confirm, danger_btn, error, fill_table, info, muted,
+                      primary_btn, selected_id, table, warn)
 
 
 class SettingsTab(QWidget):
@@ -17,99 +29,463 @@ class SettingsTab(QWidget):
         self.store = app.store
         self.fmt = app.fmt
         self._data_epoch = None
-        layout = QVBoxLayout(self)
-        c, cl = card("تنظیمات فروشگاه")
-        row = QHBoxLayout()
-        row.addWidget(QLabel("نام فروشگاه:"))
+        self._latest = None
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        host = QWidget()
+        layout = QVBoxLayout(host)
+        scroll.setWidget(host)
+        outer.addWidget(scroll)
+
+        # ---------------------------------------------------------- فروشگاه
+        shop_card, shop = card("مشخصات فروشگاه")
+        row1 = QHBoxLayout()
+        row1.addWidget(muted("نام فروشگاه:"))
         self.shop_name = QLineEdit(self.store.shop_name() or "")
-        row.addWidget(self.shop_name)
-        row.addWidget(QLabel("تلفن:"))
+        row1.addWidget(self.shop_name, 1)
+        row1.addWidget(muted("تلفن:"))
         self.shop_phone = QLineEdit(self.store.shop_phone() or "")
-        row.addWidget(self.shop_phone)
-        cl.addLayout(row)
+        row1.addWidget(self.shop_phone)
+        shop.addLayout(row1)
         row2 = QHBoxLayout()
-        row2.addWidget(QLabel("آدرس:"))
+        row2.addWidget(muted("نشانی:"))
         self.shop_address = QLineEdit(self.store.shop_address() or "")
-        row2.addWidget(self.shop_address)
-        save = primary_btn("ذخیره")
+        row2.addWidget(self.shop_address, 1)
+        save = primary_btn("💾 ذخیره")
         save.clicked.connect(self.save_shop)
         row2.addWidget(save)
-        cl.addLayout(row2)
-        layout.addWidget(c)
+        shop.addLayout(row2)
+        layout.addWidget(shop_card)
 
-        c2, cl2 = card("ظاهر")
-        row3 = QHBoxLayout()
-        row3.addWidget(QLabel("پوسته:"))
+        # ------------------------------------------------------------- ظاهر
+        look_card, look = card("ظاهر و خوانایی")
+        look_row = QHBoxLayout()
+        look_row.addWidget(muted("پوسته:"))
         self.theme = QComboBox()
         self.theme.addItems(["روشن", "تیره"])
-        from ..ui import theme as theme_mod
-        self.theme.setCurrentIndex(1 if theme_mod.mode() == "dark" else 0)
+        self.theme.setCurrentIndex(1 if self._theme_mode() == "dark" else 0)
         self.theme.currentIndexChanged.connect(
-            lambda i: self.app.set_theme_mode("dark" if i else "light"))
-        row3.addWidget(self.theme)
-        bigger = QPushButton("بزرگ‌تر کردن نوشته")
-        bigger.clicked.connect(self.app.zoom_in)
-        smaller = QPushButton("کوچک‌تر")
-        smaller.clicked.connect(self.app.zoom_out)
-        reset = QPushButton("اندازهٔ پیش‌فرض")
-        reset.clicked.connect(self.app.zoom_reset)
-        row3.addWidget(bigger)
-        row3.addWidget(smaller)
-        row3.addWidget(reset)
-        cl2.addLayout(row3)
-        layout.addWidget(c2)
+            lambda index: self.app.set_theme_mode("dark" if index else "light"))
+        look_row.addWidget(self.theme)
+        look_row.addWidget(muted("اندازهٔ نوشته:"))
+        for text, handler in (("بزرگ‌تر", self.app.zoom_in),
+                              ("کوچک‌تر", self.app.zoom_out),
+                              ("پیش‌فرض", self.app.zoom_reset)):
+            button = QPushButton(text)
+            button.clicked.connect(handler)
+            look_row.addWidget(button)
+        self.fa_digits = QCheckBox("ارقام فارسی در نمایش")
+        self.fa_digits.setChecked(bool(self.store.use_fa_digits()))
+        self.fa_digits.stateChanged.connect(self._fa_digits_changed)
+        look_row.addWidget(self.fa_digits)
+        look_row.addStretch(1)
+        look.addLayout(look_row)
+        layout.addWidget(look_card)
 
-        c3, cl3 = card("پشتیبان و بازیابی")
-        backup = QPushButton("⬇️ پشتیبان‌گیری")
-        backup.clicked.connect(self.backup)
-        restore = QPushButton("بازیابی از فایل")
-        restore.clicked.connect(self.restore)
-        cl3.addWidget(backup)
-        cl3.addWidget(restore)
-        layout.addWidget(c3)
+        # --------------------------------------------------------- پشتیبان
+        backup_card, backup = card("پشتیبان و بازیابی")
+        backup_row = QHBoxLayout()
+        now = primary_btn("⬇️ پشتیبان‌گیری همین حالا")
+        now.clicked.connect(self.backup_now)
+        backup_row.addWidget(now)
+        folder = QPushButton("📂 پوشهٔ پشتیبان‌ها")
+        folder.clicked.connect(self.open_backups_folder)
+        backup_row.addWidget(folder)
+        restore = QPushButton("♻️ بازیابی از پشتیبان انتخاب‌شده")
+        restore.clicked.connect(self.restore_backup)
+        backup_row.addWidget(restore)
+        from_file = QPushButton("♻️ بازیابی از فایل…")
+        from_file.clicked.connect(self.restore_file)
+        backup_row.addWidget(from_file)
+        backup_row.addStretch(1)
+        backup.addLayout(backup_row)
+        self.backup_tree = table(["فایل پشتیبان", "تاریخ", "حجم (کیلوبایت)"])
+        self.backup_tree.setMinimumHeight(160)
+        backup.addWidget(self.backup_tree)
+        self.backup_hint = muted("هنگام بستن برنامه هم یک پشتیبان خودکار گرفته می‌شود.")
+        backup.addWidget(self.backup_hint)
+        layout.addWidget(backup_card)
 
-        c4, cl4 = card("نسخه")
-        cl4.addWidget(QLabel(f"{APP_NAME} — نسخهٔ {VERSION}"))
-        layout.addWidget(c4, 1)
+        # ------------------------------------------------------ به‌روزرسانی
+        update_card, update = card("به‌روزرسانی برنامه")
+        update_row = QHBoxLayout()
+        self.update_label = muted(f"نسخهٔ فعلی: {VERSION}")
+        update_row.addWidget(self.update_label, 1)
+        check = primary_btn("🔄 بررسی نسخهٔ جدید")
+        check.clicked.connect(self.check_update)
+        update_row.addWidget(check)
+        self.install_btn = QPushButton("⬇️ دانلود و نصب نسخهٔ جدید")
+        self.install_btn.setEnabled(False)
+        self.install_btn.clicked.connect(self.install_update)
+        update_row.addWidget(self.install_btn)
+        update.addLayout(update_row)
+        self.update_notes = muted("برای بررسی نسخهٔ جدید، اینترنت لازم است.")
+        update.addWidget(self.update_notes)
+        layout.addWidget(update_card)
 
-    def save_shop(self):
+        # ------------------------------------------------------------ کاربران
+        self.users_card, users = card("کاربران برنامه")
+        users_row = QHBoxLayout()
+        add_user = primary_btn("➕ کاربر جدید")
+        add_user.clicked.connect(self.add_user)
+        users_row.addWidget(add_user)
+        for text, handler in (("✏️ ویرایش", self.edit_user),
+                              ("🔑 تغییر رمز", self.change_password),
+                              ("🚫 فعال/غیرفعال", self.toggle_user)):
+            button = QPushButton(text)
+            button.clicked.connect(handler)
+            users_row.addWidget(button)
+        delete_user = danger_btn("🗑 حذف کاربر")
+        delete_user.clicked.connect(self.delete_user)
+        users_row.addWidget(delete_user)
+        users_row.addStretch(1)
+        users.addLayout(users_row)
+        self.users_tree = table(["نام کاربری", "نام", "نقش", "وضعیت", "آخرین ورود"])
+        self.users_tree.setMinimumHeight(160)
+        users.addWidget(self.users_tree)
+        layout.addWidget(self.users_card)
+        if not security.can_access_settings(self.app.current_user):
+            self.users_card.setVisible(False)
+
+        # ---------------------------------------------------- نمایش موبایلی
+        lan_card, lan = card("نمایش موبایلی (شبکهٔ محلی)")
+        lan_row = QHBoxLayout()
+        self.lan_toggle = QPushButton("روشن کردن")
+        self.lan_toggle.clicked.connect(self.toggle_lan)
+        lan_row.addWidget(self.lan_toggle)
+        self.lan_label = muted("خاموش است.")
+        lan_row.addWidget(self.lan_label, 1)
+        copy = QPushButton("📋 کپی آدرس")
+        copy.clicked.connect(self.copy_lan_url)
+        lan_row.addWidget(copy)
+        lan.addLayout(lan_row)
+        layout.addWidget(lan_card)
+
+        # ------------------------------------------------------------ درباره
+        about_card, about = card("دربارهٔ برنامه")
+        about.addWidget(muted(f"{APP_NAME} — نسخهٔ {VERSION}"))
+        about.addWidget(muted(f"فایل اطلاعات: {self.store.db_path()}"))
+        about.addWidget(muted(f"پوشهٔ پشتیبان: {self.store.backup_folder()}"))
+        about_row = QHBoxLayout()
+        open_data = QPushButton("📂 پوشهٔ اطلاعات")
+        open_data.clicked.connect(
+            lambda: QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.db_path().parent))))
+        about_row.addWidget(open_data)
+        check_db = QPushButton("🩺 بررسی سلامت حساب‌ها")
+        check_db.clicked.connect(self.check_consistency)
+        about_row.addWidget(check_db)
+        reset = danger_btn("♻️ بازنشانی تنظیمات")
+        reset.clicked.connect(self.reset_settings)
+        about_row.addWidget(reset)
+        about_row.addStretch(1)
+        about.addLayout(about_row)
+        layout.addWidget(about_card)
+        layout.addStretch(1)
+        self.refresh()
+
+    # ------------------------------------------------------------------ کمکی
+    @staticmethod
+    def _theme_mode() -> str:
+        from ..ui import theme as theme_module
+        return str(theme_module.mode())
+
+    def refresh(self) -> None:
+        self.shop_name.setText(self.store.shop_name() or "")
+        self.shop_phone.setText(self.store.shop_phone() or "")
+        self.shop_address.setText(self.store.shop_address() or "")
+        rows = []
+        try:
+            backups = db_module.list_backups()[:30]
+        except Exception:
+            backups = []
+        for path in backups:
+            try:
+                size = max(int(Path(path).stat().st_size) // 1024, 0)
+                stamp = Path(path).stat().st_mtime
+                from datetime import datetime
+                when = datetime.fromtimestamp(stamp).strftime("%Y-%m-%d %H:%M")
+            except OSError:
+                size, when = 0, ""
+            rows.append([Path(path).name, when, self.fmt.qty(size)])
+        fill_table(self.backup_tree, rows)
+        for index, path in enumerate(backups):
+            cell = self.backup_tree.item(index, 0)
+            if cell is not None:
+                cell.setData(Qt.UserRole, str(path))
+        self.backup_hint.setText(
+            f"{self.fmt.qty(len(backups))} پشتیبان در {self.store.backup_folder()}")
+        self._refresh_users()
+        running = self.app.lan_server is not None
+        self.lan_toggle.setText("خاموش کردن" if running else "روشن کردن")
+        self.lan_label.setText(self.app.lan_url() if running else "خاموش است.")
+
+    def _refresh_users(self) -> None:
+        if not security.can_access_settings(self.app.current_user):
+            return
+        rows, ids = [], []
+        try:
+            users = self.store.users()
+        except Exception:
+            users = []
+        for user in users:
+            ids.append(user.get("id"))
+            rows.append([str(user.get("username") or ""),
+                         str(user.get("name") or "—"),
+                         security.role_label(user.get("role")),
+                         "فعال" if user.get("active") else "غیرفعال",
+                         str(user.get("last_login") or "—")])
+        fill_table(self.users_tree, rows, ids)
+
+    # --------------------------------------------------------------- فروشگاه
+    def save_shop(self) -> None:
         try:
             self.store.set_setting("shop_name", self.shop_name.text().strip())
             self.store.set_setting("shop_phone", self.shop_phone.text().strip())
             self.store.set_setting("shop_address", self.shop_address.text().strip())
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             error(self, "ذخیره نشد", str(exc))
             return
         self.app.update_shop_name()
         info(self, "ذخیره شد", "اطلاعات فروشگاه ذخیره شد.")
 
-    def backup(self):
-        path, _ = QFileDialog.getSaveFileName(self, "ذخیرهٔ پشتیبان", "backup.db", "DB (*.db)")
+    def _fa_digits_changed(self, *_args) -> None:
+        try:
+            self.store.set_setting("fa_digits", "1" if self.fa_digits.isChecked() else "0")
+        except Exception as exc:  # noqa: BLE001
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.app.refresh_all()
+
+    # --------------------------------------------------------------- پشتیبان
+    def backup_now(self) -> None:
+        default = Path(self.store.backup_folder()) / "backup-manual.db"
+        path, _ = QFileDialog.getSaveFileName(self, "ذخیرهٔ پشتیبان", str(default),
+                                              "DB (*.db)")
         if not path:
             return
         try:
             self.store.backup_to(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             error(self, "پشتیبان‌گیری نشد", str(exc))
             return
-        info(self, "آماده شد", f"فایل ذخیره شد:\n{path}")
+        self.refresh()
+        info(self, "آماده شد", f"فایل پشتیبان ذخیره شد:\n{path}")
 
-    def restore(self):
-        path, _ = QFileDialog.getOpenFileName(self, "بازیابی", "", "DB (*.db)")
-        if not path:
+    def open_backups_folder(self) -> None:
+        QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.store.backup_folder())))
+
+    def _restore(self, path: str) -> None:
+        if not confirm(self, "بازیابی اطلاعات",
+                       "اطلاعات فعلی با این پشتیبان جایگزین می‌شود و برنامه بسته می‌شود. "
+                       "ادامه می‌دهی؟", danger=True):
             return
         try:
             self.store.restore_from(path)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001
             error(self, "بازیابی نشد", str(exc))
             return
-        self.app.refresh_all()
-        info(self, "بازیابی شد", "اطلاعات از فایل پشتیبان خوانده شد.")
+        info(self, "بازیابی شد",
+             "اطلاعات از پشتیبان خوانده شد. برنامه بسته می‌شود؛ دوباره بازش کن.")
+        self.app.on_close()
 
-    def start_update(self):
-        info(self, "به‌روزرسانی", "به‌روزرسانی از داخل برنامه در نسخهٔ Qt هنوز به گیت‌هاب وصل نشده است.")
+    def restore_backup(self) -> None:
+        cell = self.backup_tree.currentRow()
+        if cell < 0:
+            warn(self, "انتخاب نشده", "یک پشتیبان را از فهرست انتخاب کن.")
+            return
+        item = self.backup_tree.item(cell, 0)
+        path = item.data(Qt.UserRole) if item is not None else None
+        if path:
+            self._restore(str(path))
 
-    def refresh(self):
-        self.shop_name.setText(self.store.shop_name() or "")
-        self.shop_phone.setText(self.store.shop_phone() or "")
-        self.shop_address.setText(self.store.shop_address() or "")
+    def restore_file(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "بازیابی از فایل", "", "DB (*.db)")
+        if path:
+            self._restore(path)
+
+    # ---------------------------------------------------------- به‌روزرسانی
+    def check_update(self) -> None:
+        self.update_label.setText("در حال بررسی نسخهٔ جدید…")
+        self.install_btn.setEnabled(False)
+        try:
+            latest = updater.fetch_latest(15)
+        except Exception as exc:  # noqa: BLE001
+            self.update_label.setText(f"نسخهٔ فعلی: {VERSION}")
+            self.update_notes.setText(str(exc))
+            warn(self, "بررسی به‌روزرسانی", str(exc))
+            return
+        self._latest = latest
+        latest_version = updater.version_text(latest["version"])
+        if updater.is_newer(latest["version"], VERSION):
+            self.update_label.setText(
+                f"نسخهٔ تازه پیدا شد: {latest_version} (نسخهٔ فعلی: {VERSION})")
+            notes = updater.install_notes(latest.get("notes") or "", 600)
+            self.update_notes.setText(notes or "برای دیدن توضیحات، صفحهٔ انتشار را باز کن.")
+            self.install_btn.setEnabled(True)
+        else:
+            self.update_label.setText(f"برنامه به‌روز است: {VERSION}")
+            self.update_notes.setText("نسخهٔ جدیدتری برای نصب نیست.")
+
+    def install_update(self) -> None:
+        latest = self._latest
+        if not latest or not latest.get("url"):
+            warn(self, "نسخهٔ جدید", "اول «بررسی نسخهٔ جدید» را بزن.")
+            return
+        if os.name != "nt":
+            warn(self, "فقط ویندوز", "نصب خودکار به‌روزرسانی فقط روی ویندوز پشتیبانی می‌شود.")
+            return
+        target = Path(tempfile.gettempdir()) / "AmirHesab" / Path(str(latest["url"])).name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        progress = QProgressDialog("دانلود نسخهٔ جدید…", "لغو", 0, 100, self)
+        progress.setWindowTitle("به‌روزرسانی")
+        progress.setLayoutDirection(Qt.RightToLeft)
+        progress.setValue(0)
+
+        def _on_progress(*args):
+            total = 0
+            done = 0
+            if len(args) >= 2:
+                done, total = args[0], args[1]
+            elif args:
+                done = args[0]
+            if total:
+                progress.setValue(int(min(done / total * 100, 100)))
+            else:
+                progress.setLabelText(f"دانلود… {self.fmt.money_t(done)} بایت")
+            return not progress.wasCanceled()
+
+        try:
+            updater.download(str(latest["url"]), target,
+                             expected_size=int(latest.get("size") or 0),
+                             progress=_on_progress, timeout=120,
+                             asset_id=int(latest.get("asset_id") or 0))
+        except Exception as exc:  # noqa: BLE001
+            progress.close()
+            error(self, "دانلود نشد", str(exc))
+            return
+        progress.close()
+        try:
+            updater.backup_before_update(self.store, latest["version"])
+            prepared = updater.prepare_update(target, latest["version"], os.getpid())
+            updater.launch_helper(prepared)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "نصب نشد", str(exc))
+            return
+        info(self, "نصب شروع شد",
+             "برنامه بسته می‌شود و نسخهٔ جدید نصب می‌گردد. اطلاعاتت حفظ می‌شود.")
+        self.app.on_close()
+
+    # ---------------------------------------------------------------- کاربران
+    def add_user(self) -> None:
+        if UserFormDialog(self, self.store, self.fmt).exec():
+            self.refresh()
+            info(self, "ثبت شد", "کاربر جدید ثبت شد.")
+
+    def _current_user(self):
+        user_id = selected_id(self.users_tree)
+        if user_id is None:
+            warn(self, "انتخاب نشده", "اول یک کاربر را از فهرست انتخاب کن.")
+            return None
+        return self.store.user(int(user_id))
+
+    def edit_user(self) -> None:
+        user = self._current_user()
+        if user and UserFormDialog(self, self.store, self.fmt, user).exec():
+            self.refresh()
+
+    def change_password(self) -> None:
+        user = self._current_user()
+        if not user:
+            return
+        from PySide6.QtWidgets import QInputDialog
+        password, ok = QInputDialog.getText(self, "تغییر رمز",
+                                            f"رمز تازه برای «{user.get('username')}»:",
+                                            QLineEdit.Password)
+        if not ok or not password:
+            return
+        try:
+            self.store.set_user_password(int(user["id"]), password)
+        except StoreError as exc:
+            error(self, "رمز عوض نشد", str(exc))
+            return
+        info(self, "تغییر کرد", "رمز کاربر عوض شد.")
+
+    def toggle_user(self) -> None:
+        user = self._current_user()
+        if not user:
+            return
+        if str(user.get("role")) == "owner":
+            warn(self, "مدیر اصلی", "حساب مدیر اصلی غیرفعال نمی‌شود.")
+            return
+        try:
+            self.store.update_user(int(user["id"]), active=not bool(user.get("active")))
+        except StoreError as exc:
+            error(self, "انجام نشد", str(exc))
+            return
+        self.refresh()
+
+    def delete_user(self) -> None:
+        user = self._current_user()
+        if not user:
+            return
+        if str(user.get("role")) == "owner":
+            warn(self, "مدیر اصلی", "حساب مدیر اصلی حذف نمی‌شود.")
+            return
+        if not confirm(self, "حذف کاربر", f"کاربر «{user.get('username')}» حذف شود؟",
+                       danger=True):
+            return
+        try:
+            self.store.delete_user(int(user["id"]))
+        except StoreError as exc:
+            error(self, "حذف نشد", str(exc))
+            return
+        self.refresh()
+
+    # ------------------------------------------------------- نمایش موبایلی
+    def toggle_lan(self) -> None:
+        try:
+            if self.app.lan_server is None:
+                server = self.app.start_lan()
+                if server is None:
+                    warn(self, "روشن نشد", "نمایش موبایلی شروع نشد؛ پورت و شبکه را بررسی کن.")
+            else:
+                self.app.stop_lan()
+        except Exception as exc:  # noqa: BLE001
+            error(self, "خطا", str(exc))
+        self.refresh()
+
+    def copy_lan_url(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(self.app.lan_url())
+        info(self, "کپی شد", "آدرس نمایش موبایلی کپی شد.")
+
+    # --------------------------------------------------------------- درباره
+    def check_consistency(self) -> None:
+        try:
+            problems = self.store.consistency_check()
+        except Exception as exc:  # noqa: BLE001
+            error(self, "بررسی نشد", str(exc))
+            return
+        if problems:
+            warn(self, "ایراد پیدا شد", "\n".join(problems[:20]))
+        else:
+            info(self, "سالم است", "همهٔ محاسبات انبار و حساب‌ها درست است.")
+
+    def reset_settings(self) -> None:
+        if not security.can_access_settings(self.app.current_user):
+            warn(self, "دسترسی", "این کار فقط برای مدیر اصلی است.")
+            return
+        if not confirm(self, "بازنشانی تنظیمات",
+                       "تنظیمات ظاهری و نام فروشگاه به حالت اولیه برمی‌گردد. "
+                       "فاکتورها و کالاها دست نمی‌خورند. ادامه؟", danger=True):
+            return
+        try:
+            path = self.store.reset_to_defaults()
+        except Exception as exc:  # noqa: BLE001
+            error(self, "بازنشانی نشد", str(exc))
+            return
+        info(self, "بازنشانی شد", f"تنظیمات اولیه اعمال شد.\nپشتیبان: {path}")
+        self.app.on_close()

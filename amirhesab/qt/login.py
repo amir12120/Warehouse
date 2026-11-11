@@ -89,7 +89,12 @@ def ensure_qt_app() -> QApplication:
     خطای «Must construct a QApplication before a QWidget» بسته می‌شود (در نسخهٔ
     بسته‌بندی‌شده بدون هیچ پیامی).
     """
-    return QApplication.instance() or QApplication(sys.argv)
+    existing = QApplication.instance()
+    if existing is not None:
+        return existing
+    application = QApplication(sys.argv)
+    application.setLayoutDirection(Qt.RightToLeft)
+    return application
 
 
 class ChangeAccountDialog(QDialog):

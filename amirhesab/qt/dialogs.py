@@ -1,0 +1,1113 @@
+# -*- coding: utf-8 -*-
+"""پنجره‌های گفت‌وگوی مشترک رابط Qt.
+
+همهٔ پنجره‌ها یک الگو دارند: راست‌به‌چپ، استایل یکسان (``qss()``)، اعتبارسنجی
+ورودی‌ها پیش از ثبت و پیام خطای فارسی از خود ``StoreError``. منطق ثبت هیچ‌جا
+اینجا تکرار نمی‌شود و همه‌چیز از ``Store`` می‌آید تا حساب‌ها یکدست بمانند.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, List, Optional
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (
+    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout,
+    QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
+)
+
+from ..core import jalali, printing
+from ..core.services import (
+    CASH_KINDS, CHEQUE_STATUSES, PARTY_KINDS, PAYMENT_METHODS, RETURN_KINDS,
+    StoreError, categories_for,
+)
+from .style import qss
+from .widgets import (
+    DateEntry, MoneyEntry, PartyPicker, QtyEntry, card, confirm, error, fill_table,
+    info, muted, primary_btn, selected_id, table, warn,
+)
+
+
+class BaseDialog(QDialog):
+    """پایهٔ مشترک: راست‌به‌چپ، استایل برنامه، کارت محتوا و دکمه‌های استاندارد."""
+
+    def __init__(self, parent=None, title: str = "", width: int = 640, height: int = 0):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setStyleSheet(qss())
+        self.setMinimumWidth(width)
+        if height:
+            self.resize(width, height)
+        self._root = QVBoxLayout(self)
+        self._frame, self.body = card(title)
+        self._root.addWidget(self._frame)
+
+    def add_buttons(self, ok_text: str = "💾 ثبت", on_ok=None) -> QDialogButtonBox:
+        box = QDialogButtonBox()
+        ok = box.addButton(ok_text, QDialogButtonBox.AcceptRole)
+        ok.setObjectName("primary")
+        cancel = box.addButton("انصراف", QDialogButtonBox.RejectRole)
+        (on_ok or self.accept) and ok.clicked.connect(on_ok or self.accept)
+        cancel.clicked.connect(self.reject)
+        self.body.addWidget(box)
+        return box
+
+
+# ---------------------------------------------------------------- دریافت/پرداخت
+class PaymentDialog(BaseDialog):
+    """ثبت دریافت از مشتری، پرداخت به تأمین‌کننده/مشتری یا واریز و برداشت صندوق.
+
+    مبلغ می‌تواند بخشی از حساب، تمام حساب یا بیشتر از آن باشد. انتخاب فاکتور
+    فقط وقتی مبلغ خالی باشد آن را با ماندهٔ فاکتور پر می‌کند؛ مبلغی که کاربر
+    برای پرداخت جزئی تایپ کرده با انتخاب فاکتور عوض نمی‌شود.
+    """
+
+    def __init__(self, parent, store, fmt, direction: str = "in", party: str = "",
+                 manual: bool = False, amount: int = 0, note: str = "",
+                 party_kind: Optional[str] = None):
+        self.store = store
+        self.fmt = fmt
+        self.direction = "in" if direction == "in" else "out"
+        self.manual = bool(manual)
+        self.party_kind = party_kind or ("customer" if self.direction == "in"
+                                         else "supplier")
+        if self.manual:
+            title = "واریز به صندوق" if self.direction == "in" else "برداشت از صندوق"
+        elif self.direction == "in":
+            title = "دریافت از مشتری"
+        elif self.party_kind == "customer":
+            title = "پرداخت به مشتری"
+        else:
+            title = "پرداخت به تأمین‌کننده"
+        super().__init__(parent, title, width=660)
+        self.result: Optional[Dict[str, Any]] = None
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("تاریخ:"))
+        self.date = DateEntry()
+        top.addWidget(self.date)
+        top.addWidget(QLabel("مبلغ (تومان):"))
+        self.amount = MoneyEntry(value=int(amount or 0), width=18)
+        top.addWidget(self.amount)
+        if not self.manual:
+            full = QPushButton("تسویهٔ کامل حساب")
+            full.clicked.connect(self._fill_full)
+            top.addWidget(full)
+        top.addStretch(1)
+        self.body.addLayout(top)
+
+        self.picker: Optional[PartyPicker] = None
+        self.invoice_combo: Optional[QComboBox] = None
+        self.method_combo: Optional[QComboBox] = None
+        self._invoice_map: Dict[str, Dict[str, Any]] = {}
+
+        if not self.manual:
+            self.body.addWidget(muted("طرف حساب (بخشی از نام را بنویس):"))
+            self.picker = PartyPicker(self, store=store, kind=self.party_kind,
+                                      on_change=self._party_changed)
+            self.body.addWidget(self.picker)
+            self.body.addWidget(muted("تسویهٔ فاکتور (اختیاری):"))
+            self.invoice_combo = QComboBox()
+            self.invoice_combo.addItem("بدون فاکتور")
+            self.invoice_combo.currentIndexChanged.connect(self._invoice_changed)
+            self.body.addWidget(self.invoice_combo)
+            self.body.addWidget(muted("روش پرداخت:"))
+            self.method_combo = QComboBox()
+            for key, label in PAYMENT_METHODS.items():
+                self.method_combo.addItem(label, key)
+            self.body.addWidget(self.method_combo)
+
+        self.body.addWidget(muted("توضیح:"))
+        self.note_entry = QLineEdit(str(note or ""))
+        self.body.addWidget(self.note_entry)
+        self.hint = muted("")
+        self.body.addWidget(self.hint)
+
+        self.add_buttons("💾 ثبت", self._save)
+        if self.picker is not None and party:
+            self.picker.set_name(party)
+        self.amount.setFocus()
+        self._party_changed()
+
+    # ------------------------------------------------------------------ کمکی
+    def _party_name(self) -> str:
+        if self.manual or self.picker is None:
+            return ""
+        return self.picker.text()
+
+    def _picked_invoice(self) -> Optional[Dict[str, Any]]:
+        if self.invoice_combo is None:
+            return None
+        data = self.invoice_combo.currentData()
+        return dict(data) if isinstance(data, dict) else None
+
+    def _settle_amount(self) -> int:
+        picked = self._picked_invoice()
+        if picked:
+            return int(picked.get("remaining") or 0)
+        balance = self.store.party_balance(self._party_name())
+        return max(balance, 0) if self.direction == "in" else max(-balance, 0)
+
+    def _fill_full(self) -> None:
+        value = self._settle_amount()
+        if value > 0:
+            self.amount.set_value(value)
+        self._refresh_hint()
+
+    def _party_changed(self, _party: Any = None) -> None:
+        if self.picker is None or self.invoice_combo is None:
+            self._refresh_hint()
+            return
+        name = self.picker.text()
+        if self.direction == "in":
+            invoice_kind = "sell" if self.party_kind != "supplier" else None
+        elif self.party_kind == "customer":
+            invoice_kind = None
+        else:
+            invoice_kind = "buy"
+        invoices = []
+        if invoice_kind is not None and name:
+            from ..core.ptext import normalize
+            needle = normalize(name)
+            invoices = [inv for inv in self.store.list_invoices(kind=invoice_kind, limit=500)
+                        if normalize(inv.get("party") or "") == needle
+                        and int(inv.get("remaining") or 0) > 0]
+        self.invoice_combo.blockSignals(True)
+        self.invoice_combo.clear()
+        self.invoice_combo.addItem("بدون فاکتور", None)
+        for inv in invoices:
+            remaining = int(inv.get("remaining") or 0)
+            text = (f"{inv.get('invoice_no') or inv.get('id')} — مانده "
+                    f"{self.fmt.money(remaining)}")
+            self.invoice_combo.addItem(text, {"id": int(inv["id"]), "remaining": remaining})
+        self.invoice_combo.setCurrentIndex(0)
+        self.invoice_combo.blockSignals(False)
+        self._refresh_hint()
+
+    def _invoice_changed(self, _index: int = 0) -> None:
+        picked = self._picked_invoice()
+        # فقط وقتی مبلغ خالی است ماندهٔ فاکتور پیشنهاد می‌شود.
+        if picked and (self.amount.get_value(0) or 0) <= 0:
+            self.amount.set_value(int(picked.get("remaining") or 0))
+        self._refresh_hint()
+
+    def _refresh_hint(self) -> None:
+        if self.manual:
+            self.hint.setText(
+                f"ماندهٔ فعلی صندوق: {self.fmt.money_t(self.store.cash_balance())}\n"
+                "این مبلغ در دفتر صندوق ثبت می‌شود.")
+            return
+        party = self._party_name()
+        if not party:
+            self.hint.setText("نام طرف حساب را انتخاب یا تایپ کنید.")
+            return
+        balance = self.store.party_balance(party)
+        if balance > 0:
+            status = f"از «{party}» {self.fmt.money_t(balance)} طلب داریم."
+        elif balance < 0:
+            status = f"به «{party}» {self.fmt.money_t(-balance)} بدهکاریم."
+        else:
+            status = f"حساب «{party}» تسویه است."
+        picked = self._picked_invoice()
+        amount = self.amount.get_value(0) or 0
+        extra = ""
+        if picked:
+            extra = (f"\nماندهٔ همین فاکتور: {self.fmt.money_t(picked['remaining'])} — "
+                     "مبلغ بیشتر از مانده پذیرفته نمی‌شود.")
+        elif amount > 0:
+            settle = self._settle_amount()
+            if amount > settle:
+                if self.direction == "in":
+                    extra = (f"\nمبلغ {self.fmt.money_t(amount - settle)} بیشتر از ماندهٔ "
+                             "حساب است و به حسابش بستانکار (اعتبار) می‌شود.")
+                else:
+                    extra = (f"\nمبلغ {self.fmt.money_t(amount - settle)} بیشتر از ماندهٔ "
+                             "حساب است و به بدهی حسابش اضافه می‌شود.")
+            elif amount < settle:
+                extra = (f"\nبخشی از حساب تسویه می‌شود؛ ماندهٔ بعد از این سند "
+                         f"{self.fmt.money_t(settle - amount)}.")
+            else:
+                extra = "\nبا این مبلغ حساب کامل تسویه می‌شود."
+        self.hint.setText(status + extra)
+
+    # ------------------------------------------------------------------ ثبت
+    def _save(self) -> None:
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید.")
+            return
+        amount = self.amount.get_value(0) or 0
+        if amount <= 0:
+            warn(self, "مبلغ نامعتبر", "مبلغ باید بزرگ‌تر از صفر باشد.")
+            self.amount.setFocus()
+            return
+        party = self._party_name()
+        if not self.manual and not party:
+            warn(self, "طرف حساب انتخاب نشده", "نام مشتری یا تأمین‌کننده را وارد کنید.")
+            return
+        invoice = self._picked_invoice()
+        method = "cash"
+        if self.method_combo is not None:
+            method = str(self.method_combo.currentData() or "cash")
+        if self.manual:
+            source = "deposit" if self.direction == "in" else "withdraw"
+        elif self.direction == "in":
+            source = "receive"
+        elif self.party_kind == "customer":
+            source = "pay_customer"
+        else:
+            source = "pay"
+        try:
+            self.result = self.store.add_payment(
+                self.direction, amount, date[0], date[1], date[2], party=party,
+                invoice_id=int(invoice["id"]) if invoice else None, method=method,
+                note=self.note_entry.text().strip(), source=source,
+                party_kind=None if self.manual else self.party_kind)
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.accept()
+
+
+class PaymentEditDialog(BaseDialog):
+    """ویرایش یک گردش دستی صندوق (مبلغ، تاریخ، روش، توضیح)."""
+
+    def __init__(self, parent, store, fmt, payment_id: int):
+        row = store.payment(int(payment_id)) or {}
+        title = f"ویرایش {row.get('source_label') or 'گردش صندوق'}"
+        super().__init__(parent, title, width=560)
+        self.store = store
+        self.fmt = fmt
+        self.payment_id = int(payment_id)
+        self.result = None
+        self.body.addWidget(muted(f"طرف حساب: {row.get('party') or '—'}"))
+        form = QFormLayout()
+        self.date = DateEntry()
+        parts = str(row.get("jdate") or "").split("/")
+        if len(parts) == 3:
+            try:
+                self.date.set(int(parts[0]), int(parts[1]), int(parts[2]))
+            except ValueError:
+                self.date.set_today()
+        form.addRow("تاریخ", self.date)
+        self.amount = MoneyEntry(value=int(row.get("amount") or 0), width=18)
+        form.addRow("مبلغ (تومان)", self.amount)
+        self.method_combo = QComboBox()
+        for key, label in PAYMENT_METHODS.items():
+            self.method_combo.addItem(label, key)
+        self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(row.get("method"))))
+        form.addRow("روش پرداخت", self.method_combo)
+        self.note_entry = QLineEdit(str(row.get("note") or ""))
+        form.addRow("توضیح", self.note_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید.")
+            return
+        try:
+            self.result = self.store.update_payment(
+                self.payment_id, self.amount.get_value(0) or 0, date[0], date[1], date[2],
+                method=str(self.method_combo.currentData() or "cash"),
+                note=self.note_entry.text().strip())
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.accept()
+
+
+class CashRowDialog(BaseDialog):
+    """ویرایش یک ثبت خدمات/هزینه از دفتر صندوق."""
+
+    def __init__(self, parent, store, fmt, entry_id: int):
+        row = store.cash_entry(int(entry_id)) or {}
+        kind = str(row.get("kind") or "expense")
+        super().__init__(parent, "ویرایش " + CASH_KINDS.get(kind, kind), width=560)
+        self.store = store
+        self.fmt = fmt
+        self.entry_id = int(entry_id)
+        self.kind = kind
+        self.result = None
+        form = QFormLayout()
+        self.date = DateEntry()
+        parts = str(row.get("jdate") or "").split("/")
+        if len(parts) == 3:
+            try:
+                self.date.set(int(parts[0]), int(parts[1]), int(parts[2]))
+            except ValueError:
+                self.date.set_today()
+        form.addRow("تاریخ", self.date)
+        self.title_entry = QLineEdit(str(row.get("title") or ""))
+        form.addRow("عنوان", self.title_entry)
+        self.category = QComboBox()
+        self.category.setEditable(True)
+        self.category.addItems(list(categories_for(kind)))
+        self.category.setCurrentText(str(row.get("category") or ""))
+        form.addRow("دسته", self.category)
+        self.amount = MoneyEntry(value=int(row.get("amount") or 0), width=18)
+        form.addRow("مبلغ (تومان)", self.amount)
+        self.received = None
+        if kind == "service":
+            self.received = MoneyEntry(value=int(row.get("cash_amount") or 0), width=18)
+            form.addRow("دریافت نقدی", self.received)
+        self.party_entry = QLineEdit(str(row.get("party") or ""))
+        form.addRow("طرف حساب", self.party_entry)
+        self.note_entry = QLineEdit(str(row.get("note") or ""))
+        form.addRow("توضیح", self.note_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید.")
+            return
+        try:
+            self.result = self.store.update_cash_entry(
+                self.entry_id, self.kind, self.title_entry.text().strip(),
+                self.amount.get_value(0) or 0, date[0], date[1], date[2],
+                category=self.category.currentText().strip(),
+                party=self.party_entry.text().strip(),
+                note=self.note_entry.text().strip(),
+                received=(self.received.get_value(0) if self.received is not None else None))
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.accept()
+
+
+class OpeningDialog(BaseDialog):
+    """موجودی اولیهٔ صندوق."""
+
+    def __init__(self, parent, store, fmt):
+        super().__init__(parent, "موجودی اولیهٔ صندوق", width=480)
+        self.store = store
+        self.fmt = fmt
+        self.result = None
+        form = QFormLayout()
+        self.amount = MoneyEntry(value=int(store.cash_opening() or 0), width=18)
+        form.addRow("موجودی اولیه (تومان)", self.amount)
+        self.note_entry = QLineEdit(str(store.cash_opening_note() or ""))
+        form.addRow("توضیح", self.note_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        try:
+            self.result = self.store.set_cash_opening(self.amount.get_value(0) or 0,
+                                                      self.note_entry.text().strip())
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.accept()
+
+
+# ------------------------------------------------------------------ طرف حساب‌ها
+class PartyFormDialog(BaseDialog):
+    """افزودن یا ویرایش طرف حساب."""
+
+    def __init__(self, parent, store, fmt, party: Optional[Dict[str, Any]] = None):
+        is_new = not party
+        super().__init__(parent, "طرف حساب جدید" if is_new else
+                         f"ویرایش «{party.get('name')}»", width=560)
+        self.store = store
+        self.fmt = fmt
+        self.party = party or {}
+        self.result = None
+        form = QFormLayout()
+        self.name_entry = QLineEdit(str(self.party.get("name") or ""))
+        form.addRow("نام *", self.name_entry)
+        self.kind_combo = QComboBox()
+        for key, label in PARTY_KINDS.items():
+            self.kind_combo.addItem(label, key)
+        self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(
+            self.party.get("kind") or "customer")))
+        form.addRow("نوع", self.kind_combo)
+        self.phone_entry = QLineEdit(str(self.party.get("phone") or ""))
+        form.addRow("تلفن", self.phone_entry)
+        self.group_entry = QLineEdit(str(self.party.get("party_group") or ""))
+        form.addRow("گروه", self.group_entry)
+        self.address_entry = QLineEdit(str(self.party.get("address") or ""))
+        form.addRow("نشانی", self.address_entry)
+        self.opening = MoneyEntry(value=int(self.party.get("opening_balance") or 0), width=16)
+        form.addRow("ماندهٔ اولیه (مثبت = طلب ما)", self.opening)
+        self.note_entry = QLineEdit(str(self.party.get("note") or ""))
+        form.addRow("توضیح", self.note_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        name = self.name_entry.text().strip()
+        if not name:
+            warn(self, "نام خالی است", "نام طرف حساب را وارد کنید.")
+            self.name_entry.setFocus()
+            return
+        try:
+            self.result = self.store.save_party(
+                name, kind=str(self.kind_combo.currentData() or "customer"),
+                phone=self.phone_entry.text().strip(),
+                address=self.address_entry.text().strip(),
+                note=self.note_entry.text().strip(),
+                opening_balance=self.opening.get_value(0) or 0,
+                party_id=self.party.get("id"),
+                party_group=self.group_entry.text().strip())
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.accept()
+
+
+class StatementDialog(BaseDialog):
+    """صورت‌حساب و گردش حساب یک طرف حساب با چاپ و خروجی CSV."""
+
+    def __init__(self, parent, store, fmt, party_name: str):
+        super().__init__(parent, f"صورت‌حساب — {party_name}", width=1080, height=640)
+        self.store = store
+        self.fmt = fmt
+        self.party_name = party_name
+        self.statement: Dict[str, Any] = {}
+        self.body.addWidget(muted(f"طرف حساب: {party_name}"))
+        self.summary = muted("")
+        self.body.addWidget(self.summary)
+        self.tree = table(["تاریخ", "نوع", "شرح", "بدهکار (طلب ما)",
+                           "بستانکار (بدهی ما)", "توضیح"])
+        self.body.addWidget(self.tree, 1)
+        actions = QHBoxLayout()
+        print_btn = QPushButton("🖨 چاپ")
+        print_btn.clicked.connect(self.print_statement)
+        actions.addWidget(print_btn)
+        csv_btn = QPushButton("📄 خروجی CSV")
+        csv_btn.clicked.connect(self.export_csv)
+        actions.addWidget(csv_btn)
+        actions.addStretch(1)
+        self.body.addLayout(actions)
+        self.add_buttons("بستن", self.accept)
+        self.refresh()
+
+    def refresh(self) -> None:
+        self.statement = self.store.party_ledger(self.party_name) or {}
+        rows = []
+        for row in self.statement.get("rows") or []:
+            rows.append([self.fmt.date(row.get("jdate") or ""),
+                         str(row.get("kind_label") or ""),
+                         str(row.get("title") or ""),
+                         self.fmt.money(row.get("debit") or 0),
+                         self.fmt.money(row.get("credit") or 0),
+                         str(row.get("note") or "")])
+        fill_table(self.tree, rows)
+        closing = int(self.statement.get("closing") or 0)
+        self.summary.setText(
+            f"ماندهٔ قبل از بازه: {self.fmt.money_t(self.statement.get('opening') or 0)}"
+            f"   •   جمع بدهکار: {self.fmt.money_t(self.statement.get('debit_total') or 0)}"
+            f"   •   جمع بستانکار: {self.fmt.money_t(self.statement.get('credit_total') or 0)}"
+            f"   •   {printing.statement_status_text(self.party_name, closing, self.fmt)}")
+
+    def print_statement(self) -> None:
+        try:
+            printing.print_statement(self.statement, self.store, self.fmt)
+        except Exception as exc:  # noqa: BLE001 - چاپ نباید پنجره را ببندد
+            error(self, "چاپ ممکن نشد", str(exc))
+
+    def export_csv(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "ذخیرهٔ صورت‌حساب",
+                                              f"صورت‌حساب-{self.party_name}.csv",
+                                              "CSV (*.csv)")
+        if not path:
+            return
+        try:
+            self.store.export_statement_csv(path, self.statement)
+        except OSError as exc:
+            error(self, "خروجی گرفته نشد", str(exc))
+            return
+        info(self, "خروجی آماده شد", f"فایل ذخیره شد:\n{path}")
+
+
+# ---------------------------------------------------------------------- چک‌ها
+class ChequeDialog(BaseDialog):
+    """ثبت یا ویرایش چک دریافتی/پرداختی."""
+
+    def __init__(self, parent, store, fmt, cheque: Optional[Dict[str, Any]] = None):
+        is_new = not cheque
+        super().__init__(parent, "چک جدید" if is_new else "ویرایش چک", width=560)
+        self.store = store
+        self.fmt = fmt
+        self.cheque = cheque or {}
+        self.result = None
+        form = QFormLayout()
+        self.direction_combo = QComboBox()
+        self.direction_combo.addItem("دریافتی (از مشتری)", "in")
+        self.direction_combo.addItem("پرداختی (به تأمین‌کننده)", "out")
+        self.direction_combo.setCurrentIndex(
+            0 if (self.cheque.get("direction") or "in") == "in" else 1)
+        form.addRow("نوع چک", self.direction_combo)
+        self.amount = MoneyEntry(value=int(self.cheque.get("amount") or 0), width=18)
+        form.addRow("مبلغ (تومان) *", self.amount)
+        self.due = DateEntry()
+        parts = str(self.cheque.get("jdate") or "").split("/")
+        if len(parts) == 3:
+            try:
+                self.due.set(int(parts[0]), int(parts[1]), int(parts[2]))
+            except ValueError:
+                self.due.set_today()
+        form.addRow("سررسید", self.due)
+        self.party_picker = PartyPicker(self, store=store, kind=None)
+        self.party_picker.set_name(str(self.cheque.get("party") or ""))
+        form.addRow("طرف حساب", self.party_picker)
+        self.bank_entry = QLineEdit(str(self.cheque.get("bank") or ""))
+        form.addRow("بانک", self.bank_entry)
+        self.serial_entry = QLineEdit(str(self.cheque.get("serial") or ""))
+        form.addRow("شمارهٔ چک", self.serial_entry)
+        self.note_entry = QLineEdit(str(self.cheque.get("note") or ""))
+        form.addRow("توضیح", self.note_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        date = self.due.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "سررسید را به شکل 1405/07/22 وارد کنید.")
+            return
+        try:
+            if self.cheque.get("id"):
+                self.result = self.store.update_cheque(
+                    int(self.cheque["id"]), self.amount.get_value(0) or 0,
+                    date[0], date[1], date[2],
+                    party=self.party_picker.text(),
+                    bank=self.bank_entry.text().strip(),
+                    serial=self.serial_entry.text().strip(),
+                    note=self.note_entry.text().strip())
+            else:
+                self.result = self.store.add_cheque(
+                    str(self.direction_combo.currentData() or "in"),
+                    self.amount.get_value(0) or 0, date[0], date[1], date[2],
+                    party=self.party_picker.text(),
+                    bank=self.bank_entry.text().strip(),
+                    serial=self.serial_entry.text().strip(),
+                    note=self.note_entry.text().strip())
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.accept()
+
+
+# ------------------------------------------------------------------- برگشت کالا
+class ReturnDialog(BaseDialog):
+    """ثبت برگشت از فروش/خرید بر اساس یک فاکتور، با تسویهٔ نقدی اختیاری."""
+
+    def __init__(self, parent, store, fmt):
+        super().__init__(parent, "ثبت برگشت کالا", width=940, height=620)
+        self.store = store
+        self.fmt = fmt
+        self.result = None
+        self._lines: List[Dict[str, Any]] = []
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("نوع:"))
+        self.kind_combo = QComboBox()
+        for key, label in RETURN_KINDS.items():
+            self.kind_combo.addItem(label, key)
+        self.kind_combo.currentIndexChanged.connect(self._load_invoices)
+        top.addWidget(self.kind_combo)
+        top.addWidget(QLabel("فاکتور:"))
+        self.invoice_combo = QComboBox()
+        self.invoice_combo.currentIndexChanged.connect(self._load_lines)
+        top.addWidget(self.invoice_combo, 1)
+        top.addWidget(QLabel("تاریخ:"))
+        self.date = DateEntry()
+        top.addWidget(self.date)
+        self.body.addLayout(top)
+
+        self.party_label = muted("طرف حساب: —")
+        self.body.addWidget(self.party_label)
+        self.tree = QTableWidget(0, 4)
+        self.tree.setHorizontalHeaderLabels(["کالا", "تعداد فاکتور", "تعداد برگشتی", "قیمت واحد"])
+        self.tree.setLayoutDirection(Qt.RightToLeft)
+        self.tree.verticalHeader().setVisible(False)
+        self.body.addWidget(self.tree, 1)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(QLabel("تسویهٔ نقدی (تومان):"))
+        self.refund = MoneyEntry(value=0, width=18)
+        bottom.addWidget(self.refund)
+        bottom.addWidget(muted("اگر پولی همان لحظه پس داده/دریافت شود."))
+        bottom.addStretch(1)
+        self.body.addLayout(bottom)
+        self.body.addWidget(muted("توضیح:"))
+        self.note_entry = QLineEdit("")
+        self.body.addWidget(self.note_entry)
+        self.add_buttons("💾 ثبت برگشت", self._save)
+
+        self._load_invoices()
+
+    def _kind(self) -> str:
+        return str(self.kind_combo.currentData() or "sell_return")
+
+    def _invoice_kind(self) -> str:
+        return "sell" if self._kind() == "sell_return" else "buy"
+
+    def _load_invoices(self, *_args) -> None:
+        invoices = self.store.list_invoices(kind=self._invoice_kind(), limit=300)
+        self.invoice_combo.blockSignals(True)
+        self.invoice_combo.clear()
+        for inv in invoices:
+            text = (f"{inv.get('invoice_no') or inv.get('id')} — "
+                    f"{self.fmt.date(inv.get('jdate') or '')} — "
+                    f"{inv.get('party') or '—'} — {self.fmt.money(inv.get('total') or 0)}")
+            self.invoice_combo.addItem(text, int(inv["id"]))
+        self.invoice_combo.blockSignals(False)
+        self._load_lines()
+
+    def _load_lines(self, *_args) -> None:
+        self._lines = []
+        invoice_id = self.invoice_combo.currentData()
+        self.tree.setRowCount(0)
+        if not invoice_id:
+            self.party_label.setText("طرف حساب: —")
+            return
+        invoice = self.store.invoice(int(invoice_id)) or {}
+        self.party_label.setText(f"طرف حساب: {invoice.get('party') or '—'}")
+        for line in self.store.invoice_lines(int(invoice_id)):
+            self._lines.append(dict(line))
+        self.tree.setRowCount(len(self._lines))
+        for i, line in enumerate(self._lines):
+            name_item = QTableWidgetItem(str(line.get("product_name") or ""))
+            qty_item = QTableWidgetItem(self.fmt.qty(line.get("qty") or 0))
+            back = QLineEdit("0")
+            back.setAlignment(Qt.AlignCenter)
+            price_item = QTableWidgetItem(self.fmt.money(line.get("unit_price") or 0))
+            for item in (name_item, qty_item, price_item):
+                item.setTextAlignment(Qt.AlignCenter)
+            self.tree.setItem(i, 0, name_item)
+            self.tree.setItem(i, 1, qty_item)
+            self.tree.setCellWidget(i, 2, back)
+            self.tree.setItem(i, 3, price_item)
+
+    def _items(self) -> List[Dict[str, Any]]:
+        items: List[Dict[str, Any]] = []
+        for i, line in enumerate(self._lines):
+            widget = self.tree.cellWidget(i, 2)
+            try:
+                qty = int((widget.text() if widget else "0") or 0)
+            except ValueError:
+                qty = 0
+            if qty <= 0:
+                continue
+            items.append({"product_id": int(line["product_id"]), "qty": qty,
+                          "unit_price": int(line.get("unit_price") or 0)})
+        return items
+
+    def _save(self) -> None:
+        invoice_id = self.invoice_combo.currentData()
+        if not invoice_id:
+            warn(self, "فاکتور انتخاب نشده", "اول فاکتوری را که برگشت می‌خورد انتخاب کنید.")
+            return
+        items = self._items()
+        if not items:
+            warn(self, "تعداد برگشتی خالی است",
+                 "برای حداقل یک کالا تعداد برگشتی را بزرگ‌تر از صفر بنویسید.")
+            return
+        date = self.date.get()
+        if not date:
+            warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید.")
+            return
+        invoice = self.store.invoice(int(invoice_id)) or {}
+        try:
+            self.result = self.store.add_return(
+                self._kind(), items, date[0], date[1], date[2],
+                party=str(invoice.get("party") or ""),
+                note=self.note_entry.text().strip(),
+                refund=self.refund.get_value(0) or 0,
+                original_invoice_id=int(invoice_id))
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.accept()
+
+
+# -------------------------------------------------------------------- انبارها
+class WarehouseFormDialog(BaseDialog):
+    """افزودن یا ویرایش انبار."""
+
+    def __init__(self, parent, store, fmt, warehouse: Optional[Dict[str, Any]] = None):
+        is_new = not warehouse
+        super().__init__(parent, "انبار جدید" if is_new else
+                         f"ویرایش «{warehouse.get('name')}»", width=520)
+        self.store = store
+        self.fmt = fmt
+        self.warehouse = warehouse or {}
+        self.result = None
+        form = QFormLayout()
+        self.name_entry = QLineEdit(str(self.warehouse.get("name") or ""))
+        form.addRow("نام انبار *", self.name_entry)
+        self.note_entry = QLineEdit(str(self.warehouse.get("note") or ""))
+        form.addRow("توضیح", self.note_entry)
+        self.default_check = QComboBox()
+        self.default_check.addItem("خیر", False)
+        self.default_check.addItem("بله", True)
+        self.default_check.setCurrentIndex(1 if self.warehouse.get("is_default") else 0)
+        form.addRow("انبار پیش‌فرض", self.default_check)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        name = self.name_entry.text().strip()
+        if not name:
+            warn(self, "نام خالی است", "نام انبار را وارد کنید.")
+            return
+        try:
+            self.result = self.store.save_warehouse(
+                name, note=self.note_entry.text().strip(),
+                wid=self.warehouse.get("id"),
+                set_default=bool(self.default_check.currentData()))
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.accept()
+
+
+class TransferDialog(BaseDialog):
+    """انتقال کالا از یک انبار به انبار دیگر."""
+
+    def __init__(self, parent, store, fmt, warehouse_id: Optional[int] = None,
+                 product_id: Optional[int] = None):
+        super().__init__(parent, "انتقال کالا بین انبارها", width=620)
+        self.store = store
+        self.fmt = fmt
+        self.result = None
+        warehouses = store.warehouses()
+        form = QFormLayout()
+        self.product_combo = QComboBox()
+        self.product_combo.setEditable(True)
+        self.product_combo.setInsertPolicy(QComboBox.NoInsert)
+        for product in store.products():
+            if not product.get("archived"):
+                self.product_combo.addItem(str(product["name"]), int(product["id"]))
+        if product_id:
+            index = self.product_combo.findData(int(product_id))
+            if index >= 0:
+                self.product_combo.setCurrentIndex(index)
+        form.addRow("کالا *", self.product_combo)
+        self.from_combo = QComboBox()
+        for wh in warehouses:
+            self.from_combo.addItem(str(wh["name"]), int(wh["id"]))
+        if warehouse_id:
+            index = self.from_combo.findData(int(warehouse_id))
+            if index >= 0:
+                self.from_combo.setCurrentIndex(index)
+        form.addRow("از انبار", self.from_combo)
+        self.to_combo = QComboBox()
+        for wh in warehouses:
+            self.to_combo.addItem(str(wh["name"]), int(wh["id"]))
+        if self.to_combo.count() > 1:
+            self.to_combo.setCurrentIndex(1)
+        form.addRow("به انبار", self.to_combo)
+        self.qty = QtyEntry(value=1)
+        form.addRow("تعداد", self.qty)
+        self.date = DateEntry()
+        form.addRow("تاریخ", self.date)
+        self.note_entry = QLineEdit("")
+        form.addRow("توضیح", self.note_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 انتقال", self._save)
+
+    def _save(self) -> None:
+        product_id = self.product_combo.currentData()
+        if not product_id:
+            warn(self, "کالا انتخاب نشده", "کالای مورد نظر را از فهرست انتخاب کنید.")
+            return
+        if self.from_combo.currentData() == self.to_combo.currentData():
+            warn(self, "انبارها یکسان‌اند", "انبار مبدأ و مقصد باید متفاوت باشند.")
+            return
+        qty = self.qty.get_value(0) or 0
+        if qty <= 0:
+            warn(self, "تعداد نامعتبر", "تعداد باید بزرگ‌تر از صفر باشد.")
+            return
+        date = self.date.get() or jalali.today()
+        try:
+            self.result = self.store.transfer_stock(
+                int(product_id), int(self.from_combo.currentData()),
+                int(self.to_combo.currentData()), qty, date[0], date[1], date[2],
+                note=self.note_entry.text().strip())
+        except StoreError as exc:
+            error(self, "انتقال انجام نشد", str(exc))
+            return
+        self.accept()
+
+
+class AgingDialog(BaseDialog):
+    """گزارش موجودی راکد (کالاهایی که مدت‌ها گردشی نداشته‌اند)."""
+
+    def __init__(self, parent, store, fmt, warehouse_id: Optional[int] = None):
+        super().__init__(parent, "موجودی راکد", width=900, height=560)
+        self.store = store
+        self.fmt = fmt
+        top = QHBoxLayout()
+        top.addWidget(QLabel("بدون گردش بیش از (روز):"))
+        self.days = QSpinBox()
+        self.days.setRange(1, 3650)
+        self.days.setValue(90)
+        self.days.valueChanged.connect(self.refresh)
+        top.addWidget(self.days)
+        top.addWidget(QLabel("انبار:"))
+        self.warehouse_combo = QComboBox()
+        self.warehouse_combo.addItem("همهٔ انبارها", None)
+        for wh in store.warehouses():
+            self.warehouse_combo.addItem(str(wh["name"]), int(wh["id"]))
+        if warehouse_id:
+            index = self.warehouse_combo.findData(int(warehouse_id))
+            if index >= 0:
+                self.warehouse_combo.setCurrentIndex(index)
+        self.warehouse_combo.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.warehouse_combo)
+        top.addStretch(1)
+        self.body.addLayout(top)
+        self.tree = table(["کالا", "انبار", "موجودی", "ارزش", "آخرین گردش", "روز"])
+        self.body.addWidget(self.tree, 1)
+        self.add_buttons("بستن", self.accept)
+        self.refresh()
+
+    def refresh(self) -> None:
+        rows = self.store.aging_report(self.days.value(),
+                                      self.warehouse_combo.currentData())
+        fill_table(self.tree, [
+            [str(r.get("product_name") or r.get("name") or ""),
+             str(r.get("warehouse_name") or r.get("warehouse") or ""),
+             self.fmt.qty(r.get("qty") or r.get("stock") or 0),
+             self.fmt.money(r.get("value") or 0),
+             self.fmt.date(r.get("last_jdate") or r.get("jdate") or ""),
+             self.fmt.qty(r.get("days") or 0)] for r in rows])
+
+
+class UomDialog(BaseDialog):
+    """واحدهای شمارش فرعی یک کالا (مثلاً کارتن = ۱۲ عدد)."""
+
+    def __init__(self, parent, store, fmt, product_id: Optional[int] = None):
+        super().__init__(parent, "واحدهای فرعی کالا", width=620)
+        self.store = store
+        self.fmt = fmt
+        form = QFormLayout()
+        self.product_combo = QComboBox()
+        self.product_combo.setEditable(True)
+        self.product_combo.setInsertPolicy(QComboBox.NoInsert)
+        for product in store.products():
+            if not product.get("archived"):
+                self.product_combo.addItem(str(product["name"]), int(product["id"]))
+        if product_id:
+            index = self.product_combo.findData(int(product_id))
+            if index >= 0:
+                self.product_combo.setCurrentIndex(index)
+        self.product_combo.currentIndexChanged.connect(self.refresh)
+        form.addRow("کالا", self.product_combo)
+        self.unit_combo = QComboBox()
+        self.unit_combo.setEditable(True)
+        for unit in store.uoms():
+            self.unit_combo.addItem(str(unit["name"]))
+        form.addRow("واحد", self.unit_combo)
+        self.factor = MoneyEntry(value=1, width=8)
+        form.addRow("ضریب به واحد پایه", self.factor)
+        self.body.addLayout(form)
+        add = primary_btn("➕ افزودن واحد")
+        add.clicked.connect(self._add)
+        self.body.addWidget(add)
+        self.tree = table(["واحد", "ضریب"])
+        self.body.addWidget(self.tree, 1)
+        buttons = QHBoxLayout()
+        delete = QPushButton("🗑 حذف واحد انتخاب‌شده")
+        delete.clicked.connect(self._delete)
+        buttons.addWidget(delete)
+        buttons.addStretch(1)
+        self.body.addLayout(buttons)
+        self.add_buttons("بستن", self.accept)
+        self.refresh()
+
+    def _product_id(self) -> Optional[int]:
+        data = self.product_combo.currentData()
+        return int(data) if data else None
+
+    def refresh(self) -> None:
+        pid = self._product_id()
+        rows = []
+        self._ids: List[int] = []
+        if pid:
+            for row in self.store.product_uoms(int(pid)):
+                rows.append([str(row.get("name") or ""), self.fmt.qty(row.get("factor") or 0)])
+                self._ids.append(int(row["id"]))
+        fill_table(self.tree, rows)
+        for i, uid in enumerate(self._ids):
+            cell = self.tree.item(i, 0)
+            if cell is not None:
+                cell.setData(Qt.UserRole, uid)
+
+    def _add(self) -> None:
+        pid = self._product_id()
+        if not pid:
+            warn(self, "کالا انتخاب نشده", "اول کالا را انتخاب کنید.")
+            return
+        name = self.unit_combo.currentText().strip()
+        if not name:
+            warn(self, "واحد خالی است", "نام واحد را بنویسید.")
+            return
+        try:
+            self.store.set_product_uom(int(pid), name, self.factor.get_value(1) or 1)
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.refresh()
+
+    def _delete(self) -> None:
+        pid = self._product_id()
+        uid = selected_id(self.tree)
+        if not pid or uid is None:
+            warn(self, "انتخاب نشده", "اول یک واحد را از فهرست انتخاب کنید.")
+            return
+        self.store.delete_product_uom(int(pid), int(uid))
+        self.refresh()
+
+
+# --------------------------------------------------------------------- کاربران
+class UserFormDialog(BaseDialog):
+    """افزودن یا ویرایش کاربر (ادمین/کاربر)."""
+
+    def __init__(self, parent, store, fmt, user: Optional[Dict[str, Any]] = None):
+        is_new = not user
+        super().__init__(parent, "کاربر جدید" if is_new else
+                         f"ویرایش «{user.get('username')}»", width=520)
+        self.store = store
+        self.fmt = fmt
+        self.user = user or {}
+        self.result = None
+        form = QFormLayout()
+        self.username_entry = QLineEdit(str(self.user.get("username") or ""))
+        form.addRow("نام کاربری *", self.username_entry)
+        self.name_entry = QLineEdit(str(self.user.get("name") or ""))
+        form.addRow("نام نمایشی", self.name_entry)
+        self.role_combo = QComboBox()
+        self.role_combo.addItem("ادمین", "admin")
+        self.role_combo.addItem("کاربر", "user")
+        self.role_combo.setCurrentIndex(0 if (self.user.get("role") or "admin") == "admin" else 1)
+        self.role_combo.setEnabled((self.user.get("role") or "") != "owner")
+        form.addRow("نقش", self.role_combo)
+        self.password_entry = QLineEdit("")
+        self.password_entry.setEchoMode(QLineEdit.Password)
+        form.addRow("رمز عبور" + ("" if is_new else " (خالی = بدون تغییر)"), self.password_entry)
+        self.body.addLayout(form)
+        self.add_buttons("💾 ذخیره", self._save)
+
+    def _save(self) -> None:
+        username = self.username_entry.text().strip()
+        if not username:
+            warn(self, "نام کاربری خالی", "نام کاربری را وارد کنید.")
+            return
+        password = self.password_entry.text()
+        try:
+            if self.user.get("id"):
+                self.result = self.store.update_user(
+                    int(self.user["id"]), username=username,
+                    name=self.name_entry.text().strip(),
+                    role=None if self.user.get("role") == "owner"
+                    else str(self.role_combo.currentData()))
+                if password:
+                    self.store.set_user_password(int(self.user["id"]), password)
+            else:
+                if not password:
+                    warn(self, "رمز خالی", "برای کاربر جدید رمز عبور لازم است.")
+                    return
+                self.result = self.store.add_user(
+                    username, password, str(self.role_combo.currentData() or "admin"),
+                    self.name_entry.text().strip())
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.accept()
+
+
+# ---------------------------------------------------------------- ماشین‌حساب
+class CalculatorDialog(BaseDialog):
+    """ماشین‌حساب سادهٔ برنامه (عدد صحیح، مناسب تومان)."""
+
+    KEYS = [["C", "⌫", "÷", "×"],
+            ["7", "8", "9", "-"],
+            ["4", "5", "6", "+"],
+            ["1", "2", "3", "="],
+            ["0", "00", "000", ""]]
+
+    def __init__(self, parent=None):
+        super().__init__(parent, "ماشین‌حساب", width=320)
+        self.result = 0
+        self._entry = ""
+        self._acc: Optional[int] = None
+        self._op: Optional[str] = None
+        self.display = QLabel("0")
+        self.display.setObjectName("cardTitle")
+        self.display.setAlignment(Qt.AlignCenter)
+        self.display.setMinimumHeight(48)
+        self.body.addWidget(self.display)
+        grid = QGridLayout()
+        for r, row in enumerate(self.KEYS):
+            for c, key in enumerate(row):
+                if not key:
+                    continue
+                button = QPushButton(key)
+                button.setMinimumHeight(42)
+                if key in ("=",):
+                    button.setObjectName("primary")
+                button.clicked.connect(lambda _checked=False, k=key: self.press(k))
+                grid.addWidget(button, r, c)
+        self.body.addLayout(grid)
+        self.add_buttons("بستن", self.accept)
+
+    def press(self, key: str) -> None:
+        if key == "C":
+            self._entry, self._acc, self._op, self.result = "", None, None, 0
+        elif key == "⌫":
+            self._entry = self._entry[:-1]
+        elif key in ("+", "-", "×", "÷"):
+            self._apply()
+            self._op = key
+            self._acc = self._value()
+            self._entry = ""
+        elif key == "=":
+            self._apply()
+            self._op = None
+            self._acc = None
+            self._entry = str(self.result)
+        else:
+            self._entry += key
+        self.display.setText(self._format())
+
+    def _value(self) -> int:
+        try:
+            return int(self._entry or 0)
+        except ValueError:
+            return 0
+
+    def _apply(self) -> None:
+        if self._op is None or self._acc is None:
+            self.result = self._value()
+            return
+        current = self._value()
+        if self._op == "+":
+            self.result = self._acc + current
+        elif self._op == "-":
+            self.result = self._acc - current
+        elif self._op == "×":
+            self.result = self._acc * current
+        elif self._op == "÷":
+            self.result = int(self._acc / current) if current else self._acc
+        self._acc = self.result
+
+    def _format(self) -> str:
+        if self._op is not None and not self._entry:
+            return f"{self._acc:,}" if self._acc is not None else "0"
+        return self._entry or "0"
+
+
+__all__ = [
+    "BaseDialog", "PaymentDialog", "PaymentEditDialog", "CashRowDialog", "OpeningDialog",
+    "PartyFormDialog", "StatementDialog", "ChequeDialog", "ReturnDialog",
+    "WarehouseFormDialog", "TransferDialog", "AgingDialog", "UomDialog",
+    "UserFormDialog", "CalculatorDialog",
+]

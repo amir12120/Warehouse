@@ -3,6 +3,7 @@
 اجرا:
     python main.py                    اجرای معمولی (اگر رمز گذاشته شده باشد، اول رمز)
     python main.py --selftest         آزمون خودکار همهٔ صفحه‌ها (نیاز به محیط گرافیکی)
+    python main.py --selftest-qt      آزمون خودکار صفحه‌های Qt (بدون نیاز به نمایشگر، offscreen)
     python main.py --selftest-core    آزمون منطق برنامه بدون رابط گرافیکی
     python main.py --data-dir PATH    ذخیرهٔ اطلاعات در مسیر دلخواه
     python main.py --data-info        گزارش وضعیت فایل اطلاعات (بدون تغییر)
@@ -61,6 +62,12 @@ def _emit(text: str):
     """
     try:
         if sys.stdout is not None:
+            # کنسول ویندوز گاهی cp1252 است و نوشتن متن فارسی استثنا می‌دهد؛
+            # با utf-8 و errors=replace هیچ گزارشی گم نمی‌شود.
+            try:
+                sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
             sys.stdout.write(text + "\n")
             sys.stdout.flush()
     except Exception:
@@ -78,11 +85,14 @@ def _emit(text: str):
 def _parse_args(argv):
     """پارامترهای خط فرمان: --data-dir، --selftest، --data-info، --version"""
     options = {"data_dir": None, "selftest": False, "selftest_core": False,
+               "selftest_qt": False,
                "data_info": False, "upgrade_data": False, "version": False,
                "reset_pin": False, "set_pin": None, "check_update": False}
     for index, arg in enumerate(argv):
         if arg == "--selftest-core":
             options["selftest_core"] = True
+        elif arg == "--selftest-qt":
+            options["selftest_qt"] = True
         elif arg == "--selftest":
             options["selftest"] = True
         elif arg == "--data-info":
@@ -1027,6 +1037,171 @@ def run_core_selftest() -> int:
     return _emit_report("آزمون خودکار منطق برنامه (بدون رابط گرافیکی)", checks, crashed)
 
 
+def run_selftest_qt() -> int:
+    """آزمون خودکار صفحه‌های Qt بدون نیاز به نمایشگر (QT_QPA_PLATFORM=offscreen).
+
+    همهٔ صفحه‌ها ساخته و بروزرسانی می‌شوند، سپس مسیرهای اصلی حسابداری از دل
+    همان ویجت‌ها اجرا می‌شوند تا هم منطق و هم اتصال دکمه‌ها آزموده شود.
+    """
+    import tempfile
+
+    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+    checks = []
+    tmp = Path(tempfile.mkdtemp(prefix="amirhesab-qt-selftest-"))
+    app = None
+
+    def _noop(*_args, **_kwargs):
+        return True
+
+    def _check(name: str, ok: bool) -> None:
+        checks.append((name, bool(ok)))
+
+    try:
+        from amirhesab.core import jalali
+        from amirhesab.qt import (app as qt_app_module, tab_cash, tab_cheques,
+                                  tab_dashboard, tab_history, tab_inventory,
+                                  tab_parties, tab_purchase, tab_reports,
+                                  tab_returns, tab_sale, tab_settings, tab_till,
+                                  tab_warehouses, dialogs as dialogs_module)
+        from amirhesab.qt.login import ensure_qt_app
+
+        for module in (qt_app_module, dialogs_module, tab_cash, tab_cheques,
+                       tab_dashboard, tab_history, tab_inventory, tab_parties,
+                       tab_purchase, tab_reports, tab_returns, tab_sale,
+                       tab_settings, tab_till, tab_warehouses):
+            for name in ("info", "warn", "error"):
+                setattr(module, name, _noop)
+            setattr(module, "confirm", _noop)
+
+        ensure_qt_app()
+        app = qt_app_module.QtApp(db_path=tmp / "qt-selftest.db", start_hidden=True,
+                                  user={"username": "admin", "name": "مدیر",
+                                        "role": "owner"})
+        store = app.store
+        jy, jm, jd = jalali.today()
+
+        store.add_purchase([
+            {"name": "کلگی 25 وات شرکت اکس", "brand": "شرکت اکس", "category": "کلگی",
+             "qty": 10, "unit_price": 45000},
+            {"name": "باتری آیفون 11", "brand": "اپل", "category": "باتری",
+             "qty": 3, "unit_price": 320000},
+        ], jy, jm, jd, party="پخش تست")
+        _check("ثبت فاکتور خرید", len(store.products()) == 2)
+
+        keys = ("dashboard", "sale", "purchase", "returns", "history", "till",
+                "cash", "cheques", "parties", "inventory", "warehouses",
+                "reports", "settings")
+        built = []
+        for key in keys:
+            app.select_tab(key)
+            tab = app.tabs[key]
+            tab.refresh()
+            built.append(key)
+        _check("ساخت و بروزرسانی همهٔ صفحه‌ها", len(built) == len(keys))
+
+        # --- فروش از راه صفحهٔ فروش
+        sale = app.tabs["sale"]
+        app.select_tab("sale")
+        product = store.find_product("کلگی 25 وات شرکت اکس")
+        sale.party_entry.set_name("مشتری تست")
+        sale.product_entry.set_name(product["name"])
+        sale.qty.set_value(2)
+        sale.price.set_value(60000)
+        sale.add_line()
+        _check("افزودن سطر در فاکتور فروش", len(sale.lines) == 1)
+        sale.paid.set_value(50000)
+        sale.save()
+        _check("ثبت فاکتور فروش از رابط", len(store.list_invoices(kind="sell")) == 1)
+        _check("فروش موجودی انبار را کم کرد",
+               int(store.product(int(product["id"]))["stock"]) == 8)
+
+        # --- پرداخت جزئی: فقط بخشی از حساب تسویه می‌شود
+        before = store.party_balance("مشتری تست")
+        dialog = dialogs_module.PaymentDialog(app.tabs["till"], store, app.fmt,
+                                              direction="in", party="مشتری تست",
+                                              party_kind="customer")
+        dialog.amount.set_value(20000)
+        dialog._save()
+        after = store.party_balance("مشتری تست")
+        _check("پرداخت جزئی فقط بخشی از حساب را تسویه می‌کند",
+               dialog.result is not None and after == before - 20000)
+
+        # --- چک و برگشت و انتقال انبار
+        store.add_cheque("in", 150000, jy, jm, jd, party="مشتری تست",
+                         bank="ملی", serial="1001")
+        cheques = app.tabs["cheques"]
+        cheques.refresh()
+        _check("ثبت چک و نمایش در دفتر چک", len(store.list_cheques()) == 1)
+
+        invoice = store.list_invoices(kind="sell")[0]
+        line = store.invoice_lines(int(invoice["id"]))[0]
+        store.add_return("sell_return",
+                         [{"product_id": int(line["product_id"]), "qty": 1,
+                           "unit_price": int(line["unit_price"])}],
+                         jy, jm, jd, party="مشتری تست", refund=0,
+                         original_invoice_id=int(invoice["id"]))
+        returns_tab = app.tabs["returns"]
+        returns_tab.refresh()
+        _check("ثبت برگشت از فروش و بازگشت کالا به انبار",
+               int(store.product(int(line["product_id"]))["stock"]) == 9)
+
+        second = store.save_warehouse("انبار تست")
+        store.transfer_stock(int(line["product_id"]), store.default_warehouse_id(),
+                             int(second), 1, jy, jm, jd, note="آزمون")
+        warehouse_tab = app.tabs["warehouses"]
+        warehouse_tab.refresh()
+        _check("انتقال کالا بین انبارها",
+               int(store.stock_in_warehouse(int(line["product_id"]), int(second))["qty"]) == 1)
+
+        # --- صندوق، خدمات و طرف حساب‌ها
+        store.add_cash_entry("expense", "هزینهٔ تست", 25000, jy, jm, jd,
+                             category="سایر")
+        for key in ("till", "cash", "parties", "reports", "dashboard", "history"):
+            app.select_tab(key)
+            app.tabs[key].refresh()
+        _check("دفتر صندوق و خدمات بروز می‌شوند", app.tabs["till"].tree.rowCount() >= 1)
+        _check("فهرست طرف حساب‌ها مانده را نشان می‌دهد",
+               app.tabs["parties"].tree.rowCount() >= 2)
+        _check("گزارش ماهانه ساخته می‌شود", app.tabs["reports"].months_tree.rowCount() >= 1)
+
+        # --- تنظیمات: کاربران، پشتیبان و نسخه
+        settings = app.tabs["settings"]
+        settings.refresh()
+        _check("صفحهٔ تنظیمات نسخه را نشان می‌دهد",
+               from_version_in := (__import__("amirhesab").VERSION in settings.update_label.text()))
+        _check("فهرست کاربران در تنظیمات ساخته می‌شود",
+               settings.users_tree.rowCount() >= 1)
+
+        _check("همهٔ محاسبات انبار و حساب‌ها سالم است", store.consistency_check() == [])
+        _check("ماندهٔ صندوق با گردش‌ها می‌خواند",
+               store.cash_balance() == store.cash_summary()["balance"])
+    except Exception:
+        import traceback
+        checks.append(("اجرای آزمون بدون خطا", False))
+        _emit(traceback.format_exc())
+    finally:
+        if app is not None:
+            try:
+                app.on_close()
+            except Exception:
+                pass
+
+    lines = [f"[{'OK' if ok else 'FAIL'}] {name}" for name, ok in checks]
+    failed = [name for name, ok in checks if not ok]
+    total = len(checks)
+    lines.append(f"نتیجه: {total - len(failed)} از {total} بررسی موفق")
+    text = "\n".join(lines)
+    _emit(text)
+    target = os.environ.get("AMIRHESAB_SELFTEST_REPORT")
+    if target:
+        try:
+            Path(target).parent.mkdir(parents=True, exist_ok=True)
+            Path(target).write_text(text + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return 1 if failed else 0
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     options = _parse_args(argv)
@@ -1147,6 +1322,9 @@ def main(argv=None) -> int:
 
     if options["selftest_core"]:
         return run_core_selftest()
+
+    if options["selftest_qt"]:
+        return run_selftest_qt()
 
     _dpi_aware()
     _load_bundled_fonts()   # پیش از ساخته شدن پنجره، تا Tk فونت را ببیند

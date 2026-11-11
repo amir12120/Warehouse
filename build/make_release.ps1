@@ -65,9 +65,12 @@ Write-Host '۳/۸ تست‌های منطق و مهاجرت...' -ForegroundColor 
 if ($LASTEXITCODE -ne 0) { Fail 'تست‌ها رد شدند؛ ساخت متوقف شد.' }
 
 if ($SkipGuiSelftest) {
-    Write-Host '۴/۸ آزمون منطق از سورس (بدون رابط گرافیکی)...' -ForegroundColor Cyan
+    Write-Host '۴/۸ آزمون منطق و صفحه‌های Qt از سورس (بدون نیاز به نمایشگر)...' -ForegroundColor Cyan
     & $python main.py --selftest-core
     if ($LASTEXITCODE -ne 0) { Fail 'آزمون منطق رد شد؛ ساخت متوقف شد.' }
+    $env:QT_QPA_PLATFORM = 'offscreen'
+    & $python main.py --selftest-qt
+    if ($LASTEXITCODE -ne 0) { Fail 'آزمون صفحه‌های Qt رد شد؛ ساخت متوقف شد.' }
 } else {
     Write-Host '۴/۸ آزمون رابط کاربری از سورس...' -ForegroundColor Cyan
     & $python main.py --selftest

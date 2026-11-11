@@ -1,16 +1,18 @@
 # -*- coding: utf-8 -*-
+"""چک‌های دریافتی و پرداختی: ثبت، ویرایش، تغییر وضعیت و یادآوری سررسید."""
 from __future__ import annotations
 
-from PySide6.QtWidgets import (
-    QComboBox, QHBoxLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget,
-)
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QComboBox, QDialog, QHBoxLayout, QLabel, QLineEdit,
+                               QPushButton, QVBoxLayout, QWidget)
 
-from ..core import jalali
 from ..core.services import CHEQUE_STATUSES, StoreError
-from .widgets import (
-    DateEntry, MoneyEntry, card, confirm, error, fill_table, info, primary_btn,
-    selected_id, table, warn,
-)
+from .dialogs import ChequeDialog
+from .widgets import (card, confirm, danger_btn, error, fill_table, info, muted,
+                      primary_btn, selected_id, table, warn)
+
+STATUS_FILTERS = [("همه", None), ("در جریان", "open"), ("وصول شد", "cleared"),
+                  ("برگشتی", "returned"), ("ابطال", "canceled")]
 
 
 class ChequesTab(QWidget):
@@ -20,152 +22,170 @@ class ChequesTab(QWidget):
         self.store = app.store
         self.fmt = app.fmt
         self._data_epoch = None
-        self.editing_id = None
         layout = QVBoxLayout(self)
-        form, fl = card("ثبت چک")
-        row = QHBoxLayout()
-        row.addWidget(QLabel("نوع:"))
-        self.direction = QComboBox()
-        self.direction.addItems(["دریافتی از مشتری", "پرداختی به تأمین‌کننده"])
-        row.addWidget(self.direction)
-        row.addWidget(QLabel("مبلغ:"))
-        self.amount = MoneyEntry(value=0)
-        row.addWidget(self.amount)
-        row.addWidget(QLabel("سررسید:"))
-        self.due = DateEntry()
-        row.addWidget(self.due)
-        fl.addLayout(row)
-        row2 = QHBoxLayout()
-        row2.addWidget(QLabel("طرف حساب:"))
-        self.party = QLineEdit()
-        row2.addWidget(self.party)
-        row2.addWidget(QLabel("بانک:"))
-        self.bank = QLineEdit()
-        row2.addWidget(self.bank)
-        row2.addWidget(QLabel("شمارهٔ چک:"))
-        self.serial = QLineEdit()
-        row2.addWidget(self.serial)
-        fl.addLayout(row2)
-        self.note = QLineEdit()
-        self.note.setPlaceholderText("توضیح")
-        fl.addWidget(self.note)
-        actions = QHBoxLayout()
-        save = primary_btn("➕ ثبت چک")
-        save.clicked.connect(self.save)
-        actions.addWidget(save)
-        clear = QPushButton("پاک کردن فرم")
-        clear.clicked.connect(self.clear_form)
-        actions.addWidget(clear)
-        fl.addLayout(actions)
-        layout.addWidget(form)
 
-        lst, ll = card("دفتر چک‌ها و سررسیدها")
+        head, hl = card("دفتر چک‌ها و سررسیدها")
         bar = QHBoxLayout()
-        bar.addWidget(QLabel("وضعیت:"))
+        add = primary_btn("➕ ثبت چک")
+        add.clicked.connect(self.add_cheque)
+        bar.addWidget(add)
+        edit = QPushButton("✏️ ویرایش")
+        edit.clicked.connect(self.edit_cheque)
+        bar.addWidget(edit)
+        bar.addWidget(muted("وضعیت:"))
         self.filter_status = QComboBox()
-        self.filter_status.addItems(["همه", "در جریان", "وصول شد", "برگشتی", "ابطال"])
+        for label, _key in STATUS_FILTERS:
+            self.filter_status.addItem(label)
         self.filter_status.currentIndexChanged.connect(self.refresh)
         bar.addWidget(self.filter_status)
+        bar.addWidget(muted("جست‌وجو:"))
         self.search = QLineEdit()
-        self.search.setPlaceholderText("جست‌وجو")
         self.search.returnPressed.connect(self.refresh)
-        bar.addWidget(self.search)
-        ll.addLayout(bar)
-        self.tree = table(["شماره", "نوع", "طرف حساب", "مبلغ", "سررسید", "وضعیت", "بانک"])
-        ll.addWidget(self.tree)
+        bar.addWidget(self.search, 1)
+        show = QPushButton("🔍 نمایش")
+        show.clicked.connect(self.refresh)
+        bar.addWidget(show)
+        remind = QPushButton("🔔 یادآوری سررسید")
+        remind.clicked.connect(self.show_reminders)
+        bar.addWidget(remind)
+        hl.addLayout(bar)
+
         bar2 = QHBoxLayout()
-        for text, st in (("✅ وصول شد", "cleared"), ("↩️ برگشتی", "returned"),
-                         ("ابطال", "canceled"), ("در جریان", "open")):
-            b = QPushButton(text)
-            b.clicked.connect(lambda checked=False, s=st: self.set_status(s))
-            bar2.addWidget(b)
-        delete = QPushButton("حذف")
+        for text, status in (("✅ وصول شد", "cleared"), ("↩️ برگشتی", "returned"),
+                             ("⏳ برگرداندن به در جریان", "open"),
+                             ("⛔ ابطال", "canceled")):
+            button = QPushButton(text)
+            button.clicked.connect(lambda checked=False, s=status: self.set_status(s))
+            bar2.addWidget(button)
+        delete = danger_btn("🗑 حذف")
         delete.clicked.connect(self.delete)
         bar2.addWidget(delete)
-        ll.addLayout(bar2)
-        layout.addWidget(lst, 1)
+        bar2.addStretch(1)
+        hl.addLayout(bar2)
+        layout.addWidget(head)
+
+        body_card, body = card("")
+        self.tree = table(["شمارهٔ چک", "نوع", "طرف حساب", "مبلغ", "سررسید",
+                           "وضعیت", "بانک", "توضیح"])
+        self.tree.doubleClicked.connect(self.edit_cheque)
+        body.addWidget(self.tree)
+        self.summary = muted("")
+        body.addWidget(self.summary)
+        layout.addWidget(body_card, 1)
         self.refresh()
 
-    def clear_form(self):
-        self.editing_id = None
-        self.amount.set_value(0)
-        self.party.clear()
-        self.bank.clear()
-        self.serial.clear()
-        self.note.clear()
-        self.due.set_today()
-
-    def save(self):
-        d = self.due.get()
-        if not d:
-            warn(self, "تاریخ", "سررسید را وارد کنید.")
-            return
-        direction = "in" if self.direction.currentIndex() == 0 else "out"
-        try:
-            if self.editing_id:
-                self.store.update_cheque(
-                    self.editing_id, direction, self.amount.get_value(0),
-                    d[0], d[1], d[2], self.party.text(), self.bank.text(),
-                    self.serial.text(), self.note.text())
-            else:
-                self.store.add_cheque(
-                    direction, self.amount.get_value(0), d[0], d[1], d[2],
-                    self.party.text(), self.bank.text(), self.serial.text(),
-                    self.note.text())
-        except StoreError as exc:
-            error(self, "ثبت نشد", str(exc))
-            return
-        self.clear_form()
-        self.app.refresh_all()
-        info(self, "ثبت شد", "چک ذخیره شد.")
+    # ------------------------------------------------------------------ کارها
+    def add_cheque(self) -> None:
+        if ChequeDialog(self, self.store, self.fmt).exec():
+            self.refresh()
+            self.app.refresh_all()
+            info(self, "ثبت شد", "چک ثبت شد.")
 
     def _current(self):
         cid = selected_id(self.tree)
-        return self.store.cheque(int(cid)) if cid else None
+        if cid is None:
+            warn(self, "انتخاب نشده", "اول یک چک را از فهرست انتخاب کنید.")
+            return None
+        return self.store.cheque(int(cid))
 
-    def set_status(self, status):
-        ch = self._current()
-        if not ch:
-            warn(self, "انتخاب نشده", "یک چک را انتخاب کنید.")
+    def edit_cheque(self) -> None:
+        cheque = self._current()
+        if not cheque:
+            return
+        if ChequeDialog(self, self.store, self.fmt, cheque).exec():
+            self.refresh()
+            self.app.refresh_all()
+
+    def set_status(self, status: str) -> None:
+        cheque = self._current()
+        if not cheque:
+            return
+        label = CHEQUE_STATUSES.get(status, status)
+        if not confirm(self, "تغییر وضعیت", f"وضعیت چک به «{label}» تغییر کند؟"):
             return
         try:
-            self.store.set_cheque_status(int(ch["id"]), status)
+            self.store.set_cheque_status(int(cheque["id"]), status)
         except StoreError as exc:
             error(self, "تغییر وضعیت نشد", str(exc))
             return
+        self.refresh()
         self.app.refresh_all()
-        info(self, "وضعیت", f"وضعیت به «{CHEQUE_STATUSES.get(status, status)}» تغییر کرد.")
+        info(self, "تغییر کرد", f"وضعیت چک «{label}» شد.")
 
-    def delete(self):
-        ch = self._current()
-        if not ch:
+    def delete(self) -> None:
+        cheque = self._current()
+        if not cheque:
             return
-        if not confirm(self, "حذف", "این چک حذف شود؟"):
+        if not confirm(self, "حذف چک", "این چک برای همیشه حذف شود؟", danger=True):
             return
         try:
-            self.store.delete_cheque(int(ch["id"]))
+            self.store.delete_cheque(int(cheque["id"]))
         except StoreError as exc:
             error(self, "حذف نشد", str(exc))
             return
+        self.refresh()
         self.app.refresh_all()
 
-    def refresh(self):
-        status_map = {1: "open", 2: "cleared", 3: "returned", 4: "canceled"}
-        status = status_map.get(self.filter_status.currentIndex())
+    def show_reminders(self) -> None:
+        rows = self.store.cheque_reminders(30)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("چک‌های نزدیک سررسید (۳۰ روز)")
+        dialog.setLayoutDirection(Qt.RightToLeft)
+        dialog.resize(820, 480)
+        box = QVBoxLayout(dialog)
+        box.addWidget(QLabel("چک‌های در جریان که سررسیدشان گذشته یا نزدیک است:"))
+        widget = table(["سررسید", "شماره", "طرف حساب", "مبلغ", "بانک", "وضعیت سررسید"])
+        fill_table(widget, [[self.fmt.date(r.get("jdate") or ""),
+                             str(r.get("serial") or "—"),
+                             str(r.get("party") or "—"),
+                             self.fmt.money(r.get("amount") or 0),
+                             str(r.get("bank") or "—"),
+                             str(r.get("due_label") or "")] for r in rows])
+        box.addWidget(widget, 1)
+        close = primary_btn("بستن")
+        close.clicked.connect(dialog.accept)
+        box.addWidget(close)
+        dialog.exec()
+
+    # ------------------------------------------------------------------ نمایش
+    def refresh(self) -> None:
+        index = max(0, self.filter_status.currentIndex())
+        status = STATUS_FILTERS[index][1]
         try:
-            chs = self.store.list_cheques(status=status, text=self.search.text().strip())
+            cheques = self.store.list_cheques(status=status,
+                                              text=self.search.text().strip())
         except Exception:
-            chs = []
+            cheques = []
         rows, ids = [], []
-        for c in chs:
-            ids.append(c.get("id"))
+        total_in = total_out = 0
+        open_in = open_out = 0
+        for cheque in cheques:
+            ids.append(cheque.get("id"))
+            amount = int(cheque.get("amount") or 0)
+            direction = cheque.get("direction") or "in"
+            if direction == "in":
+                total_in += amount
+            else:
+                total_out += amount
+            if (cheque.get("status") or "open") == "open":
+                if direction == "in":
+                    open_in += amount
+                else:
+                    open_out += amount
             rows.append([
-                c.get("serial") or "—",
-                c.get("direction_label") or ("دریافتی" if c.get("direction") == "in" else "پرداختی"),
-                c.get("party", ""),
-                self.fmt.money(c.get("amount", 0)),
-                c.get("jdate") or "",
-                c.get("status_label") or CHEQUE_STATUSES.get(c.get("status"), ""),
-                c.get("bank") or "—",
+                str(cheque.get("serial") or "—"),
+                "دریافتی" if direction == "in" else "پرداختی",
+                str(cheque.get("party") or "—"),
+                self.fmt.money(amount),
+                self.fmt.date(cheque.get("jdate") or ""),
+                CHEQUE_STATUSES.get(cheque.get("status"), str(cheque.get("status") or "")),
+                str(cheque.get("bank") or "—"),
+                str(cheque.get("note") or ""),
             ])
         fill_table(self.tree, rows, ids)
+        self.summary.setText(
+            f"تعداد: {self.fmt.qty(len(cheques))}   •   "
+            f"جمع دریافتی: {self.fmt.money_t(total_in)}   •   "
+            f"جمع پرداختی: {self.fmt.money_t(total_out)}   •   "
+            f"در جریان (دریافتی): {self.fmt.money_t(open_in)}   •   "
+            f"در جریان (پرداختی): {self.fmt.money_t(open_out)}")

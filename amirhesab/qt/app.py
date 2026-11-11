@@ -121,6 +121,8 @@ class QtApp:
         theme.set_scale(saved_scale)
 
         self.app = QApplication.instance() or QApplication(sys.argv)
+        # راست‌به‌چپ در سطح کل برنامه: همهٔ پنجره‌ها، فهرست‌ها و جداول فارسی
+        self.app.setLayoutDirection(Qt.RightToLeft)
         self.root = QMainWindow()
         self.root.setWindowTitle(APP_NAME)
         self.root.setLayoutDirection(Qt.RightToLeft)
@@ -265,10 +267,9 @@ class QtApp:
                 if k == key:
                     active = gk
         for gk, w in self.nav_widgets.items():
-            if gk == active:
-                w.setStyleSheet("background:#2563eb;color:white;")
-            else:
-                w.setStyleSheet("")
+            w.setObjectName("navActive" if gk == active else "nav")
+            w.style().unpolish(w)
+            w.style().polish(w)
         tab = self.tabs.get(key)
         if tab is not None:
             if getattr(tab, "_data_epoch", None) != self._data_epoch:

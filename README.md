@@ -385,8 +385,10 @@ executable and the zip name.
 
 The suite covers invoices, stock, migrations, search, parties, the cash box,
 RTL/bidi handling, the sales customer picker, printing and the UI navigation.
-`main.py --selftest` runs the same checks against a real window (used by the
-build script), and `main.py --selftest-core` does it without a display.
+`main.py --selftest` runs the legacy Tk checks against a real window,
+`main.py --selftest-qt` builds every Qt page offscreen and exercises purchase,
+sale, partial payment, cheque, return and warehouse transfer (used by the build
+script), and `main.py --selftest-core` does the logic checks without a display.
 
 Regenerate the documentation screenshots with sample data:
 
@@ -400,7 +402,8 @@ Regenerate the documentation screenshots with sample data:
 amirhesab/__init__.py        app name and VERSION
 amirhesab/core/              database, services (business rules), jalali dates,
                              text normalisation/search, printing, updater
-amirhesab/ui/                Tk interface: app shell, pages, widgets, theme, rtl
+amirhesab/qt/                PySide6/Qt interface: app shell, pages, shared dialogs, QSS
+amirhesab/ui/                legacy Tk interface (kept for the old selftest), theme, rtl
 main.py                      entry point (GUI, selftests, --reset-pin, --version)
 installer/                   install/uninstall/reset-PIN scripts and guides
 build/                       PyInstaller spec and the release build script

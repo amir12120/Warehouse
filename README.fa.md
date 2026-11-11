@@ -466,7 +466,8 @@ powershell -ExecutionPolicy Bypass -File build\verify_install.ps1
 
 ```bash
 .venv\Scripts\python.exe main.py
-.venv\Scripts\python.exe main.py --selftest          # آزمون همهٔ صفحه‌ها
+.venv\Scripts\python.exe main.py --selftest          # آزمون همهٔ صفحه‌ها (Tk)
+.venv\Scripts\python.exe main.py --selftest-qt       # آزمون صفحه‌های Qt (بدون نیاز به نمایشگر)
 .venv\Scripts\python.exe main.py --data-dir .\testdata   # اطلاعات در مسیر دلخواه
 .venv\Scripts\python.exe main.py --data-info         # گزارش وضعیت فایل اطلاعات (بی‌خطر)
 .venv\Scripts\python.exe main.py --upgrade-data      # به‌روزرسانی ساختار + پشتیبان
@@ -497,7 +498,12 @@ powershell -ExecutionPolicy Bypass -File build\verify_install.ps1
   مهاجرت دوباره اجرا نمی‌شود، فایل جدیدتر از برنامه رد می‌شود و **اگر مهاجرت خطا بدهد همه‌چیز
   به حالت قبل برمی‌گردد**.
 
-**آزمون رابط کاربری** (`python main.py --selftest`) — برنامه واقعاً باز می‌شود، همهٔ صفحه‌ها ساخته و
+**آزمون رابط Qt** (`python main.py --selftest-qt`) — همهٔ ۱۳ صفحهٔ Qt بدون نیاز به نمایشگر
+(`offscreen`) ساخته و بروزرسانی می‌شوند و مسیرهای خرید، فروش، **پرداخت جزئی**، چک، برگشت کالا،
+انتقال بین انبارها، خدمات و دفتر صندوق با خود ویجت‌ها آزمایش می‌شوند؛ **۱۶ از ۱۶ بررسی موفق**.
+این آزمون در `build/make_release.ps1` هم اجرا می‌شود و اگر رد شود ساخت متوقف می‌شود.
+
+**آزمون رابط کاربری قدیمی** (`python main.py --selftest`) — برنامه واقعاً باز می‌شود، همهٔ صفحه‌ها ساخته و
 بروزرسانی می‌شوند و این مسیرها با خود ویجت‌ها آزمایش می‌شوند: جست‌وجوی «کلگی»، جست‌وجوی «25 وات»،
 انتخاب کالای موجود، ساخت کالای جدید از راه صفحهٔ خرید، فروش و تغییر موجودی، افزودن سود به ماه جاری،
 حذف فاکتور و برگشت موجودی، فیلتر انبار، ثبت/ویرایش/حذف هزینه و خدمت، سود خالص ماه، ستون‌های گزارش ماهانه،

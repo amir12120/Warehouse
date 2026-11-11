@@ -7,7 +7,7 @@ from typing import Any, Iterable, List, Optional, Sequence, Callable
 from PySide6.QtCore import Qt, QTimer, QDate
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
+    QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
     QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QLineEdit,
     QToolButton, QDialog, QGridLayout, QCalendarWidget,
 )
@@ -91,14 +91,149 @@ def error(parent, title: str, text: str) -> None:
     QMessageBox.critical(parent, title, text)
 
 
-def confirm(parent, title: str, text: str) -> bool:
-    return QMessageBox.question(parent, title, text) == QMessageBox.Yes
+def confirm(parent, title: str, text: str, danger: bool = False) -> bool:
+    icon = QMessageBox.Warning if danger else QMessageBox.Question
+    box = QMessageBox(icon, title, text, QMessageBox.Yes | QMessageBox.No, parent)
+    box.setLayoutDirection(Qt.RightToLeft)
+    box.setDefaultButton(QMessageBox.No)
+    return box.exec() == QMessageBox.Yes
 
 
 def primary_btn(text: str) -> QPushButton:
     b = QPushButton(text)
     b.setObjectName("primary")
     return b
+
+
+def danger_btn(text: str) -> QPushButton:
+    b = QPushButton(text)
+    b.setObjectName("danger")
+    return b
+
+
+def muted(text: str = "") -> QLabel:
+    """برچسب کم‌رنگ برای توضیح‌های کنار فرم."""
+    lab = QLabel(text)
+    lab.setObjectName("muted")
+    lab.setWordWrap(True)
+    return lab
+
+
+def row(*widgets, stretch: int = -1) -> QWidget:
+    """یک ردیف افقی راست‌به‌چپ از ویجت‌ها."""
+    host = QWidget()
+    layout = QHBoxLayout(host)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setDirection(QHBoxLayout.RightToLeft)
+    for index, widget in enumerate(widgets):
+        layout.addWidget(widget)
+        if index == stretch:
+            layout.setStretch(index, 1)
+    layout.addStretch(1)
+    return host
+
+
+class PartyPicker(QComboBox):
+    """انتخاب طرف حساب: تایپ بخشی از نام، با فهرست مشتریان/تأمین‌کنندگان."""
+
+    def __init__(self, parent=None, store=None, kind: Optional[str] = None,
+                 on_change=None):
+        super().__init__(parent)
+        self.store = store
+        self.kind = kind
+        self.on_change = on_change
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.NoInsert)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumWidth(240)
+        self.reload(keep=False)
+        self.currentTextChanged.connect(self._changed)
+        self.editTextChanged.connect(self._changed)
+
+    def reload(self, keep: bool = True) -> None:
+        text = self.currentText() if keep else ""
+        names: List[str] = []
+        if self.store is not None:
+            try:
+                names = [str(r["name"]) for r in self.store.party_balances(kind=self.kind)]
+            except Exception:
+                names = []
+        self.blockSignals(True)
+        self.clear()
+        self.addItems(names)
+        self.setCurrentText(text)
+        self.blockSignals(False)
+
+    def text(self) -> str:
+        return self.currentText().strip()
+
+    def set_name(self, name: str) -> None:
+        self.setCurrentText(str(name or ""))
+
+    def _changed(self, *_args) -> None:
+        if self.on_change:
+            self.on_change(self.text())
+
+
+class ProductPicker(QComboBox):
+    """انتخاب کالا: تایپ بخشی از نام، فهرست کالاهای مشابه باز می‌شود."""
+
+    def __init__(self, parent=None, store=None, on_pick=None):
+        super().__init__(parent)
+        self.store = store
+        self.on_pick = on_pick
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.NoInsert)
+        self.setLayoutDirection(Qt.RightToLeft)
+        self.setMinimumWidth(280)
+        self._fill("")
+        self.editTextChanged.connect(self._fill)
+
+    def _fill(self, text: str) -> None:
+        from ..core.ptext import normalize, search_hay
+        self.blockSignals(True)
+        current = self.currentText()
+        self.clear()
+        needle = normalize(str(text or "").strip())
+        if self.store is not None:
+            try:
+                products = [p for p in self.store.products() if not p.get("archived")]
+            except Exception:
+                products = []
+            shown = 0
+            for product in products:
+                if needle:
+                    hay = search_hay(" ".join(str(product.get(key) or "")
+                                              for key in ("name", "brand", "category")))
+                    if needle not in hay:
+                        continue
+                self.addItem(str(product["name"]), int(product["id"]))
+                shown += 1
+                if shown >= 25:
+                    break
+        self.setEditText(current if (self.hasFocus() or text) else "")
+        self.blockSignals(False)
+
+    def reload(self, keep: bool = True) -> None:
+        self._fill("")
+        if not keep:
+            self.setEditText("")
+
+    def text(self) -> str:
+        return self.currentText().strip()
+
+    def set_name(self, name: str) -> None:
+        self.setEditText(str(name or ""))
+
+    def picked(self):
+        """کالای مطابق متن فعلی (یا None اگر کالای تازه است)."""
+        name = self.text()
+        if not name or self.store is None:
+            return None
+        try:
+            return self.store.find_product(name)
+        except Exception:
+            return None
 
 
 class MoneyEntry(QLineEdit):

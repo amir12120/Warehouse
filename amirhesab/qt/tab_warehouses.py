@@ -1,17 +1,13 @@
 # -*- coding: utf-8 -*-
+"""انبارها: مدیریت انبار، انبار پیش‌فرض، انتقال کالا و گزارش موجودی راکد."""
 from __future__ import annotations
 
-from PySide6.QtCore import Qt
-from PySide6.QtWidgets import (
-    QDialog, QFormLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QVBoxLayout, QWidget,
-)
+from PySide6.QtWidgets import (QHBoxLayout, QPushButton, QVBoxLayout, QWidget)
 
 from ..core.services import StoreError
-from .widgets import (
-    QtyEntry, card, confirm, error, fill_table, info, primary_btn, selected_id,
-    table, warn,
-)
+from .dialogs import AgingDialog, TransferDialog, WarehouseFormDialog
+from .widgets import (card, confirm, danger_btn, error, fill_table, info, muted,
+                      primary_btn, selected_id, table, warn)
 
 
 class WarehouseTab(QWidget):
@@ -22,147 +18,168 @@ class WarehouseTab(QWidget):
         self.fmt = app.fmt
         self._data_epoch = None
         layout = QVBoxLayout(self)
-        c, cl = card("انبارها")
+
+        head, hl = card("انبارها")
         bar = QHBoxLayout()
         add = primary_btn("➕ انبار جدید")
-        add.clicked.connect(self.edit)
+        add.clicked.connect(self.add_warehouse)
         bar.addWidget(add)
-        default = QPushButton("انبار پیش‌فرض")
-        default.clicked.connect(self.set_default)
-        bar.addWidget(default)
-        cl.addLayout(bar)
-        self.tree = table(["نام انبار", "توضیح", "موجودی کل", "ارزش", "پیش‌فرض"])
-        cl.addWidget(self.tree)
-        actions = QHBoxLayout()
-        for text, fn in (("ویرایش", self.edit), ("انتقال", self.transfer),
-                         ("حذف", self.delete)):
-            b = QPushButton(text)
-            b.clicked.connect(fn)
-            actions.addWidget(b)
-        cl.addLayout(actions)
-        layout.addWidget(c, 1)
+        for text, handler in (("✏️ ویرایش", self.edit_warehouse),
+                              ("⭐ انبار پیش‌فرض", self.set_default),
+                              ("🔀 انتقال کالا", self.transfer),
+                              ("🗄 آرشیو / بازگرداندن", self.toggle_archive),
+                              ("📉 موجودی راکد", self.aging),
+                              ("🔄 بروزرسانی", self.refresh)):
+            button = QPushButton(text)
+            button.clicked.connect(handler)
+            bar.addWidget(button)
+        delete = danger_btn("🗑 حذف")
+        delete.clicked.connect(self.delete)
+        bar.addWidget(delete)
+        bar.addStretch(1)
+        hl.addLayout(bar)
+        layout.addWidget(head)
+
+        list_card, body = card("وضعیت انبارها")
+        self.tree = table(["نام انبار", "توضیح", "موجودی کل", "ارزش موجودی", "پیش‌فرض"])
+        self.tree.doubleClicked.connect(self.edit_warehouse)
+        body.addWidget(self.tree)
+        self.summary = muted("")
+        body.addWidget(self.summary)
+        layout.addWidget(list_card, 1)
+
+        history_card, hbody = card("آخرین انتقال‌های بین انبارها")
+        self.history_tree = table(["تاریخ", "کالا", "از انبار", "به انبار", "تعداد", "توضیح"])
+        hbody.addWidget(self.history_tree)
+        layout.addWidget(history_card, 1)
         self.refresh()
 
+    # ------------------------------------------------------------------ کمکی
     def _current(self):
         wid = selected_id(self.tree)
-        return self.store.warehouse(int(wid)) if wid else None
+        if wid is None:
+            warn(self, "انتخاب نشده", "اول یک انبار را از فهرست انتخاب کنید.")
+            return None
+        return self.store.warehouse(int(wid))
 
-    def refresh(self):
-        try:
-            rows_src = self.store.warehouse_summary()
-        except Exception:
-            rows_src = self.store.warehouses()
-        default_id = self.store.default_warehouse_id()
-        rows, ids = [], []
-        for w in rows_src:
-            ids.append(w.get("id"))
-            rows.append([
-                w.get("name", ""),
-                w.get("note") or "—",
-                self.fmt.qty(w.get("qty") or w.get("stock") or 0),
-                self.fmt.money(w.get("value") or w.get("stock_value") or 0),
-                "بله" if w.get("id") == default_id else "",
-            ])
-        fill_table(self.tree, rows, ids)
+    # ------------------------------------------------------------------ کارها
+    def add_warehouse(self) -> None:
+        dialog = WarehouseFormDialog(self, self.store, self.fmt)
+        if dialog.exec():
+            self.refresh()
+            self.app.refresh_all()
+            info(self, "ثبت شد", "انبار جدید ثبت شد.")
 
-    def edit(self):
-        wh = self._current() if self.sender() and self.sender().text() == "ویرایش" else None
-        dlg = QDialog(self)
-        dlg.setWindowTitle("انبار")
-        dlg.setLayoutDirection(Qt.RightToLeft)
-        form = QFormLayout(dlg)
-        name = QLineEdit(wh.get("name", "") if wh else "")
-        note = QLineEdit(wh.get("note", "") if wh else "")
-        form.addRow("نام", name)
-        form.addRow("توضیح", note)
-        save = primary_btn("ذخیره")
-        form.addRow(save)
-
-        def _ok():
-            try:
-                self.store.save_warehouse(name.text().strip(), note.text().strip(),
-                                          wid=int(wh["id"]) if wh else None)
-            except StoreError as exc:
-                error(self, "ذخیره نشد", str(exc))
-                return
-            dlg.accept()
+    def edit_warehouse(self) -> None:
+        warehouse = self._current()
+        if not warehouse:
+            return
+        if WarehouseFormDialog(self, self.store, self.fmt, warehouse).exec():
+            self.refresh()
             self.app.refresh_all()
 
-        save.clicked.connect(_ok)
-        dlg.exec()
-
-    def set_default(self):
-        wh = self._current()
-        if not wh:
-            warn(self, "انتخاب نشده", "یک انبار را انتخاب کنید.")
+    def set_default(self) -> None:
+        warehouse = self._current()
+        if not warehouse:
             return
         try:
-            self.store.set_default_warehouse(int(wh["id"]))
+            self.store.set_default_warehouse(int(warehouse["id"]))
         except StoreError as exc:
             error(self, "انجام نشد", str(exc))
             return
+        self.refresh()
         self.app.refresh_all()
+        info(self, "انجام شد", f"«{warehouse.get('name')}» انبار پیش‌فرض شد.")
 
-    def transfer(self):
-        whs = self.store.warehouses()
-        if len(whs) < 2:
-            warn(self, "انتقال", "حداقل دو انبار لازم است.")
+    def transfer(self) -> None:
+        if len(self.store.warehouses()) < 2:
+            warn(self, "انتقال ممکن نیست", "برای انتقال، حداقل دو انبار لازم است.")
             return
-        dlg = QDialog(self)
-        dlg.setWindowTitle("انتقال بین انبارها")
-        dlg.setLayoutDirection(Qt.RightToLeft)
-        form = QFormLayout(dlg)
-        product = QLineEdit()
-        frm = QLineEdit(whs[0]["name"])
-        to = QLineEdit(whs[1]["name"])
-        qty = QtyEntry(value=1)
-        form.addRow("کالا", product)
-        form.addRow("از انبار", frm)
-        form.addRow("به انبار", to)
-        form.addRow("تعداد", qty)
-        go = primary_btn("انتقال")
-        form.addRow(go)
-
-        def _ok():
-            prod = self.store.find_product(product.text().strip())
-            if not prod:
-                warn(self, "کالا", "کالا پیدا نشد.")
-                return
-            src = next((w for w in whs if w["name"] == frm.text().strip()), None)
-            dst = next((w for w in whs if w["name"] == to.text().strip()), None)
-            if not src or not dst:
-                warn(self, "انبار", "نام انبار را درست بنویسید.")
-                return
-            try:
-                self.store.transfer_stock(int(prod["id"]), int(src["id"]),
-                                          int(dst["id"]), qty.get_value(1))
-            except TypeError:
-                try:
-                    self.store.transfer_stock(int(prod["id"]), int(src["id"]),
-                                              to_warehouse_id=int(dst["id"]),
-                                              qty=qty.get_value(1))
-                except StoreError as exc:
-                    error(self, "انتقال نشد", str(exc))
-                    return
-            except StoreError as extra:
-                error(self, "انتقال نشد", str(extra))
-                return
-            dlg.accept()
+        current = self._current_or_none()
+        dialog = TransferDialog(self, self.store, self.fmt,
+                               warehouse_id=int(current["id"]) if current else None)
+        if dialog.exec() and dialog.result:
+            self.refresh()
             self.app.refresh_all()
-            info(self, "انجام شد", "موجودی منتقل شد.")
+            info(self, "انتقال انجام شد", "موجودی بین انبارها منتقل شد.")
 
-        go.clicked.connect(_ok)
-        dlg.exec()
+    def _current_or_none(self):
+        wid = selected_id(self.tree)
+        return self.store.warehouse(int(wid)) if wid else None
 
-    def delete(self):
-        wh = self._current()
-        if not wh:
+    def toggle_archive(self) -> None:
+        warehouse = self._current()
+        if not warehouse:
             return
-        if not confirm(self, "حذف", f"انبار «{wh.get('name')}» حذف شود؟"):
+        archived = not bool(warehouse.get("archived"))
+        action = "آرشیو" if archived else "بازگرداندن به فهرست"
+        if confirm(self, "تأیید", f"انبار «{warehouse.get('name')}» {action} شود؟"):
+            try:
+                self.store.set_warehouse_archived(int(warehouse["id"]), archived)
+            except StoreError as exc:
+                error(self, "انجام نشد", str(exc))
+                return
+            self.refresh()
+            self.app.refresh_all()
+
+    def aging(self) -> None:
+        current = self._current_or_none()
+        AgingDialog(self, self.store, self.fmt,
+                    warehouse_id=int(current["id"]) if current else None).exec()
+
+    def delete(self) -> None:
+        warehouse = self._current()
+        if not warehouse:
+            return
+        if not confirm(self, "حذف انبار",
+                       f"انبار «{warehouse.get('name')}» حذف شود؟", danger=True):
             return
         try:
-            self.store.delete_warehouse(int(wh["id"]))
+            self.store.delete_warehouse(int(warehouse["id"]))
         except StoreError as exc:
             error(self, "حذف نشد", str(exc))
             return
+        self.refresh()
         self.app.refresh_all()
+        info(self, "حذف شد", "انبار حذف شد.")
+
+    # ------------------------------------------------------------------ نمایش
+    def refresh(self) -> None:
+        try:
+            summary_rows = self.store.warehouse_summary()
+        except Exception:
+            summary_rows = []
+        try:
+            default_id = self.store.default_warehouse_id()
+        except Exception:
+            default_id = None
+        rows, ids = [], []
+        total_qty = total_value = 0
+        for item in summary_rows:
+            ids.append(item.get("id"))
+            qty = int(item.get("qty") or item.get("stock") or 0)
+            value = int(item.get("value") or item.get("stock_value") or 0)
+            total_qty += qty
+            total_value += value
+            rows.append([str(item.get("name") or ""),
+                         str(item.get("note") or "—"),
+                         self.fmt.qty(qty),
+                         self.fmt.money(value),
+                         "بله" if item.get("id") == default_id else ""])
+        fill_table(self.tree, rows, ids)
+        self.summary.setText(
+            f"تعداد انبار: {self.fmt.qty(len(rows))}   •   "
+            f"مجموع موجودی: {self.fmt.qty(total_qty)}   •   "
+            f"ارزش کل: {self.fmt.money_t(total_value)}")
+        try:
+            history = self.store.transfer_history()
+        except Exception:
+            history = []
+        fill_table(self.history_tree, [[
+            self.fmt.date(row.get("jdate") or ""),
+            str(row.get("product_name") or row.get("product") or ""),
+            str(row.get("from_name") or row.get("from_warehouse") or ""),
+            str(row.get("to_name") or row.get("to_warehouse") or ""),
+            self.fmt.qty(row.get("qty") or 0),
+            str(row.get("note") or ""),
+        ] for row in history[:80]])
