@@ -18,6 +18,8 @@ class CalculatorDialog(QDialog):
         self.setLayoutDirection(Qt.RightToLeft)
         self.setStyleSheet(qss())
         self.setMinimumWidth(280)
+        # کلیدهای صفحه‌کلید هم کار کنند؛ فوکوس روی خود پنجره می‌ماند.
+        self.setFocusPolicy(Qt.StrongFocus)
         layout = QVBoxLayout(self)
         self.display = QLabel("0")
         self.display.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
@@ -33,6 +35,7 @@ class CalculatorDialog(QDialog):
         ]
         for text, r, c in keys:
             btn = QPushButton(text)
+            btn.setFocusPolicy(Qt.NoFocus)
             if text == "=":
                 btn.setObjectName("primary")
                 grid.addWidget(btn, r, c, 1, 2)
@@ -41,7 +44,38 @@ class CalculatorDialog(QDialog):
             btn.clicked.connect(lambda checked=False, t=text: self._press(t))
         layout.addLayout(grid)
 
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - امضای Qt
+        """ورودی صفحه‌کلید فیزیکی (اعداد فارسی و علائم ریاضی هم پذیرفته می‌شوند)."""
+        key = event.key()
+        text = event.text()
+        if key in (Qt.Key_Return, Qt.Key_Enter, Qt.Key_Equal):
+            self._press("=")
+            return
+        if key == Qt.Key_Backspace:
+            self._press("⌫")
+            return
+        if key in (Qt.Key_Delete, Qt.Key_Escape):
+            self._press("C")
+            return
+        if key == Qt.Key_Percent:
+            self._press("%")
+            return
+        mapping = {"*": "×", "/": "÷", "-": "−", "+": "+",
+                   ".": ".", ",": "."}
+        if text in mapping:
+            self._press(mapping[text])
+            return
+        if text and text in "0123456789":
+            self._press(text)
+            return
+        fa_digits = "۰۱۲۳۴۵۶۷۸۹"
+        if text and text in fa_digits:
+            self._press(str(fa_digits.index(text)))
+            return
+        super().keyPressEvent(event)
+
     def _press(self, key: str):
+        key = {"*": "×", "/": "÷", "-": "−"}.get(key, key)
         if key == "C":
             self.expr = ""
         elif key == "⌫":
@@ -58,3 +92,5 @@ class CalculatorDialog(QDialog):
         else:
             self.expr += key
         self.display.setText(_pretty(self.expr) or "0")
+        self.setFocus()
+

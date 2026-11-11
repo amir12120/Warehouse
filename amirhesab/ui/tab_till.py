@@ -616,7 +616,8 @@ class TillTab(ttk.Frame):
 
     def print_book(self):
         try:
-            printing.print_till(self.rows, self.summary, self.fmt, paper="A4")
+            printing.print_till(self.rows, self.summary, self.fmt, paper="A4",
+                                store=getattr(self, "store", None))
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 

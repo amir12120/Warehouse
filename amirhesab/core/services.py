@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import datetime as _dt
+import shutil
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence
@@ -285,6 +286,44 @@ class Store:
 
     def shop_name(self) -> str:
         return self.setting("shop_name") or ""
+
+    def shop_logo_path(self) -> Optional[Path]:
+        """مسیر لوگوی بارگذاری‌شدهٔ فروشگاه؛ اگر تنظیم نشده باشد ``None``."""
+        raw = str(self.setting("shop_logo", "") or "").strip()
+        if not raw:
+            return None
+        path = Path(raw)
+        if not path.is_absolute():
+            path = self.db_path().parent / path
+        return path if path.is_file() else None
+
+    def set_shop_logo(self, source: str | Path) -> Path:
+        """ذخیرهٔ لوگوی فروشگاه کنار فایل اطلاعات و برگرداندن مسیر آن."""
+        source = Path(source)
+        if not source.is_file():
+            raise StoreError("فایل لوگو پیدا نشد.")
+        ext = source.suffix.lower() or ".png"
+        if ext not in (".png", ".jpg", ".jpeg", ".bmp", ".webp"):
+            raise StoreError("فقط تصویر PNG، JPG، BMP یا WEBP پذیرفته می‌شود.")
+        target = self.db_path().parent / f"shop-logo{ext}"
+        try:
+            for old in self.db_path().parent.glob("shop-logo.*"):
+                if old != target:
+                    old.unlink(missing_ok=True)
+            shutil.copyfile(source, target)
+        except OSError as exc:
+            raise StoreError(f"ذخیرهٔ لوگو ممکن نشد: {exc}") from exc
+        self.set_setting("shop_logo", target.name)
+        return target
+
+    def clear_shop_logo(self) -> None:
+        """برداشتن لوگوی سفارشی و برگشت به لوگوی پیش‌فرض برنامه."""
+        self.set_setting("shop_logo", "")
+        try:
+            for old in self.db_path().parent.glob("shop-logo.*"):
+                old.unlink(missing_ok=True)
+        except OSError:
+            pass
 
     def shop_phone(self) -> str:
         """شمارهٔ تماس فروشگاه برای سربرگ فاکتور (خالی = نمایش داده نشود)."""

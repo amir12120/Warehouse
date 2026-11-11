@@ -991,7 +991,8 @@ class PartiesTab(ttk.Frame):
 
     def print_list(self):
         try:
-            printing.print_party_list(self.rows, self.fmt, paper="A4")
+            printing.print_party_list(self.rows, self.fmt, paper="A4",
+                                      store=getattr(self, "store", None))
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 

@@ -300,7 +300,7 @@ class PartiesTab(QWidget):
 
     def print_list(self) -> None:
         try:
-            printing.print_party_list(self.rows, self.fmt)
+            printing.print_party_list(self.rows, self.fmt, store=self.store)
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 

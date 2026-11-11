@@ -60,6 +60,25 @@ class SettingsTab(QWidget):
         shop.addLayout(row2)
         layout.addWidget(shop_card)
 
+        # ------------------------------------------------------------- لوگو
+        logo_card, logo_box = card("لوگوی فروشگاه")
+        logo_row = QHBoxLayout()
+        self.logo_preview = QLabel("—")
+        self.logo_preview.setFixedSize(72, 72)
+        self.logo_preview.setAlignment(Qt.AlignCenter)
+        logo_row.addWidget(self.logo_preview)
+        pick_logo = primary_btn("🖼 انتخاب تصویر لوگو")
+        pick_logo.clicked.connect(self.pick_logo)
+        logo_row.addWidget(pick_logo)
+        remove_logo = QPushButton("🗑 حذف لوگو")
+        remove_logo.clicked.connect(self.clear_logo)
+        logo_row.addWidget(remove_logo)
+        logo_row.addWidget(muted(
+            "این لوگو در سربرگ همهٔ چاپ‌ها (فاکتور، صورت‌حساب، فهرست‌ها و دفتر صندوق) "
+            "کنار نام فروشگاه چاپ می‌شود."), 1)
+        logo_box.addLayout(logo_row)
+        layout.addWidget(logo_card)
+
         # ------------------------------------------------------------- ظاهر
         look_card, look = card("ظاهر و خوانایی")
         look_row = QHBoxLayout()
@@ -194,6 +213,7 @@ class SettingsTab(QWidget):
 
     def refresh(self) -> None:
         self.shop_name.setText(self.store.shop_name() or "")
+        self._refresh_logo_preview()
         self.shop_phone.setText(self.store.shop_phone() or "")
         self.shop_address.setText(self.store.shop_address() or "")
         rows = []
@@ -240,6 +260,48 @@ class SettingsTab(QWidget):
         fill_table(self.users_tree, rows, ids)
 
     # --------------------------------------------------------------- فروشگاه
+    def _refresh_logo_preview(self) -> None:
+        from PySide6.QtGui import QPixmap
+        from ..core import assets
+
+        try:
+            path = self.store.shop_logo_path()
+        except Exception:
+            path = None
+        if not path:
+            path = assets.logo_png(64)
+        pixmap = QPixmap(str(path)) if path else QPixmap()
+        if pixmap.isNull():
+            self.logo_preview.setPixmap(QPixmap())
+            self.logo_preview.setText("بدون لوگو")
+            return
+        self.logo_preview.setText("")
+        self.logo_preview.setPixmap(pixmap.scaled(
+            64, 64, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+
+    def pick_logo(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "انتخاب لوگوی فروشگاه", "",
+            "تصویر (*.png *.jpg *.jpeg *.bmp *.webp)")
+        if not path:
+            return
+        try:
+            saved = self.store.set_shop_logo(path)
+        except StoreError as exc:
+            error(self, "لوگو ذخیره نشد", str(exc))
+            return
+        self._refresh_logo_preview()
+        self.app.update_header_logo()
+        info(self, "لوگو ثبت شد", f"لوگو ذخیره شد و از این پس در سربرگ چاپ‌ها می‌آید:\n{saved}")
+
+    def clear_logo(self) -> None:
+        if not confirm(self, "حذف لوگو",
+                       "لوگوی فروشگاه برداشته شود و لوگوی پیش‌فرض برنامه چاپ شود؟"):
+            return
+        self.store.clear_shop_logo()
+        self._refresh_logo_preview()
+        self.app.update_header_logo()
+
     def save_shop(self) -> None:
         try:
             self.store.set_setting("shop_name", self.shop_name.text().strip())
@@ -249,6 +311,7 @@ class SettingsTab(QWidget):
             error(self, "ذخیره نشد", str(exc))
             return
         self.app.update_shop_name()
+        self.app.update_header_logo()
         info(self, "ذخیره شد", "اطلاعات فروشگاه ذخیره شد.")
 
     def _fa_digits_changed(self, *_args) -> None:

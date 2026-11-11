@@ -297,7 +297,8 @@ class InventoryTab(ttk.Frame):
                     "stock": p["stock"],
                     "avg_cost": p["avg_cost"],
                 })
-            printing.print_inventory(products, self.fmt, paper=paper)
+            printing.print_inventory(products, self.fmt, paper=paper,
+                                     store=getattr(self, "store", None))
         except Exception as exc:
             error(self, "چاپ ممکن نشد", str(exc))
 

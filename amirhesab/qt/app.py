@@ -170,16 +170,9 @@ class QtApp:
         hl = QHBoxLayout(header)
         hl.setContentsMargins(12, 8, 12, 8)
         self.logo_label = QLabel()
-        logo_path = assets.logo_png(32)
-        if logo_path:
-            pixmap = QPixmap(str(logo_path))
-            if not pixmap.isNull():
-                self.logo_label.setPixmap(
-                    pixmap.scaledToHeight(30, Qt.SmoothTransformation))
-        if self.logo_label.pixmap() is None or self.logo_label.pixmap().isNull():
-            self.logo_label.setText("🧾")
         self.logo_label.setToolTip(APP_NAME)
         hl.addWidget(self.logo_label)
+        self.update_header_logo()
         self.shop_label = QLabel(self.store.shop_name() or APP_NAME)
         self.shop_label.setObjectName("brand")
         hl.addWidget(self.shop_label)
@@ -392,6 +385,27 @@ class QtApp:
         btn.clicked.connect(dlg.accept)
         layout.addWidget(btn)
         dlg.exec()
+
+    def update_header_logo(self):
+        """لوگوی سربرگ: لوگوی فروشگاه اگر تنظیم شده باشد، وگرنه لوگوی برنامه."""
+        pixmap = QPixmap()
+        try:
+            path = self.store.shop_logo_path()
+        except Exception:
+            path = None
+        if path:
+            pixmap = QPixmap(str(path))
+        if pixmap.isNull():
+            default = assets.logo_png(32)
+            if default:
+                pixmap = QPixmap(str(default))
+        if pixmap.isNull():
+            self.logo_label.setPixmap(QPixmap())
+            self.logo_label.setText("🧾")
+        else:
+            self.logo_label.setPixmap(
+                pixmap.scaledToHeight(30, Qt.SmoothTransformation))
+            self.logo_label.setText("")
 
     def open_calculator(self):
         from .calculator import CalculatorDialog

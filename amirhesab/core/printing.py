@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import base64
 import html as _html
 import os
 import shutil
@@ -20,6 +21,38 @@ _FONT = "Vazirmatn, Vazir, Tahoma, Arial, sans-serif"
 
 def _safe(value: Any) -> str:
     return _html.escape(str(value if value is not None else ""))
+
+
+def _logo_uri(store=None) -> str:
+    """data URI لوگو: اول لوگوی بارگذاری‌شدهٔ فروشگاه، بعد لوگوی پیش‌فرض برنامه."""
+    from . import assets
+
+    if store is not None:
+        try:
+            path = store.shop_logo_path()
+        except Exception:
+            path = None
+        if path:
+            try:
+                payload = base64.b64encode(Path(path).read_bytes()).decode("ascii")
+                return f"data:image/png;base64,{payload}"
+            except OSError:
+                pass
+    return assets.logo_data_uri()
+
+
+def _shop_fields(store=None) -> Dict[str, str]:
+    """نام/تلفن/نشانی فروشگاه و لوگو برای سربرگ همهٔ چاپ‌ها."""
+    fields = {"shop_name": "", "shop_phone": "", "shop_address": "",
+              "logo_uri": _logo_uri(store)}
+    if store is not None:
+        try:
+            fields["shop_name"] = store.shop_name() or ""
+            fields["shop_phone"] = store.shop_phone() or ""
+            fields["shop_address"] = store.shop_address() or ""
+        except Exception:
+            pass
+    return fields
 
 
 _BASE_CSS = """
@@ -175,12 +208,14 @@ _PRINT_CSS = """
 
 def _brand_html(title: str, shop_name: str = "", shop_phone: str = "",
                 shop_address: str = "", subtitle: str = "",
-                side_html: str = "", show_logo: bool = True) -> str:
+                side_html: str = "", show_logo: bool = True,
+                logo_uri: Optional[str] = None) -> str:
     """سربرگ مشترک همهٔ خروجی‌های چاپی: لوگو، نام فروشگاه و راه تماس."""
-    from . import assets
-
+    if logo_uri is None:
+        logo_uri = _logo_uri()
+    if not show_logo:
+        logo_uri = ""
     name = _safe(shop_name or APP_NAME)
-    logo_uri = assets.logo_data_uri() if show_logo else ""
     logo = (f'<img class="brand-logo" src="{logo_uri}" alt="لوگو">'
             if logo_uri else "")
     contact = " • ".join(part for part in
@@ -198,7 +233,7 @@ def _page(title: str, body: str, paper: str = "A4", thermal: bool = False,
           auto_print: bool = True, shop_name: str = "", shop_phone: str = "",
           shop_address: str = "", subtitle: str = "", extra_css: str = "",
           footer: str = "", show_logo: bool = True,
-          side_html: str = "") -> str:
+          side_html: str = "", logo_uri: Optional[str] = None) -> str:
     """پوستهٔ کامل یک صفحهٔ چاپی (A4 / A5 / رول حرارتی ۸۰ میلی‌متری)."""
     is_a5 = str(paper).upper() == "A5"
     margin = "8mm" if is_a5 else "15mm"
@@ -221,7 +256,8 @@ def _page(title: str, body: str, paper: str = "A4", thermal: bool = False,
     if thermal:
         css += _THERMAL_CSS
     brand = _brand_html(title, shop_name, shop_phone, shop_address, subtitle,
-                        side_html=side_html, show_logo=show_logo)
+                        side_html=side_html, show_logo=show_logo,
+                        logo_uri=logo_uri)
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -297,13 +333,10 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
     remaining = max(total - paid, 0)
     party = str(invoice.get("party") or "—")
 
-    shop = shop_phone = shop_address = ""
-    try:
-        shop = store.shop_name() or ""
-        shop_phone = store.shop_phone() or ""
-        shop_address = store.shop_address() or ""
-    except Exception:
-        pass
+    fields = _shop_fields(store)
+    shop = fields["shop_name"]
+    shop_phone = fields["shop_phone"]
+    shop_address = fields["shop_address"]
 
     # بدهی طرف حساب تا قبل از همین فاکتور و جمع حساب با احتساب آن؛ مبنای
     # محاسبه دقیقاً همان گردش ثبت‌شده در صورت‌حساب است.
@@ -414,7 +447,8 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
                  auto_print=auto_print, shop_name=shop, shop_phone=shop_phone,
                  shop_address=shop_address,
                  subtitle="فروش قطعات و لوازم موبایل" if not shop else "",
-                 extra_css=_INVOICE_CSS, footer=footer, side_html=side_html)
+                 extra_css=_INVOICE_CSS, footer=footer, side_html=side_html,
+                 logo_uri=fields["logo_uri"])
 
 
 def thermal_invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
@@ -586,8 +620,9 @@ def return_html(ret: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt,
     return invoice_html(invoice, body_lines, store, fmt, thermal=thermal)
 
 
-def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4") -> None:
-    """چاپ فهرست موجودی انبار."""
+def inventory_html(products: List[Dict[str, Any]], fmt, store=None,
+                   paper: str = "A4") -> str:
+    """HTML فهرست موجودی انبار با سربرگ فروشگاه."""
     rows = []
     total_value = 0
     for idx, p in enumerate(products, 1):
@@ -609,7 +644,14 @@ def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4") -> N
 <tbody>{''.join(rows) or '<tr><td colspan="6">انبار خالی است.</td></tr>'}</tbody></table>
 <table class="totals"><tr><td>جمع ارزش کل</td><td class="num">{_money_t(fmt, total_value)}</td></tr></table>
 """
-    _open_html(_page("فهرست موجودی انبار", body, paper), "inventory_list.html")
+    fields = _shop_fields(store)
+    return _page("فهرست موجودی انبار", body, paper, **fields)
+
+
+def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4",
+                    store=None) -> None:
+    """چاپ فهرست موجودی انبار."""
+    _open_html(inventory_html(products, fmt, store, paper), "inventory_list.html")
 
 
 def statement_flow_labels(party_kind: str) -> tuple[str, str]:
@@ -644,13 +686,10 @@ def statement_html(statement: Dict[str, Any], store, fmt,
     """
     party = statement.get("party") or {}
     rows = statement.get("rows") or []
-    shop = shop_phone = shop_address = ""
-    try:
-        shop = store.shop_name() or ""
-        shop_phone = store.shop_phone() or ""
-        shop_address = store.shop_address() or ""
-    except Exception:
-        pass
+    fields = _shop_fields(store)
+    shop = fields["shop_name"]
+    shop_phone = fields["shop_phone"]
+    shop_address = fields["shop_address"]
     meta = [f"طرف حساب: <b>{_safe(party.get('name') or '—')}</b>",
             f"نوع: <b>{_safe(party.get('kind_label') or '—')}</b>"]
     if party.get("phone"):
@@ -755,7 +794,7 @@ def statement_html(statement: Dict[str, Any], store, fmt,
                  f'<div style="margin-top:.8mm">تاریخ چاپ: <b>{_safe(stamp)}</b></div>')
     return _page(f"صورت‌حساب {party.get('name') or ''}", body, paper,
                  shop_name=shop, shop_phone=shop_phone, shop_address=shop_address,
-                 side_html=side_html)
+                 side_html=side_html, logo_uri=fields["logo_uri"])
 
 
 def _jdate(gdate: Optional[str]) -> str:
@@ -786,8 +825,10 @@ def save_statement_html(path: str | Path, statement: Dict[str, Any], store,
     return path
 
 
-def print_party_list(rows: List[Dict[str, Any]], fmt, paper: str = "A4",
-                     title: str = "فهرست حساب مشتریان و تأمین‌کنندگان") -> None:
+def party_list_html(rows: List[Dict[str, Any]], fmt, store=None,
+                    paper: str = "A4",
+                    title: str = "فهرست حساب مشتریان و تأمین‌کنندگان") -> str:
+    """HTML فهرست حساب طرف حساب‌ها با سربرگ فروشگاه."""
     body_rows = []
     total_receivable = 0
     total_payable = 0
@@ -816,11 +857,19 @@ def print_party_list(rows: List[Dict[str, Any]], fmt, paper: str = "A4",
 <div>جمع بدهی به تأمین‌کنندگان: <b>{_money_t(fmt, total_payable)}</b></div>
 </div>
 """
-    _open_html(_page(title, body, paper), "party_list.html")
+    fields = _shop_fields(store)
+    return _page(title, body, paper, **fields)
 
 
-def print_till(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
-               paper: str = "A4") -> None:
+def print_party_list(rows: List[Dict[str, Any]], fmt, paper: str = "A4",
+                     title: str = "فهرست حساب مشتریان و تأمین‌کنندگان",
+                     store=None) -> None:
+    _open_html(party_list_html(rows, fmt, store, paper, title), "party_list.html")
+
+
+def till_html(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
+              store=None, paper: str = "A4") -> str:
+    """HTML دفتر صندوق با سربرگ فروشگاه."""
     body_rows = []
     for r in rows:
         body_rows.append(
@@ -847,4 +896,10 @@ def print_till(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
 <tbody>{''.join(body_rows) or '<tr><td colspan="7">گردشی ثبت نشده است.</td></tr>'}</tbody></table>
 <div class="note">ماندهٔ صندوق از موجودی اولیه + دریافت‌ها − پرداخت‌ها به‌دست می‌آید.</div>
 """
-    _open_html(_page("دفتر صندوق", body, paper), "till_book.html")
+    fields = _shop_fields(store)
+    return _page("دفتر صندوق", body, paper, **fields)
+
+
+def print_till(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
+               paper: str = "A4", store=None) -> None:
+    _open_html(till_html(rows, summary, fmt, store, paper), "till_book.html")

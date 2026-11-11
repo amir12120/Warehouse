@@ -240,29 +240,46 @@ def qss() -> str:
         background: transparent;
         border: none;
     }}
+    /* نوار اسکرول: ناحیهٔ شیار رنگ کارت و دستگیره رنگ اصلی تم تا در هر
+       دو حالت روز و شب کاملاً پیدا باشد. */
     QScrollBar:vertical {{
-        background: transparent;
-        width: 10px;
-        margin: 4px;
+        background: {c["card_alt"]};
+        border: 1px solid {c["line"]};
+        border-radius: 7px;
+        width: 14px;
+        margin: 2px;
     }}
     QScrollBar::handle:vertical {{
-        background: {c["scroll"]};
-        border-radius: 5px;
-        min-height: 32px;
+        background: {c["primary"]};
+        border: 1px solid {c["primary_dark"]};
+        border-radius: 6px;
+        min-height: 40px;
+    }}
+    QScrollBar::handle:vertical:hover {{
+        background: {c["primary_dark"]};
     }}
     QScrollBar:horizontal {{
-        background: transparent;
-        height: 10px;
-        margin: 4px;
+        background: {c["card_alt"]};
+        border: 1px solid {c["line"]};
+        border-radius: 7px;
+        height: 14px;
+        margin: 2px;
     }}
     QScrollBar::handle:horizontal {{
-        background: {c["scroll"]};
-        border-radius: 5px;
-        min-width: 32px;
+        background: {c["primary"]};
+        border: 1px solid {c["primary_dark"]};
+        border-radius: 6px;
+        min-width: 40px;
+    }}
+    QScrollBar::handle:horizontal:hover {{
+        background: {c["primary_dark"]};
     }}
     QScrollBar::add-line, QScrollBar::sub-line {{
         width: 0;
         height: 0;
+    }}
+    QScrollBar::add-page, QScrollBar::sub-page {{
+        background: transparent;
     }}
     QProgressDialog, QInputDialog, QMessageBox, QFileDialog {{
         background: {c["card"]};

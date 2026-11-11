@@ -199,7 +199,7 @@ class TillTab(QWidget):
         try:
             start, end = self._range()
             summary = self.store.cash_summary(start, end)
-            printing.print_till(self.rows, summary, self.fmt)
+            printing.print_till(self.rows, summary, self.fmt, store=self.store)
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 

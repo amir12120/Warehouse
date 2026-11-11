@@ -367,7 +367,7 @@ class InventoryTab(QWidget):
 
     def print_inventory(self) -> None:
         try:
-            printing.print_inventory(self.rows, self.fmt, paper="A4")
+            printing.print_inventory(self.rows, self.fmt, paper="A4", store=self.store)
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 
