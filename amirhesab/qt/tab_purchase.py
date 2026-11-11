@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox)
 from PySide6.QtCore import Qt, QTimer
+from ..core import jalali
 from ..core.services import StoreError
 from .widgets import (card, table, fill_table, info, warn, error, confirm, primary_btn,
                       MoneyEntry, QtyEntry, DateEntry)
@@ -34,12 +35,12 @@ class PurchaseTab(QWidget):
         self.lines_table = table(["کالا","تعداد","قیمت واحد","جمع"])
         cl.addWidget(self.lines_table)
         row3 = QHBoxLayout()
+        row3.addWidget(QLabel("پرداختی:"))
+        self.paid = MoneyEntry(value=0); row3.addWidget(self.paid)
         savebtn = primary_btn("💾 ذخیرهٔ فاکتور"); savebtn.clicked.connect(self.save); row3.addWidget(savebtn)
         cl.addLayout(row3)
         layout.addWidget(c, 1)
-        from ..core import jalali
-        y,m,d = jalali.today()
-        self.date_y.setText(str(y)); self.date_m.setText(str(m)); self.date_d.setText(str(d))
+        self.date_entry.set_today()
 
     def preset_product(self, product):
         if product:
@@ -84,6 +85,7 @@ class PurchaseTab(QWidget):
         j = inv["jdate"]; parts = str(j).split("/")
         if len(parts)==3:
             self.date_entry.set(int(parts[0]), int(parts[1]), int(parts[2]))
+        self.paid.set_value(inv.get("paid") or 0)
 
     def save(self):
         if not self.lines:
@@ -91,14 +93,16 @@ class PurchaseTab(QWidget):
         d = self.date_entry.get()
         jy, jm, jd = d if d else jalali.today()
         party=self.party_entry.text().strip()
+        paid=self.paid.get_value(0)
         try:
             if self.editing_id:
-                self.store.update_invoice(self.editing_id, self.lines, jy, jm, jd, party=party)
+                self.store.update_invoice(self.editing_id, self.lines, jy, jm, jd, party=party,
+                                          paid=paid)
             else:
-                self.store.add_purchase(self.lines, jy, jm, jd, party=party)
+                self.store.add_purchase(self.lines, jy, jm, jd, party=party, paid=paid)
         except Exception as exc:
             error(self,"ثبت نشد",str(exc)); return
-        self.lines=[]; self.editing_id=None; self._render_lines()
+        self.lines=[]; self.editing_id=None; self._render_lines(); self.paid.set_value(0)
         self.app.refresh_all()
         info(self,"ثبت شد","فاکتور خرید ثبت شد.")
 

@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import re
 from typing import Iterable, List, Optional, Sequence, Callable
 
 from PySide6.QtCore import Qt, QTimer, QDate

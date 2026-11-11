@@ -3,6 +3,7 @@ from __future__ import annotations
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushButton,
     QLineEdit, QComboBox, QTableWidget, QTableWidgetItem, QMessageBox)
 from PySide6.QtCore import Qt, QTimer
+from ..core import jalali
 from ..core.services import StoreError
 from .widgets import (card, table, fill_table, info, warn, error, confirm, primary_btn,
                       MoneyEntry, QtyEntry, DateEntry)
@@ -46,10 +47,7 @@ class SaleTab(QWidget):
         savebtn = primary_btn("💾 ذخیرهٔ فاکتور"); savebtn.clicked.connect(self.save); row3.addWidget(savebtn)
         cl.addLayout(row3)
         layout.addWidget(c, 1)
-        import datetime
-        from ..core import jalali
-        y,m,d = jalali.today()
-        self.date_y.setText(str(y)); self.date_m.setText(str(m)); self.date_d.setText(str(d))
+        self.date_entry.set_today()
 
     def preset_product(self, product):
         if product:

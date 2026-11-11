@@ -357,7 +357,9 @@ Only **one copy** of the app can run at a time: launching a second one shows
 
 ## Build from source
 
-Requirements: Python 3.11+ (Tkinter included), Windows.
+Requirements: Python 3.11+, Windows. The user interface is built on **PySide6 / Qt**,
+so `PySide6>=6.7` is a runtime dependency too and comes with `requirements-dev.txt`;
+SQLite ships with Python itself.
 
 ```bat
 python -m venv .venv

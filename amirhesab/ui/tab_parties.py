@@ -282,7 +282,10 @@ class PaymentDialog(Dialog):
 
     def _invoice_changed(self):
         picked = self._invoice_map.get(self.invoice_var.get())
-        if picked:
+        # ماندهٔ فاکتور فقط وقتی پیشنهاد می‌شود که مبلغ هنوز خالی باشد؛ وگرنه
+        # مبلغی که کاربر برای پرداخت جزئی تایپ کرده با ماندهٔ کامل فاکتور عوض
+        # می‌شد و با یک کلیک کل حساب تسویه می‌شد.
+        if picked and (self.amount.get_value(0) or 0) <= 0:
             self.amount.set_value(int(picked["remaining"]))
         self._refresh_hint()
 

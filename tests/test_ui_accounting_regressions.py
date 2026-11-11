@@ -82,6 +82,26 @@ class AccountingUiRegressionTest(unittest.TestCase):
         self.assertEqual(tuple(dialog.invoice_combo["values"]), ("بدون فاکتور",))
         dialog.destroy()
 
+    def test_selecting_an_invoice_keeps_a_partial_amount(self):
+        """انتخاب فاکتور نباید مبلغ پرداخت جزئی را به ماندهٔ کامل عوض کند."""
+        from amirhesab.ui.tab_parties import PaymentDialog
+
+        pid = self.store.save_product("کالای تأمین‌کننده")
+        self.store.add_purchase(
+            [{"product_id": int(pid), "qty": 100, "unit_price": 76500}],
+            1405, 8, 20, party="بذر افکن", paid=0)
+        self.assertEqual(self.store.party_balance("بذر افکن"), -7650000)
+        dialog = PaymentDialog(self.app.tabs["till"], self.store, self.fmt,
+                               direction="out", party="بذر افکن")
+        dialog.amount.set_value(2650000)
+        # کاربر فاکتور بازِ تأمین‌کننده را از فهرست انتخاب می‌کند.
+        dialog.invoice_combo.set(tuple(dialog.invoice_combo["values"])[1])
+        dialog._invoice_changed()
+        self.assertEqual(dialog.amount.get_value(0), 2650000)
+        dialog._save()
+        # پرداخت جزئی: حساب تأمین‌کننده نباید کامل تسویه شود.
+        self.assertEqual(self.store.party_balance("بذر افکن"), -5000000)
+
     def test_editing_a_fully_credit_service_keeps_received_zero(self):
         result = self.store.add_cash_entry(
             "service", "تعمیر نسیه", 10000, 1405, 1, 20,
