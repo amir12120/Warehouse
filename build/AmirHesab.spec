@@ -23,7 +23,8 @@ a = Analysis(
     # فونت فارسی (Vazirmatn، مجوز OFL) و لوگو/آیکون‌های همراه برنامه، تا
     # در نسخهٔ exe هم بدون نصب چیزی دیده شوند.
     datas=_datas,
-    hiddenimports=["amirhesab", "amirhesab.core", "amirhesab.ui"],
+    hiddenimports=["amirhesab", "amirhesab.core", "amirhesab.ui", "amirhesab.qt",
+                   "PySide6", "PySide6.QtCore", "PySide6.QtGui", "PySide6.QtWidgets"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[

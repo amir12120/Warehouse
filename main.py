@@ -147,8 +147,8 @@ def run_app(data_dir: str | None = None) -> int:
     from amirhesab.core import single_instance
     from amirhesab.core.db import DataTooNewError, MigrationError
     from amirhesab.core.services import Store
-    from amirhesab.ui.app import AmirApp
-    from amirhesab.ui.login import ask_login
+    from amirhesab.qt.app import QtApp
+    from amirhesab.qt.login import ask_login
 
     # فقط یک نسخه از برنامه می‌تواند روی این رایانه باز باشد؛ وگرنه دو پنجره
     # هم‌زمان روی همان فایل اطلاعات می‌نویسند.
@@ -188,7 +188,7 @@ def run_app(data_dir: str | None = None) -> int:
         return 0
 
     try:
-        app = AmirApp(db_path=path, user=user)
+        app = QtApp(db_path=path, user=user)
     except (MigrationError, DataTooNewError) as exc:
         single_instance.release(lock)
         _report_problem(exc)
