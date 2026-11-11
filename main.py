@@ -1172,6 +1172,116 @@ def run_selftest_qt() -> int:
         _check("فهرست کاربران در تنظیمات ساخته می‌شود",
                settings.users_tree.rowCount() >= 1)
 
+        # --- خدمات با دریافتی جزئی و صفحهٔ خدمات
+        cash_tab = app.tabs["cash"]
+        app.select_tab("cash")
+        cash_tab.kind_combo.setCurrentIndex(1)
+        cash_tab.title_entry.setText("تعمیر نمایشگر")
+        cash_tab.amount.set_value(100000)
+        cash_tab.received.set_value(40000)
+        cash_tab.party.set_name("مشتری تست")
+        cash_tab.save()
+        services = [row for row in store.list_cash_entries(kind="service")
+                    if row.get("title") == "تعمیر نمایشگر"]
+        _check("خدمت با دریافتی جزئی ثبت شد", len(services) == 1)
+        _check("باقی‌ماندهٔ خدمت به حساب طرف حساب رفت",
+               bool(services) and int(services[0].get("due") or 0) == 60000)
+        cash_tab.refresh()
+        _check("صفحهٔ خدمات ردیف تازه را نشان می‌دهد", cash_tab.tree.rowCount() >= 1)
+        if services:
+            updated = store.update_cash_entry(
+                int(services[0]["id"]), "service", "تعمیر نمایشگر", 120000, jy, jm, jd,
+                category="سایر", party="مشتری تست", received=120000)
+            _check("ویرایش خدمت مبلغ و دریافتی را اصلاح کرد",
+                   int(updated.get("amount") or 0) == 120000)
+
+        # --- شمارش انبار و حد سفارش
+        from amirhesab.qt.dialogs import ReconcileDialog
+        warehouse_id = store.default_warehouse_id()
+        preview = store.reconcile_preview(warehouse_id)
+        reconcile = ReconcileDialog(app.tabs["warehouses"], store, app.fmt, warehouse_id)
+        ledger_qty = int(preview[0]["ledger_qty"])
+        reconcile.tree.cellWidget(0, 2).setText(str(ledger_qty + 2))
+        reconcile._save()
+        _check("شمارش انبار و ثبت مغایرت",
+               bool(reconcile.result and reconcile.result.get("changed")))
+        after = store.stock_in_warehouse(int(preview[0]["product_id"]), warehouse_id)
+        _check("مغایرت شمارش موجودی را اصلاح کرد", int(after["qty"]) == ledger_qty + 2)
+        product_id = int(preview[0]["product_id"])
+        _check("کاردکس گردش کالا را دارد", bool(store.cardex(product_id, warehouse_id)))
+        store.set_reorder_level(product_id, 999)
+        _check("حد سفارش ذخیره شد",
+               any(int(row.get("reorder_level") or 0) == 999
+                   for row in store.warehouse_stock_rows(warehouse_id)
+                   if int(row["product_id"]) == product_id))
+
+        # --- یادآوری بدهی و نمودار سود
+        store.add_sale([{"product_id": product_id, "qty": 1, "unit_price": 50000}],
+                       jy, jm, jd, party="بدهکار آزمایشی", paid=0)
+        reminders = store.debt_reminders()
+        target = next((row for row in reminders
+                       if str(row.get("name") or "") == "بدهکار آزمایشی"), None)
+        message = str(target.get("message") or "") if target else ""
+        from amirhesab.core.ptext import format_num
+        _check("متن یادآوری بدهی ساخته می‌شود",
+               target is not None and "ماندهٔ حساب" in message
+               and format_num(50000, fa=False) in message)
+        series = store.daily_profit_series(14)
+        _check("سری سود روزانه ۱۴ روز است", len(series) == 14)
+        _check("سود خالص = سود + خدمات − هزینه",
+               all(int(item["net_profit"]) == int(item["profit"]) +
+                   int(item["service"]) - int(item["expense"]) for item in series))
+        reports = app.tabs["reports"]
+        reports.range_combo.setCurrentIndex(0)
+        reports.refresh_range()
+        _check("نمودار و جدول بازهٔ گزارش ساخته شد", len(reports.range_series) == 14)
+
+        # --- همهٔ پنجره‌های گفت‌وگو ساخته می‌شوند
+        from amirhesab.qt import dialogs as dialog_module
+        payments = store.list_payments()
+        factories = [
+            lambda: dialog_module.PaymentDialog(app.tabs["till"], store, app.fmt,
+                                                party="مشتری تست"),
+            lambda: dialog_module.OpeningDialog(app.tabs["till"], store, app.fmt),
+            lambda: dialog_module.PartyFormDialog(app.tabs["parties"], store, app.fmt),
+            lambda: dialog_module.StatementDialog(app.tabs["parties"], store, app.fmt,
+                                                  "مشتری تست"),
+            lambda: dialog_module.ChequeDialog(app.tabs["cheques"], store, app.fmt),
+            lambda: dialog_module.ReturnDialog(app.tabs["returns"], store, app.fmt),
+            lambda: dialog_module.WarehouseFormDialog(app.tabs["warehouses"], store,
+                                                      app.fmt),
+            lambda: dialog_module.TransferDialog(app.tabs["warehouses"], store, app.fmt),
+            lambda: dialog_module.AgingDialog(app.tabs["warehouses"], store, app.fmt),
+            lambda: dialog_module.UomDialog(app.tabs["warehouses"], store, app.fmt,
+                                            product_id=product_id),
+            lambda: dialog_module.ReorderDialog(app.tabs["warehouses"], store, app.fmt),
+            lambda: dialog_module.UserFormDialog(app.tabs["settings"], store, app.fmt),
+            lambda: dialog_module.CalculatorDialog(app.root),
+        ]
+        if payments:
+            factories.append(
+                lambda: dialog_module.PaymentEditDialog(app.tabs["till"], store, app.fmt,
+                                                        int(payments[0]["id"])))
+        opened = 0
+        for factory in factories:
+            widget = factory()
+            opened += 1
+            widget.close()
+        _check("همهٔ پنجره‌های گفت‌وگو ساخته می‌شوند", opened == len(factories) and opened >= 13)
+
+        # --- قیمت‌ها در فهرست انبار
+        inventory_tab = app.tabs["inventory"]
+        app.select_tab("inventory")
+        inventory_tab.search_entry.setText("کلگی 25 وات شرکت اکس")
+        inventory_tab.refresh()
+        sample = store.find_product("کلگی 25 وات شرکت اکس")
+        row_text = [inventory_tab.tree.item(0, column).text()
+                    for column in range(inventory_tab.tree.columnCount())]
+        _check("قیمت‌ها در فهرست انبار درست نمایش داده می‌شوند",
+               sample is not None and row_text[5] == app.fmt.money(sample["avg_cost"])
+               and row_text[6] == app.fmt.money(sample.get("sell_price") or 0))
+        inventory_tab.search_entry.setText("")
+
         _check("همهٔ محاسبات انبار و حساب‌ها سالم است", store.consistency_check() == [])
         _check("ماندهٔ صندوق با گردش‌ها می‌خواند",
                store.cash_balance() == store.cash_summary()["balance"])

@@ -140,25 +140,75 @@ class PartiesTab(QWidget):
         self.refresh()
 
     def remind_debts(self) -> None:
-        rows = [item for item in self.store.party_balances()
-                if int(item.get("balance") or 0) > 0]
-        rows.sort(key=lambda item: -int(item.get("balance") or 0))
+        """یادآوری بدهی‌ها با متن آمادهٔ پیامک/واتساپ و کپی در کلیپ‌بورد."""
+        rows = self.store.debt_reminders()
         dialog = QDialog(self)
         dialog.setWindowTitle("یادآوری بدهی مشتریان")
         dialog.setLayoutDirection(Qt.RightToLeft)
-        dialog.resize(760, 520)
+        dialog.resize(900, 560)
         box = QVBoxLayout(dialog)
-        box.addWidget(QLabel("مشتریانی که از آن‌ها طلب داریم:"))
-        table_widget = table(["نام", "تلفن", "ماندهٔ طلب"])
+        box.addWidget(QLabel("مشتریانی که از آن‌ها طلب داریم (بیشترین بدهی بالا):"))
+        table_widget = table(["نام", "تلفن", "ماندهٔ طلب", "روز از آخرین گردش"])
         fill_table(table_widget, [[str(item.get("name") or ""),
                                    str(item.get("phone") or "—"),
-                                   self.fmt.money(int(item.get("balance") or 0))]
+                                   self.fmt.money(int(item.get("balance") or 0)),
+                                   self.fmt.qty(item.get("days_since") or 0)]
                                   for item in rows])
+        for index, item in enumerate(rows):
+            cell = table_widget.item(index, 0)
+            if cell is not None:
+                cell.setData(Qt.UserRole, str(item.get("message") or ""))
         box.addWidget(table_widget, 1)
-        close = primary_btn("بستن")
+        box.addWidget(muted("متن پیام آماده است: با انتخاب هر سطر می‌توانی کپی کنی، "
+                            "با واتساپ بفرستی یا پیامک بزنی."))
+        actions = QHBoxLayout()
+        copy = primary_btn("📋 کپی متن پیام")
+        copy.clicked.connect(lambda: self._reminder_action(table_widget, "copy"))
+        actions.addWidget(copy)
+        whatsapp = QPushButton("💬 واتساپ")
+        whatsapp.clicked.connect(lambda: self._reminder_action(table_widget, "whatsapp"))
+        actions.addWidget(whatsapp)
+        sms = QPushButton("✉️ پیامک")
+        sms.clicked.connect(lambda: self._reminder_action(table_widget, "sms"))
+        actions.addWidget(sms)
+        actions.addStretch(1)
+        close = QPushButton("بستن")
         close.clicked.connect(dialog.accept)
-        box.addWidget(close)
+        actions.addWidget(close)
+        box.addLayout(actions)
         dialog.exec()
+
+    def _reminder_action(self, widget, action: str) -> None:
+        from PySide6.QtCore import QUrl
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtWidgets import QApplication
+        row = widget.currentRow()
+        if row < 0:
+            warn(self, "انتخاب نشده", "اول یک مشتری را از فهرست انتخاب کن.")
+            return
+        name_cell = widget.item(row, 0)
+        phone_cell = widget.item(row, 1)
+        message = str(name_cell.data(Qt.UserRole) or "") if name_cell else ""
+        phone = str(phone_cell.text() if phone_cell else "").strip()
+        if not message:
+            warn(self, "متن آماده نیست", "برای این سطر متن یادآوری ساخته نشد.")
+            return
+        if action == "copy":
+            QApplication.clipboard().setText(message)
+            info(self, "کپی شد", "متن یادآوری در حافظه کپی شد.")
+            return
+        digits = "".join(ch for ch in phone if ch.isdigit())
+        if len(digits) < 8:
+            warn(self, "تلفن نامعتبر", "برای این مشتری شمارهٔ تلفن ثبت نشده است.")
+            return
+        if digits.startswith("0"):
+            digits = "98" + digits[1:]
+        from urllib.parse import quote
+        if action == "whatsapp":
+            url = f"https://wa.me/{digits}?text={quote(message)}"
+        else:
+            url = f"sms:{digits}?body={quote(message)}"
+        QDesktopServices.openUrl(QUrl(url))
 
     def toggle_archive(self) -> None:
         item = self._selected_row()

@@ -67,6 +67,11 @@ jobs:
       - name: تست‌های واحد
         run: python -m unittest discover -s tests -v
 
+      - name: آزمون صفحه‌های Qt (بدون نمایشگر)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python main.py --selftest-qt
+
       - name: آزمون منطق برنامه از سورس (بدون رابط گرافیکی)
         run: python main.py --selftest-core
 

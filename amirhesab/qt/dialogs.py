@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import re
 from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt
@@ -1105,9 +1106,199 @@ class CalculatorDialog(BaseDialog):
         return self._entry or "0"
 
 
+# ------------------------------------------------------------ شمارش و سفارش
+class ReconcileDialog(BaseDialog):
+    """شمارش فیزیکی انبار و ثبت مغایرت (اختلاف دفتری با شمارش‌شده)."""
+
+    def __init__(self, parent, store, fmt, warehouse_id: Optional[int] = None):
+        super().__init__(parent, "شمارش انبار و ثبت مغایرت", width=920, height=640)
+        self.store = store
+        self.fmt = fmt
+        self.result = None
+        self.rows: List[Dict[str, Any]] = []
+        top = QHBoxLayout()
+        top.addWidget(QLabel("انبار:"))
+        self.warehouse_combo = QComboBox()
+        for warehouse in store.warehouses():
+            self.warehouse_combo.addItem(str(warehouse["name"]), int(warehouse["id"]))
+        if warehouse_id:
+            index = self.warehouse_combo.findData(int(warehouse_id))
+            if index >= 0:
+                self.warehouse_combo.setCurrentIndex(index)
+        self.warehouse_combo.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.warehouse_combo)
+        top.addWidget(muted("تعداد واقعی هر کالا را بنویس؛ خالی یعنی شمارش نشده."))
+        top.addStretch(1)
+        self.body.addLayout(top)
+        self.tree = table(["کالا", "موجودی دفتری", "تعداد شمارش‌شده", "اختلاف"])
+        self.body.addWidget(self.tree, 1)
+        self.summary = muted("")
+        self.body.addWidget(self.summary)
+        self.add_buttons("💾 ثبت مغایرت", self._save)
+        self.refresh()
+
+    def refresh(self) -> None:
+        warehouse_id = self.warehouse_combo.currentData()
+        try:
+            self.rows = (self.store.reconcile_preview(int(warehouse_id))
+                         if warehouse_id else [])
+        except Exception:
+            self.rows = []
+        self.tree.setRowCount(len(self.rows))
+        for index, row in enumerate(self.rows):
+            name = QTableWidgetItem(str(row.get("name") or ""))
+            ledger = QTableWidgetItem(self.fmt.qty(row.get("ledger_qty") or 0))
+            diff = QTableWidgetItem("—")
+            for item in (name, ledger, diff):
+                item.setTextAlignment(Qt.AlignCenter)
+            name.setData(Qt.UserRole, int(row["product_id"]))
+            ledger.setData(Qt.UserRole, int(row.get("ledger_qty") or 0))
+            entry = QLineEdit("")
+            entry.setAlignment(Qt.AlignCenter)
+            entry.setPlaceholderText("—")
+            entry.textChanged.connect(lambda _text, i=index: self._update_diff(i))
+            self.tree.setItem(index, 0, name)
+            self.tree.setItem(index, 1, ledger)
+            self.tree.setCellWidget(index, 2, entry)
+            self.tree.setItem(index, 3, diff)
+        self._update_summary()
+
+    def _counted(self, index: int) -> Optional[int]:
+        widget = self.tree.cellWidget(index, 2)
+        text = re.sub(r"[^\d-]", "", widget.text()) if widget else ""
+        if not text or text == "-":
+            return None
+        try:
+            return int(text)
+        except ValueError:
+            return None
+
+    def _update_diff(self, index: int) -> None:
+        counted = self._counted(index)
+        cell = self.tree.item(index, 3)
+        ledger_cell = self.tree.item(index, 1)
+        if cell is None or ledger_cell is None:
+            return
+        ledger = int(ledger_cell.data(Qt.UserRole) or 0)
+        if counted is None:
+            cell.setText("—")
+        else:
+            diff = counted - ledger
+            cell.setText(("+" if diff > 0 else "") + self.fmt.qty(diff))
+        self._update_summary()
+
+    def _update_summary(self) -> None:
+        changed = sum(1 for i in range(len(self.rows)) if self._counted(i) is not None)
+        self.summary.setText(f"کالای شمارش‌شده: {self.fmt.qty(changed)} از "
+                             f"{self.fmt.qty(len(self.rows))}")
+
+    def _save(self) -> None:
+        warehouse_id = self.warehouse_combo.currentData()
+        counts = {}
+        for index, row in enumerate(self.rows):
+            counted = self._counted(index)
+            if counted is not None:
+                counts[int(row["product_id"])] = counted
+        if not counts:
+            warn(self, "شمارش خالی است", "برای حداقل یک کالا تعداد شمارش‌شده را بنویس.")
+            return
+        if not confirm(self, "ثبت مغایرت",
+                       f"نتیجهٔ شمارش {self.fmt.qty(len(counts))} کالا ثبت شود؟ "
+                       "اختلاف‌ها به‌صورت گردش اصلاح در انبار ثبت می‌شوند."):
+            return
+        try:
+            self.result = self.store.post_reconcile(int(warehouse_id), counts,
+                                                    note="شمارش انبار")
+        except StoreError as exc:
+            error(self, "ثبت نشد", str(exc))
+            return
+        self.accept()
+
+
+class ReorderDialog(BaseDialog):
+    """حد سفارش کالا و فهرست کالاهایی که باید سفارش داده شوند."""
+
+    def __init__(self, parent, store, fmt, warehouse_id: Optional[int] = None):
+        super().__init__(parent, "حد سفارش و کالاهای کم‌موجود", width=880, height=560)
+        self.store = store
+        self.fmt = fmt
+        top = QHBoxLayout()
+        top.addWidget(QLabel("انبار:"))
+        self.warehouse_combo = QComboBox()
+        self.warehouse_combo.addItem("همهٔ انبارها", None)
+        for warehouse in store.warehouses():
+            self.warehouse_combo.addItem(str(warehouse["name"]), int(warehouse["id"]))
+        if warehouse_id:
+            index = self.warehouse_combo.findData(int(warehouse_id))
+            if index >= 0:
+                self.warehouse_combo.setCurrentIndex(index)
+        self.warehouse_combo.currentIndexChanged.connect(self.refresh)
+        top.addWidget(self.warehouse_combo)
+        set_level = QPushButton("✏️ تعیین حد سفارش")
+        set_level.clicked.connect(self._set_level)
+        top.addWidget(set_level)
+        top.addStretch(1)
+        self.body.addLayout(top)
+        self.tree = table(["کالا", "موجودی", "حد سفارش", "وضعیت"])
+        self.body.addWidget(self.tree, 1)
+        self.summary = muted("")
+        self.body.addWidget(self.summary)
+        self.add_buttons("بستن", self.accept)
+        self.refresh()
+
+    def refresh(self) -> None:
+        warehouse_id = self.warehouse_combo.currentData()
+        try:
+            rows = self.store.warehouse_stock_rows(
+                warehouse_id=int(warehouse_id) if warehouse_id else None)
+        except Exception:
+            rows = []
+        table_rows, ids = [], []
+        need = 0
+        for row in rows:
+            qty = int(row.get("qty") or 0)
+            level = int(row.get("reorder_level") or 0)
+            if level and qty <= level:
+                need += 1
+                status = "⚠️ سفارش بده"
+            elif level:
+                status = "سالم"
+            else:
+                status = "حد سفارش ندارد"
+            ids.append(int(row["product_id"]))
+            table_rows.append([str(row.get("name") or ""), self.fmt.qty(qty),
+                               self.fmt.qty(level) if level else "—", status])
+        fill_table(self.tree, table_rows, ids)
+        self.summary.setText(f"کالاهای نیازمند سفارش: {self.fmt.qty(need)}")
+
+    def _set_level(self) -> None:
+        pid = selected_id(self.tree)
+        if pid is None:
+            warn(self, "انتخاب نشده", "اول یک کالا را از فهرست انتخاب کن.")
+            return
+        current = self.tree.item(self.tree.currentRow(), 2)
+        current_text = current.text() if current is not None else "0"
+        try:
+            current_value = int(re.sub(r"[^\d]", "", current_text) or 0)
+        except ValueError:
+            current_value = 0
+        from PySide6.QtWidgets import QInputDialog
+        level, ok = QInputDialog.getInt(self, "حد سفارش", "از این تعداد به پایین هشدار بده:",
+                                        current_value, 0, 1000000, 1)
+        if not ok:
+            return
+        try:
+            self.store.set_reorder_level(int(pid), int(level))
+        except StoreError as exc:
+            error(self, "ذخیره نشد", str(exc))
+            return
+        self.refresh()
+
+
 __all__ = [
     "BaseDialog", "PaymentDialog", "PaymentEditDialog", "CashRowDialog", "OpeningDialog",
     "PartyFormDialog", "StatementDialog", "ChequeDialog", "ReturnDialog",
     "WarehouseFormDialog", "TransferDialog", "AgingDialog", "UomDialog",
+    "ReconcileDialog", "ReorderDialog",
     "UserFormDialog", "CalculatorDialog",
 ]

@@ -5,7 +5,8 @@ from __future__ import annotations
 from PySide6.QtWidgets import (QHBoxLayout, QPushButton, QVBoxLayout, QWidget)
 
 from ..core.services import StoreError
-from .dialogs import AgingDialog, TransferDialog, WarehouseFormDialog
+from .dialogs import (AgingDialog, ReconcileDialog, ReorderDialog, TransferDialog,
+                      WarehouseFormDialog)
 from .widgets import (card, confirm, danger_btn, error, fill_table, info, muted,
                       primary_btn, selected_id, table, warn)
 
@@ -28,6 +29,8 @@ class WarehouseTab(QWidget):
                               ("⭐ انبار پیش‌فرض", self.set_default),
                               ("🔀 انتقال کالا", self.transfer),
                               ("🗄 آرشیو / بازگرداندن", self.toggle_archive),
+                              ("📋 شمارش انبار", self.reconcile),
+                              ("📉 حد سفارش", self.reorder),
                               ("📉 موجودی راکد", self.aging),
                               ("🔄 بروزرسانی", self.refresh)):
             button = QPushButton(text)
@@ -121,6 +124,27 @@ class WarehouseTab(QWidget):
                 return
             self.refresh()
             self.app.refresh_all()
+
+    def reconcile(self) -> None:
+        current = self._current_or_none()
+        dialog = ReconcileDialog(self, self.store, self.fmt,
+                                 warehouse_id=int(current["id"]) if current else None)
+        if dialog.exec() and dialog.result:
+            result = dialog.result
+            self.refresh()
+            self.app.refresh_all()
+            if result.get("changed"):
+                info(self, "شمارش ثبت شد",
+                     f"{self.fmt.qty(result.get('lines') or 0)} کالا اصلاح شد.\n"
+                     f"اختلاف ارزش: {self.fmt.money_t(result.get('total_diff_value') or 0)}")
+            else:
+                info(self, "بدون اختلاف", "موجودی دفتری با شمارش یکی بود؛ چیزی ثبت نشد.")
+
+    def reorder(self) -> None:
+        current = self._current_or_none()
+        ReorderDialog(self, self.store, self.fmt,
+                      warehouse_id=int(current["id"]) if current else None).exec()
+        self.refresh()
 
     def aging(self) -> None:
         current = self._current_or_none()
