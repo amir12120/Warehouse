@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
+import sys
 from typing import Any, Dict, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QDialog, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
+    QApplication, QDialog, QFormLayout, QLabel, QLineEdit, QPushButton, QVBoxLayout,
 )
 
 from .. import APP_NAME
@@ -80,7 +81,18 @@ class LoginDialog(QDialog):
         self.accept()
 
 
+def ensure_qt_app() -> QApplication:
+    """مطمئن شو پیش از ساخت هر QWidget، QApplication ساخته شده است.
+
+    پنجرهٔ ورود پیش از پنجرهٔ اصلی ساخته می‌شود؛ اگر QApplication نباشد Qt با
+    خطای «Must construct a QApplication before a QWidget» بسته می‌شود (در نسخهٔ
+    بسته‌بندی‌شده بدون هیچ پیامی).
+    """
+    return QApplication.instance() or QApplication(sys.argv)
+
+
 def ask_login(store) -> Optional[Dict[str, Any]]:
+    ensure_qt_app()
     dlg = LoginDialog(store)
     if dlg.exec() == QDialog.Accepted:
         return dlg.user
