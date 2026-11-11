@@ -1107,6 +1107,38 @@ class Store:
         return sum(-int(r["balance"]) for r in self.party_balances()
                    if int(r["balance"]) < 0)
 
+    def party_balance_before(self, name: str, gdate: str,
+                             invoice_id: Optional[int] = None) -> int:
+        """ماندهٔ طرف حساب پیش از یک تاریخ (برای «بدهی قبلی» در سربرگ فاکتور).
+
+        اگر شناسهٔ فاکتور داده شود، فاکتورهای زودتر از همان فاکتور در همان روز
+        هم حساب می‌شوند تا ترتیب چند فاکتور یک‌روزه درست بماند.
+        """
+        display = self._clean_party_name(name)
+        norm = normalize_key(display)
+        if not norm:
+            return 0
+        row = self.party_by_name(display) or {}
+        total = int(row.get("opening_balance") or 0)
+        total += int(self.db.value(
+            "SELECT COALESCE(SUM(CASE WHEN kind='sell' THEN total ELSE -total END), 0) "
+            "FROM invoices WHERE party_norm=? AND gdate<?", (norm, gdate), 0))
+        if invoice_id:
+            total += int(self.db.value(
+                "SELECT COALESCE(SUM(CASE WHEN kind='sell' THEN total ELSE -total END), 0) "
+                "FROM invoices WHERE party_norm=? AND gdate=? AND id<?",
+                (norm, gdate, int(invoice_id)), 0))
+        total += int(self.db.value(
+            "SELECT COALESCE(SUM(CASE WHEN direction='in' THEN -amount ELSE amount END), 0) "
+            "FROM payments WHERE party_norm=? AND gdate<?", (norm, gdate), 0))
+        total += int(self.db.value(
+            "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
+            "WHERE kind='service' AND party_norm=? AND gdate<?", (norm, gdate), 0))
+        total += int(self.db.value(
+            "SELECT COALESCE(SUM(CASE WHEN kind='buy_return' THEN total ELSE -total END), 0) "
+            "FROM returns WHERE party_norm=? AND gdate<?", (norm, gdate), 0))
+        return total
+
     def party_ledger(self, name: str, from_iso: Optional[str] = None,
                      to_iso: Optional[str] = None) -> Dict[str, Any]:
         """صورت‌حساب و گردش حساب یک مشتری/تأمین‌کننده با ماندهٔ شناور."""

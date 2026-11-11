@@ -127,6 +127,7 @@ class ReportsTab(QWidget):
         self.months_tree = table(["ماه", "فروش کالا", "سود کالا", "خدمات", "هزینه",
                                   "سود خالص", "فاکتور"])
         self.months_tree.itemSelectionChanged.connect(self._month_selected)
+        self.months_tree.setMinimumHeight(210)
         ml.addWidget(self.months_tree)
         self.months_hint = muted("")
         ml.addWidget(self.months_hint)
@@ -139,6 +140,7 @@ class ReportsTab(QWidget):
         self.detail_summary = muted("")
         dl.addWidget(self.detail_summary)
         self.detail_tree = table(["کالا", "تعداد", "فروش", "سود"])
+        self.detail_tree.setMinimumHeight(150)
         dl.addWidget(self.detail_tree, 1)
         layout.addWidget(detail_card, 1)
 
@@ -154,9 +156,11 @@ class ReportsTab(QWidget):
         range_bar.addWidget(self.range_hint, 1)
         rl.addLayout(range_bar)
         self.chart = ProfitChart()
+        self.chart.setMinimumHeight(220)
         rl.addWidget(self.chart, 1)
         self.range_tree = table(["روز / هفته", "فروش", "برگشت", "خدمات", "هزینه",
                                  "سود خالص"])
+        self.range_tree.setMinimumHeight(160)
         rl.addWidget(self.range_tree, 1)
         layout.addWidget(range_card, 2)
 
@@ -169,6 +173,7 @@ class ReportsTab(QWidget):
         turn_bar.addStretch(1)
         tl.addLayout(turn_bar)
         self.turn_tree = table(["کالا", "خرید", "فروش", "موجودی", "ارزش", "گردش (بار)"])
+        self.turn_tree.setMinimumHeight(160)
         tl.addWidget(self.turn_tree)
         layout.addWidget(turn_card, 2)
 

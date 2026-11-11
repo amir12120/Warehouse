@@ -197,7 +197,8 @@ def _brand_html(title: str, shop_name: str = "", shop_phone: str = "",
 def _page(title: str, body: str, paper: str = "A4", thermal: bool = False,
           auto_print: bool = True, shop_name: str = "", shop_phone: str = "",
           shop_address: str = "", subtitle: str = "", extra_css: str = "",
-          footer: str = "", show_logo: bool = True) -> str:
+          footer: str = "", show_logo: bool = True,
+          side_html: str = "") -> str:
     """پوستهٔ کامل یک صفحهٔ چاپی (A4 / A5 / رول حرارتی ۸۰ میلی‌متری)."""
     is_a5 = str(paper).upper() == "A5"
     margin = "8mm" if is_a5 else "15mm"
@@ -220,7 +221,7 @@ def _page(title: str, body: str, paper: str = "A4", thermal: bool = False,
     if thermal:
         css += _THERMAL_CSS
     brand = _brand_html(title, shop_name, shop_phone, shop_address, subtitle,
-                        show_logo=show_logo)
+                        side_html=side_html, show_logo=show_logo)
     return f"""<!DOCTYPE html>
 <html lang="fa" dir="rtl"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -304,6 +305,16 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
     except Exception:
         pass
 
+    # بدهی طرف حساب تا قبل از همین فاکتور و جمع حساب با احتساب آن؛ مبنای
+    # محاسبه دقیقاً همان گردش ثبت‌شده در صورت‌حساب است.
+    prior_balance = 0
+    try:
+        prior_balance = int(store.party_balance_before(
+            party, str(invoice.get("gdate") or ""), invoice_id=invoice.get("id")))
+    except Exception:
+        prior_balance = 0
+    account_total = prior_balance + remaining
+
     rows = []
     for idx, line in enumerate(lines, 1):
         name = line.get("product_name") or line.get("name") or ""
@@ -326,6 +337,11 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
         totals.append(f'<tr><td>پرداخت‌شده</td><td class="num">{_money_t(fmt, paid)}</td></tr>')
         totals.append(f'<tr><td>مانده (بدهی طرف حساب)</td>'
                       f'<td class="num">{_money_t(fmt, remaining)}</td></tr>')
+    if is_sell:
+        totals.append('<tr><td>بدهی قبلی (تا قبل از این فاکتور)</td>'
+                      f'<td class="num">{_money_t(fmt, prior_balance)}</td></tr>')
+        totals.append('<tr><td><b>جمع حساب مشتری با احتساب بدهی قبلی</b></td>'
+                      f'<td class="num"><b>{_money_t(fmt, account_total)}</b></td></tr>')
 
     # کارت‌های خلاصه: خواناترین بخش فاکتور
     due_label = "مانده بدهی شما" if remaining else "تسویه‌شده"
@@ -344,10 +360,14 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
     words_html = (f'<div class="words">مبلغ به حروف: '
                   f'<b>{_safe(words)} تومان</b></div>' if words else "")
 
+    # تاریخ و شمارهٔ فاکتور در سمت چپ سربرگ (کنار نام فروشگاه) چاپ می‌شوند.
+    side_html = (
+        f'<div class="doc-chip">فاکتور {kind}</div>'
+        f'<div style="margin-top:.8mm">شمارهٔ فاکتور: '
+        f'<b>{_safe(invoice.get("invoice_no") or "—")}</b></div>'
+        f'<div>تاریخ: <b>{_safe(fmt.date(invoice.get("jdate") or ""))}</b></div>')
     meta = [
         f'<div><span>نوع سند</span><b>فاکتور {kind}</b></div>',
-        f'<div><span>شمارهٔ فاکتور</span><b>{_safe(invoice.get("invoice_no") or "—")}</b></div>',
-        f'<div><span>تاریخ</span><b>{_safe(fmt.date(invoice.get("jdate") or ""))}</b></div>',
         f'<div><span>{"خریدار" if is_sell else "فروشنده / طرف حساب"}</span>'
         f'<b>{_safe(party)}</b></div>',
     ]
@@ -394,7 +414,7 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
                  auto_print=auto_print, shop_name=shop, shop_phone=shop_phone,
                  shop_address=shop_address,
                  subtitle="فروش قطعات و لوازم موبایل" if not shop else "",
-                 extra_css=_INVOICE_CSS, footer=footer)
+                 extra_css=_INVOICE_CSS, footer=footer, side_html=side_html)
 
 
 def thermal_invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
@@ -624,9 +644,11 @@ def statement_html(statement: Dict[str, Any], store, fmt,
     """
     party = statement.get("party") or {}
     rows = statement.get("rows") or []
-    shop = ""
+    shop = shop_phone = shop_address = ""
     try:
         shop = store.shop_name() or ""
+        shop_phone = store.shop_phone() or ""
+        shop_address = store.shop_address() or ""
     except Exception:
         pass
     meta = [f"طرف حساب: <b>{_safe(party.get('name') or '—')}</b>",
@@ -711,7 +733,6 @@ def statement_html(statement: Dict[str, Any], store, fmt,
                          for label, value in totals)
     body = f"""
 <div class="meta">{''.join(f'<span>{m}</span>' for m in meta)}</div>
-{f'<div class="muted">فروشگاه: {_safe(shop)}</div>' if shop else ''}
 <div class="summary">
 <div>ماندهٔ قبل از بازه: <b>{_money_t(fmt, statement.get('opening'))}</b></div>
 <div>جمع بدهکار: <b>{_money_t(fmt, statement.get('debit_total'))}</b></div>
@@ -726,7 +747,15 @@ def statement_html(statement: Dict[str, Any], store, fmt,
 <div class="note">مثبت = از این طرف حساب طلب داریم؛ منفی = به او بدهکاریم.
 این صورت‌حساب از فاکتورها، خدمات و پرداخت‌های ثبت‌شده ساخته شده است.</div>
 """
-    return _page(f"صورت‌حساب {party.get('name') or ''}", body, paper)
+    try:
+        stamp = fmt.today_label()
+    except Exception:
+        stamp = ""
+    side_html = ('<div class="doc-chip">صورت‌حساب</div>'
+                 f'<div style="margin-top:.8mm">تاریخ چاپ: <b>{_safe(stamp)}</b></div>')
+    return _page(f"صورت‌حساب {party.get('name') or ''}", body, paper,
+                 shop_name=shop, shop_phone=shop_phone, shop_address=shop_address,
+                 side_html=side_html)
 
 
 def _jdate(gdate: Optional[str]) -> str:

@@ -8,7 +8,7 @@ from typing import Any, Dict, Optional
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
-    QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
+    QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QMainWindow, QMenu,
     QPushButton, QScrollArea, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
 )
 
@@ -36,6 +36,11 @@ class LazyTabs:
                 raise KeyError(key)
             cls, host = self._factories[key]
             page = cls(host, self._app)
+            page_layout = page.layout()
+            if page_layout is not None:
+                # صفحه نباید زیر حداقل اندازهٔ محتوایش فشرده شود؛ در این حالت
+                # نوار اسکرول می‌آید نه اینکه جدول‌ها و کارت‌ها له شوند.
+                page_layout.setSizeConstraint(QLayout.SetMinimumSize)
             # هر صفحه داخل یک QScrollArea می‌نشیند تا اگر صفحهٔ پرمحتوا از پنجره
             # پهن‌تر شد، بخش سمت راست/چپ آن از دسترس خارج نشود.
             scroll = QScrollArea()

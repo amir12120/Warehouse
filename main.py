@@ -1269,6 +1269,29 @@ def run_selftest_qt() -> int:
         _check("طرف حساب تازه هیچ گردشی ندارد", store.party_usage(fresh_id) == 0)
         store.delete_party(fresh_id)
         _check("طرف حساب بدون گردش حذف شد", store.party(fresh_id) is None)
+
+        # --- سربرگ فاکتور و صورت‌حساب
+        from amirhesab.core import printing as _printing
+        if not store.shop_name():
+            store.set_setting("shop_name", "فروشگاه آزمون")
+        shop_name = store.shop_name()
+        invoice_row = store.invoice(int(store.list_invoices(kind="sell")[0]["id"]))
+        invoice_lines = store.invoice_lines(int(invoice_row["id"]))
+        invoice_html = _printing.invoice_html(invoice_row, invoice_lines, store, app.fmt)
+        _check("سربرگ فاکتور نام فروشگاه و تاریخ/شمارهٔ سمت چپ را دارد",
+               bool(shop_name) and shop_name in invoice_html
+               and invoice_html.index("brand-side") < invoice_html.index("شمارهٔ فاکتور"))
+        _check("فاکتور بدهی قبلی و جمع حساب مشتری را نشان می‌دهد",
+               "بدهی قبلی" in invoice_html and "جمع حساب مشتری" in invoice_html)
+        statement_doc = store.party_ledger(str(invoice_row.get("party") or ""))
+        statement_html = _printing.statement_html(statement_doc, store, app.fmt)
+        _check("سربرگ صورت‌حساب نام فروشگاه و تاریخ چاپ را دارد",
+               bool(shop_name) and shop_name in statement_html
+               and "تاریخ چاپ" in statement_html)
+        reports_tab = app.tabs["reports"]
+        _check("صفحهٔ گزارش‌ها جدول‌ها را فشرده نمی‌کند",
+               reports_tab.months_tree.minimumHeight() >= 200
+               and reports_tab.turn_tree.minimumHeight() >= 150)
         series = store.daily_profit_series(14)
         _check("سری سود روزانه ۱۴ روز است", len(series) == 14)
         _check("سود خالص = سود + خدمات − هزینه",

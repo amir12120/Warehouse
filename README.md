@@ -389,7 +389,7 @@ RTL/bidi handling, the sales customer picker, printing and the UI navigation.
 `main.py --selftest-qt` builds every Qt page offscreen and exercises purchase,
 sale, partial payment, cheque, return, warehouse transfer, stock counting,
 reorder levels, the profit chart, service income, invoice history, theme
-contrast and every dialog (36 checks,
+contrast, the printed header and every dialog (40 checks,
 used by the build script), and `main.py --selftest-core` does the logic checks
 without a display.
 
