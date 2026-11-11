@@ -1,14 +1,18 @@
 # -*- coding: utf-8 -*-
 from __future__ import annotations
 
-from typing import Iterable, List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence, Callable
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer, QDate
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QLineEdit,
+    QToolButton, QDialog, QGridLayout, QCalendarWidget,
 )
+
+from ..core import jalali
+from ..core.ptext import format_thousands, parse_int
 
 
 def card(title: str = "") -> tuple[QFrame, QVBoxLayout]:
@@ -81,3 +85,129 @@ def primary_btn(text: str) -> QPushButton:
     b = QPushButton(text)
     b.setObjectName("primary")
     return b
+
+
+class MoneyEntry(QLineEdit):
+    """ورودی عدد با جداکنندهٔ هزارگان هنگام تایپ."""
+
+    def __init__(self, parent=None, value: int = 0, width: int = 14):
+        super().__init__(parent)
+        self.setAlignment(Qt.AlignCenter)
+        self.setMinimumWidth(width * 8)
+        self._value = int(value or 0)
+        self.setText(format_thousands(self._value) if self._value else "")
+        self.textEdited.connect(self._on_edit)
+
+    def _on_edit(self, text: str):
+        digits = re.sub(r"[^\d]", "", text or "")
+        try:
+            val = int(digits) if digits else 0
+        except ValueError:
+            val = 0
+        self._value = val
+        formatted = format_thousands(val) if val else ""
+        if formatted != self.text():
+            self.blockSignals(True)
+            self.setText(formatted)
+            self.blockSignals(False)
+            self.setCursorPosition(len(formatted))
+
+    def get_value(self, default: int = 0) -> int:
+        digits = re.sub(r"[^\d]", "", self.text() or "")
+        try:
+            return int(digits) if digits else default
+        except ValueError:
+            return default
+
+    def set_value(self, value: int):
+        self._value = int(value or 0)
+        self.setText(format_thousands(self._value) if self._value else "")
+
+
+class QtyEntry(MoneyEntry):
+    """ورودی تعداد (عدد صحیح)."""
+
+    pass
+
+
+class DateEntry(QWidget):
+    """ورودی تاریخ شمسی با تقویم بازشو."""
+
+    def __init__(self, parent=None, allow_empty: bool = False, width: int = 12,
+                 on_change: Optional[Callable[[], None]] = None,
+                 on_enter: Optional[Callable[[], None]] = None):
+        super().__init__(parent)
+        self.allow_empty = allow_empty
+        self.on_change = on_change
+        self.on_enter = on_enter
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setDirection(QHBoxLayout.RightToLeft)
+        self.entry = QLineEdit()
+        self.entry.setAlignment(Qt.AlignCenter)
+        self.entry.setMinimumWidth(width * 9)
+        layout.addWidget(self.entry, 1)
+        btn = QToolButton()
+        btn.setText("📅")
+        btn.clicked.connect(self.open_calendar)
+        layout.addWidget(btn)
+        self.entry.textChanged.connect(lambda _: self._check())
+        self.entry.returnPressed.connect(self._enter)
+        self.set_today()
+
+    def set_today(self):
+        jy, jm, jd = jalali.today()
+        self.set(jy, jm, jd)
+
+    def set(self, jy: int, jm: int, jd: int):
+        self.entry.setText(jalali.format_j(jy, jm, jd))
+
+    def clear(self):
+        self.entry.setText("")
+
+    def get(self):
+        text = self.entry.text().strip()
+        if not text:
+            return None
+        return jalali.parse_j(text)
+
+    def is_valid(self) -> bool:
+        if not self.entry.text().strip():
+            return self.allow_empty
+        return self.get() is not None
+
+    def _check(self):
+        ok = self.is_valid()
+        if ok:
+            self.entry.setStyleSheet("")
+        else:
+            self.entry.setStyleSheet("border:1px solid #c2261a;")
+        if self.on_change:
+            self.on_change()
+
+    def _enter(self):
+        if self.on_enter:
+            self.on_enter()
+
+    def open_calendar(self):
+        dlg = QDialog(self)
+        dlg.setWindowTitle("انتخاب تاریخ")
+        dlg.setLayoutDirection(Qt.RightToLeft)
+        layout = QVBoxLayout(dlg)
+        # simple: three spin-like line edits for y/m/d
+        from PySide6.QtWidgets import QFormLayout, QSpinBox
+        form = QFormLayout()
+        jy, jm, jd = jalali.today()
+        cur = self.get() or (jy, jm, jd)
+        y_spin = QSpinBox(); y_spin.setRange(1300, 1500); y_spin.setValue(cur[0])
+        m_spin = QSpinBox(); m_spin.setRange(1, 12); m_spin.setValue(cur[1])
+        d_spin = QSpinBox(); d_spin.setRange(1, 31); d_spin.setValue(cur[2])
+        form.addRow("سال", y_spin)
+        form.addRow("ماه", m_spin)
+        form.addRow("روز", d_spin)
+        layout.addLayout(form)
+        ok_btn = QPushButton("انتخاب")
+        ok_btn.clicked.connect(lambda: (self.set(y_spin.value(), m_spin.value(), d_spin.value()),
+                                        self._check(), dlg.accept()))
+        layout.addWidget(ok_btn)
+        dlg.exec()

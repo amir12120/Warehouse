@@ -4,7 +4,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
     QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox, QComboBox)
 from PySide6.QtCore import Qt
 from ..core.services import StoreError
-from .widgets import card, table, fill_table, info, warn, error, confirm, primary_btn
+from .widgets import (card, table, fill_table, info, warn, error, confirm, primary_btn,
+                      MoneyEntry)
 
 class TillTab(QWidget):
     def __init__(self, parent, app):
@@ -19,7 +20,7 @@ class TillTab(QWidget):
         cl.addLayout(row)
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("طرف حساب:")); self.party_entry = QLineEdit(); row2.addWidget(self.party_entry)
-        row2.addWidget(QLabel("مبلغ:")); self.amount = QLineEdit("0"); row2.addWidget(self.amount)
+        row2.addWidget(QLabel("مبلغ:")); self.amount = MoneyEntry(value=0); row2.addWidget(self.amount)
         row2.addWidget(QLabel("نوع:")); self.kind_combo = QComboBox(); self.kind_combo.addItems(["دریافت از مشتری","پرداخت به تأمین‌کننده","سپرده","برداشت"]); row2.addWidget(self.kind_combo)
         cl.addLayout(row2)
         savebtn = primary_btn("💾 ثبت"); savebtn.clicked.connect(self.save); cl.addWidget(savebtn)

@@ -4,7 +4,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
     QLineEdit, QTableWidget, QTableWidgetItem, QMessageBox)
 from PySide6.QtCore import Qt, QTimer
 from ..core.services import StoreError
-from .widgets import card, table, fill_table, info, warn, error, confirm, primary_btn
+from .widgets import (card, table, fill_table, info, warn, error, confirm, primary_btn,
+                      MoneyEntry, QtyEntry, DateEntry)
 
 class PurchaseTab(QWidget):
     def __init__(self, parent, app):
@@ -17,9 +18,7 @@ class PurchaseTab(QWidget):
         c, cl = card("فاکتور خرید")
         row = QHBoxLayout()
         row.addWidget(QLabel("تاریخ:"))
-        self.date_y = QLineEdit(); row.addWidget(self.date_y)
-        self.date_m = QLineEdit(); row.addWidget(self.date_m)
-        self.date_d = QLineEdit(); row.addWidget(self.date_d)
+        self.date_entry = DateEntry(); row.addWidget(self.date_entry)
         row.addWidget(QLabel("تأمین‌کننده:"))
         self.party_entry = QLineEdit(); row.addWidget(self.party_entry)
         cl.addLayout(row)
@@ -27,9 +26,9 @@ class PurchaseTab(QWidget):
         row2.addWidget(QLabel("کالا:"))
         self.product_entry = QLineEdit(); row2.addWidget(self.product_entry)
         row2.addWidget(QLabel("تعداد:"))
-        self.qty = QLineEdit("1"); row2.addWidget(self.qty)
+        self.qty = QtyEntry(value=1); row2.addWidget(self.qty)
         row2.addWidget(QLabel("قیمت:"))
-        self.price = QLineEdit("0"); row2.addWidget(self.price)
+        self.price = MoneyEntry(value=0); row2.addWidget(self.price)
         addbtn = QPushButton("افزودن"); addbtn.clicked.connect(self.add_line); row2.addWidget(addbtn)
         cl.addLayout(row2)
         self.lines_table = table(["کالا","تعداد","قیمت واحد","جمع"])
@@ -52,8 +51,8 @@ class PurchaseTab(QWidget):
         if not name: 
             warn(self,"کالا انتخاب نشده","نام کالا را بنویس."); return
         prod = self.store.find_product(name)
-        qty = int(self.qty.text() or 1)
-        price = int(self.price.text() or 0)
+        qty = self.qty.get_value(1)
+        price = self.price.get_value(0)
         line = {"product_id": int(prod["id"]) if prod else None, "product": name,
                 "product_name": name, "name": name, "qty": qty, "unit_price": price}
         if not prod:
@@ -84,12 +83,13 @@ class PurchaseTab(QWidget):
         self.party_entry.setText(inv.get("party") or "")
         j = inv["jdate"]; parts = str(j).split("/")
         if len(parts)==3:
-            self.date_y.setText(parts[0]); self.date_m.setText(parts[1]); self.date_d.setText(parts[2])
+            self.date_entry.set(int(parts[0]), int(parts[1]), int(parts[2]))
 
     def save(self):
         if not self.lines:
             warn(self,"فاکتور خالی","حداقل یک سطر اضافه کن."); return
-        jy=int(self.date_y.text()); jm=int(self.date_m.text()); jd=int(self.date_d.text())
+        d = self.date_entry.get()
+        jy, jm, jd = d if d else jalali.today()
         party=self.party_entry.text().strip()
         try:
             if self.editing_id:

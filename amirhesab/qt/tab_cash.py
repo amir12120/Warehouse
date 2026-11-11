@@ -4,7 +4,8 @@ from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel, QPushB
     QLineEdit, QComboBox, QTableWidget, QTableWidgetItem, QMessageBox)
 from PySide6.QtCore import Qt
 from ..core.services import StoreError
-from .widgets import card, table, fill_table, info, warn, error, confirm, primary_btn
+from .widgets import (card, table, fill_table, info, warn, error, confirm, primary_btn,
+                      MoneyEntry, QtyEntry, DateEntry)
 
 class CashTab(QWidget):
     def __init__(self, parent, app):
@@ -18,22 +19,18 @@ class CashTab(QWidget):
         self.kind_combo = QComboBox(); self.kind_combo.addItems(["هزینه","خدمت"]); self.kind_combo.currentIndexChanged.connect(self._kind_changed)
         row.addWidget(self.kind_combo)
         row.addWidget(QLabel("تاریخ:"))
-        self.date_y = QLineEdit(); row.addWidget(self.date_y)
-        self.date_m = QLineEdit(); row.addWidget(self.date_m)
-        self.date_d = QLineEdit(); row.addWidget(self.date_d)
+        self.date_entry = DateEntry(); row.addWidget(self.date_entry)
         cl.addLayout(row)
         row2 = QHBoxLayout()
         row2.addWidget(QLabel("عنوان:")); self.title_entry = QLineEdit(); row2.addWidget(self.title_entry)
         row2.addWidget(QLabel("دسته:")); self.category = QComboBox(); row2.addWidget(self.category)
-        row2.addWidget(QLabel("مبلغ:")); self.amount = QLineEdit("0"); row2.addWidget(self.amount)
+        row2.addWidget(QLabel("مبلغ:")); self.amount = MoneyEntry(value=0); row2.addWidget(self.amount)
         cl.addLayout(row2)
         savebtn = primary_btn("💾 ذخیره"); savebtn.clicked.connect(self.save); cl.addWidget(savebtn)
         self.tree = table(["نوع","عنوان","دسته","مبلغ","تاریخ"])
         cl.addWidget(self.tree)
         layout.addWidget(c, 1)
-        from ..core import jalali
-        y,m,d = jalali.today()
-        self.date_y.setText(str(y)); self.date_m.setText(str(m)); self.date_d.setText(str(d))
+        self.date_entry.set_today()
         self._kind_changed()
         self.refresh()
 
@@ -51,8 +48,10 @@ class CashTab(QWidget):
         title = self.title_entry.text().strip()
         if not title:
             warn(self,"عنوان خالی","عنوان را بنویس."); return
-        amount = int(self.amount.text() or 0)
-        jy=int(self.date_y.text()); jm=int(self.date_m.text()); jd=int(self.date_d.text())
+        amount = self.amount.get_value(0)
+        d = self.date_entry.get()
+        from ..core import jalali
+        jy, jm, jd = d if d else jalali.today()
         try:
             self.store.add_cash_entry(kind, title, amount, jy, jm, jd, category=self.category.currentText())
         except Exception as exc:
