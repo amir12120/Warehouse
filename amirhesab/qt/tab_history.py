@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLineEdit,
 from ..core import printing
 from ..core.services import StoreError
 from .widgets import (DateEntry, card, confirm, danger_btn, error, fill_table,
-                      info, muted, primary_btn, selected_id, table, warn)
+                      flow, info, muted, primary_btn, selected_id, table, warn)
 
 KIND_FILTERS = [("همه", None), ("فروش", "sell"), ("خرید", "buy")]
 
@@ -50,7 +50,7 @@ class HistoryTab(QWidget):
         bar.addWidget(clear)
         hl.addLayout(bar)
 
-        bar2 = QHBoxLayout()
+        buttons = []
         for text, handler in (("👁 مشاهدهٔ جزئیات", self.open_invoice),
                               ("✏️ ویرایش فاکتور", self.edit_invoice),
                               ("🖶 چاپ فاکتور", self.print_invoice),
@@ -60,12 +60,11 @@ class HistoryTab(QWidget):
                               ("✉️ پیامک", self.send_sms)):
             button = QPushButton(text)
             button.clicked.connect(handler)
-            bar2.addWidget(button)
+            buttons.append(button)
         delete = danger_btn("🗑 حذف فاکتور")
         delete.clicked.connect(self.delete_invoice)
-        bar2.addWidget(delete)
-        bar2.addStretch(1)
-        hl.addLayout(bar2)
+        buttons.append(delete)
+        hl.addWidget(flow(*buttons))
         layout.addWidget(head)
 
         body_card, body = card("")

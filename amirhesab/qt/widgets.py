@@ -7,10 +7,12 @@ from typing import Any, Iterable, List, Optional, Sequence, Callable
 from PySide6.QtCore import Qt, QTimer, QDate
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
-    QComboBox, QFrame, QHBoxLayout, QHeaderView, QLabel, QMessageBox, QPushButton,
-    QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget, QLineEdit,
-    QToolButton, QDialog, QGridLayout, QCalendarWidget,
+    QComboBox, QCompleter, QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout,
+    QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
+    QVBoxLayout, QWidget, QLineEdit, QToolButton, QDialog, QGridLayout,
+    QCalendarWidget,
 )
+from PySide6.QtCore import QRect, QSize, QPoint
 
 from ..core import jalali
 from ..core.ptext import format_thousands, parse_int
@@ -99,6 +101,86 @@ def confirm(parent, title: str, text: str, danger: bool = False) -> bool:
     return box.exec() == QMessageBox.Yes
 
 
+class FlowLayout(QLayout):
+    """چیدمان جاری: دکمه‌ها در چند ردیف می‌پیچند تا از پنجره بیرون نزنند."""
+
+    def __init__(self, parent=None, margin: int = 0, spacing: int = 6):
+        super().__init__(parent)
+        self._items = []
+        self._spacing = spacing
+        self.setContentsMargins(margin, margin, margin, margin)
+
+    def addItem(self, item):  # noqa: N802 - امضای Qt
+        self._items.append(item)
+
+    def count(self):
+        return len(self._items)
+
+    def itemAt(self, index):  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items[index]
+        return None
+
+    def takeAt(self, index):  # noqa: N802
+        if 0 <= index < len(self._items):
+            return self._items.pop(index)
+        return None
+
+    def expandingDirections(self):  # noqa: N802
+        return Qt.Orientation(0)
+
+    def hasHeightForWidth(self):  # noqa: N802
+        return True
+
+    def heightForWidth(self, width):  # noqa: N802
+        return self._do_layout(QRect(0, 0, width, 0), test_only=True)
+
+    def setGeometry(self, rect):  # noqa: N802
+        super().setGeometry(rect)
+        self._do_layout(rect, test_only=False)
+
+    def sizeHint(self):  # noqa: N802
+        return self.minimumSize()
+
+    def minimumSize(self):  # noqa: N802
+        size = QSize()
+        for item in self._items:
+            size = size.expandedTo(item.minimumSize())
+        margins = self.contentsMargins()
+        return size + QSize(margins.left() + margins.right(),
+                            margins.top() + margins.bottom())
+
+    def _do_layout(self, rect, test_only: bool) -> int:
+        margins = self.contentsMargins()
+        effective = rect.adjusted(margins.left(), margins.top(),
+                                  -margins.right(), -margins.bottom())
+        x, y = effective.x(), effective.y()
+        line_height = 0
+        for item in self._items:
+            widget_size = item.sizeHint()
+            next_x = x + widget_size.width() + self._spacing
+            if next_x - self._spacing > effective.right() and line_height > 0:
+                x = effective.x()
+                y = y + line_height + self._spacing
+                next_x = x + widget_size.width() + self._spacing
+                line_height = 0
+            if not test_only:
+                item.setGeometry(QRect(QPoint(x, y), widget_size))
+            x = next_x
+            line_height = max(line_height, widget_size.height())
+        return y + line_height - rect.y() + margins.bottom()
+
+
+def flow(*widgets, spacing: int = 6) -> QWidget:
+    """ردیفی از دکمه‌ها که در چند خط می‌پیچد."""
+    host = QWidget()
+    layout = FlowLayout(host, spacing=spacing)
+    for widget in widgets:
+        widget.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
+        layout.addWidget(widget)
+    return host
+
+
 def primary_btn(text: str) -> QPushButton:
     b = QPushButton(text)
     b.setObjectName("primary")
@@ -145,10 +227,20 @@ class PartyPicker(QComboBox):
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setMinimumWidth(240)
+        self.setMinimumWidth(170)
         self.reload(keep=False)
+        self._install_completer()
         self.currentTextChanged.connect(self._changed)
         self.editTextChanged.connect(self._changed)
+
+    def _install_completer(self) -> None:
+        """با تایپ بخشی از نام، فهرست مشتریان/تأمین‌کنندگان باز می‌شود."""
+        completer = QCompleter(self.model(), self)
+        completer.setCaseSensitivity(Qt.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchContains)
+        completer.setCompletionMode(QCompleter.PopupCompletion)
+        completer.setMaxVisibleItems(12)
+        self.setCompleter(completer)
 
     def reload(self, keep: bool = True) -> None:
         text = self.currentText() if keep else ""
@@ -185,8 +277,14 @@ class ProductPicker(QComboBox):
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setMinimumWidth(280)
+        self.setMinimumWidth(200)
         self._fill("")
+        completer = QCompleter(self.model(), self)
+        completer.setCaseSensitivity(Qt.CaseInsensitive)
+        completer.setFilterMode(Qt.MatchContains)
+        completer.setCompletionMode(QCompleter.PopupCompletion)
+        completer.setMaxVisibleItems(12)
+        self.setCompleter(completer)
         self.editTextChanged.connect(self._fill)
 
     def _fill(self, text: str) -> None:
@@ -242,7 +340,9 @@ class MoneyEntry(QLineEdit):
     def __init__(self, parent=None, value: int = 0, width: int = 14):
         super().__init__(parent)
         self.setAlignment(Qt.AlignCenter)
-        self.setMinimumWidth(width * 8)
+        # اندازهٔ جمع‌وجور: عرض حداکثر تا ۱۴ نویسه، وگرنه ردیف فرم بی‌دلیل پهن می‌شد.
+        self.setMinimumWidth(min(max(width * 6, 70), 160))
+        self.setMaximumWidth(min(max(width * 10, 110), 260))
         self._value = int(value or 0)
         self.setText(format_thousands(self._value) if self._value else "")
         self.textEdited.connect(self._on_edit)
@@ -282,7 +382,7 @@ class QtyEntry(MoneyEntry):
 class DateEntry(QWidget):
     """ورودی تاریخ شمسی با تقویم بازشو."""
 
-    def __init__(self, parent=None, allow_empty: bool = False, width: int = 12,
+    def __init__(self, parent=None, allow_empty: bool = False, width: int = 9,
                  on_change: Optional[Callable[[], None]] = None,
                  on_enter: Optional[Callable[[], None]] = None):
         super().__init__(parent)
@@ -294,15 +394,20 @@ class DateEntry(QWidget):
         layout.setDirection(QHBoxLayout.RightToLeft)
         self.entry = QLineEdit()
         self.entry.setAlignment(Qt.AlignCenter)
-        self.entry.setMinimumWidth(width * 9)
+        self.entry.setMinimumWidth(max(width * 6, 78))
+        self.entry.setMaximumWidth(max(width * 10, 130))
         layout.addWidget(self.entry, 1)
         btn = QToolButton()
         btn.setText("📅")
+        btn.setCursor(Qt.PointingHandCursor)
         btn.clicked.connect(self.open_calendar)
         layout.addWidget(btn)
         self.entry.textChanged.connect(lambda _: self._check())
         self.entry.returnPressed.connect(self._enter)
-        self.set_today()
+        self.setMinimumWidth(max(width * 6, 78))
+        # در فیلترها (allow_empty) تاریخ خالی شروع می‌شود تا فیلتر بازه اعمال نشود.
+        if not allow_empty:
+            self.set_today()
 
     def set_today(self):
         jy, jm, jd = jalali.today()

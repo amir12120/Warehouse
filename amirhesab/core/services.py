@@ -922,6 +922,19 @@ class Store:
         self.db.execute("UPDATE parties SET archived=? WHERE id=?",
                         (1 if archived else 0, int(party_id)))
 
+    def party_usage(self, party_id: int) -> int:
+        """تعداد سند/پرداخت/هزینهٔ ثبت‌شده برای یک طرف حساب."""
+        row = self.party(party_id)
+        if not row:
+            return 0
+        norm = str(row["norm"])
+        return (int(self.db.value("SELECT COUNT(*) FROM invoices WHERE party_norm=?",
+                                  (norm,), 0))
+                + int(self.db.value("SELECT COUNT(*) FROM payments WHERE party_norm=?",
+                                    (norm,), 0))
+                + int(self.db.value("SELECT COUNT(*) FROM cash_entries WHERE party_norm=?",
+                                    (norm,), 0)))
+
     def delete_party(self, party_id: int) -> None:
         """حذف طرف حساب فقط وقتی هیچ سابقه‌ای ندارد؛ وگرنه آرشیو می‌شود."""
         row = self.party(party_id)

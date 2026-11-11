@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QMainWindow, QMenu,
-    QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
+    QPushButton, QScrollArea, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
 )
 
 from .. import APP_NAME, VERSION
@@ -27,6 +27,7 @@ class LazyTabs:
         self._app = app
         self._factories = dict(factories)
         self._pages = {}
+        self._scrolls = {}
 
     def __getitem__(self, key):
         page = self._pages.get(key)
@@ -35,9 +36,22 @@ class LazyTabs:
                 raise KeyError(key)
             cls, host = self._factories[key]
             page = cls(host, self._app)
+            # هر صفحه داخل یک QScrollArea می‌نشیند تا اگر صفحهٔ پرمحتوا از پنجره
+            # پهن‌تر شد، بخش سمت راست/چپ آن از دسترس خارج نشود.
+            scroll = QScrollArea()
+            scroll.setWidgetResizable(True)
+            scroll.setFrameShape(QScrollArea.NoFrame)
+            scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
+            scroll.setWidget(page)
             self._pages[key] = page
-            self._app.stack.addWidget(page)
+            self._scrolls[key] = scroll
+            self._app.stack.addWidget(scroll)
         return page
+
+    def container(self, key):
+        """ویجت واقعی داخل QStackedWidget (پوشش اسکرول همان صفحه)."""
+        return self._scrolls.get(key)
 
     def get(self, key, default=None):
         try:
@@ -150,6 +164,17 @@ class QtApp:
         header.setObjectName("header")
         hl = QHBoxLayout(header)
         hl.setContentsMargins(12, 8, 12, 8)
+        self.logo_label = QLabel()
+        logo_path = assets.logo_png(32)
+        if logo_path:
+            pixmap = QPixmap(str(logo_path))
+            if not pixmap.isNull():
+                self.logo_label.setPixmap(
+                    pixmap.scaledToHeight(30, Qt.SmoothTransformation))
+        if self.logo_label.pixmap() is None or self.logo_label.pixmap().isNull():
+            self.logo_label.setText("🧾")
+        self.logo_label.setToolTip(APP_NAME)
+        hl.addWidget(self.logo_label)
         self.shop_label = QLabel(self.store.shop_name() or APP_NAME)
         self.shop_label.setObjectName("brand")
         hl.addWidget(self.shop_label)
@@ -172,6 +197,7 @@ class QtApp:
 
         # nav bar
         nav = QFrame()
+        nav.setObjectName("navBar")
         navl = QHBoxLayout(nav)
         navl.setContentsMargins(10, 6, 10, 6)
         self.nav_widgets = {}
@@ -180,11 +206,15 @@ class QtApp:
             if len(children) == 1:
                 key = children[0][0]
                 btn = QPushButton(f"{icon}  {label}")
+                btn.setObjectName("nav")
+                btn.setCursor(Qt.PointingHandCursor)
                 btn.clicked.connect(lambda checked=False, k=key: self.select_tab(k))
                 navl.addWidget(btn)
                 self.nav_widgets[group_key] = btn
             else:
                 btn = QPushButton(f"{icon}  {label}  ▾")
+                btn.setObjectName("nav")
+                btn.setCursor(Qt.PointingHandCursor)
                 menu = QMenu(btn)
                 for key, title, _cls in children:
                     act = menu.addAction(title)
@@ -259,7 +289,9 @@ class QtApp:
             return
         self._nav_var = key
         page = self.tabs[key]
-        self.stack.setCurrentWidget(page)
+        container = self.tabs.container(key)
+        self.stack.setCurrentWidget(container if container is not None else page)
+        page.updateGeometry()
         # highlight nav
         active = None
         for gk, icon, label, children in NAV_GROUPS:

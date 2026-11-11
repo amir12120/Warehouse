@@ -610,7 +610,7 @@ class ReturnDialog(BaseDialog):
         self.kind_combo = QComboBox()
         for key, label in RETURN_KINDS.items():
             self.kind_combo.addItem(label, key)
-        self.kind_combo.currentIndexChanged.connect(self._load_invoices)
+        self.kind_combo.currentIndexChanged.connect(self._kind_changed)
         top.addWidget(self.kind_combo)
         top.addWidget(QLabel("فاکتور:"))
         self.invoice_combo = QComboBox()
@@ -621,6 +621,16 @@ class ReturnDialog(BaseDialog):
         top.addWidget(self.date)
         self.body.addLayout(top)
 
+        party_row = QHBoxLayout()
+        party_row.addWidget(QLabel("طرف حساب:"))
+        self.party_picker = PartyPicker(self, store=store, kind="customer")
+        party_row.addWidget(self.party_picker, 1)
+        self.only_party = QComboBox()
+        self.only_party.addItem("همهٔ فاکتورها", False)
+        self.only_party.addItem("فقط فاکتورهای همین طرف حساب", True)
+        self.only_party.currentIndexChanged.connect(self._load_invoices)
+        party_row.addWidget(self.only_party)
+        self.body.addLayout(party_row)
         self.party_label = muted("طرف حساب: —")
         self.body.addWidget(self.party_label)
         self.tree = QTableWidget(0, 4)
@@ -649,8 +659,19 @@ class ReturnDialog(BaseDialog):
     def _invoice_kind(self) -> str:
         return "sell" if self._kind() == "sell_return" else "buy"
 
+    def _kind_changed(self, *_args) -> None:
+        self.party_picker.kind = "customer" if self._kind() == "sell_return" else "supplier"
+        self.party_picker.reload(keep=True)
+        self._load_invoices()
+
     def _load_invoices(self, *_args) -> None:
         invoices = self.store.list_invoices(kind=self._invoice_kind(), limit=300)
+        if self.only_party.currentData():
+            from ..core.ptext import normalize
+            needle = normalize(self.party_picker.text())
+            if needle:
+                invoices = [inv for inv in invoices
+                            if needle in normalize(str(inv.get("party") or ""))]
         self.invoice_combo.blockSignals(True)
         self.invoice_combo.clear()
         for inv in invoices:

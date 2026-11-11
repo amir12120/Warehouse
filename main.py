@@ -1226,6 +1226,49 @@ def run_selftest_qt() -> int:
         _check("متن یادآوری بدهی ساخته می‌شود",
                target is not None and "ماندهٔ حساب" in message
                and format_num(50000, fa=False) in message)
+
+        # --- خوانایی در حالت روز و شب
+        from amirhesab.qt.style import qss as _qss
+        from amirhesab.ui import theme as _theme
+        _previous_mode = _theme.mode()
+        _contrast = True
+        for _mode in ("light", "dark"):
+            _theme.set_mode(_mode)
+            _style = _qss()
+            _text = _theme.COLORS["text"]
+            _contrast = (_contrast and f"color: {_text}" in _style
+                         and f"background: {_theme.COLORS['card']}" in _style)
+        _theme.set_mode(_previous_mode)
+        app.root.setStyleSheet(_qss())
+        _check("منوها و متن‌ها در حالت روز و شب خوانا هستند", _contrast)
+
+        # --- تاریخچهٔ فاکتورها
+        history = app.tabs["history"]
+        history.kind_combo.setCurrentIndex(0)
+        history.from_date.clear()
+        history.to_date.clear()
+        history.search.clear()
+        history.refresh()
+        _check("تاریخچهٔ فاکتورها فاکتورهای ثبت‌شده را نشان می‌دهد",
+               history.tree.rowCount() >= 1)
+        _check("فیلتر تاریخ تاریخچه پیش‌فرض خالی است",
+               history.from_date.get() is None and history.to_date.get() is None
+               and history.tree.rowCount() == len(store.list_invoices()))
+
+        # --- برگشت کالا با انتخاب طرف حساب
+        from amirhesab.qt import dialogs as _dialogs
+        return_dialog = _dialogs.ReturnDialog(app.tabs["returns"], store, app.fmt)
+        _check("پنجرهٔ برگشت هم فهرست طرف حساب دارد هم فهرست فاکتور",
+               return_dialog.party_picker.completer() is not None
+               and return_dialog.invoice_combo.count() >= 1)
+        return_dialog.close()
+
+        # --- حذف طرف حساب بدون گردش
+        fresh = store.save_party("مشتری بدون سند آزمایشی", kind="customer")
+        fresh_id = int(fresh["id"]) if isinstance(fresh, dict) else int(fresh)
+        _check("طرف حساب تازه هیچ گردشی ندارد", store.party_usage(fresh_id) == 0)
+        store.delete_party(fresh_id)
+        _check("طرف حساب بدون گردش حذف شد", store.party(fresh_id) is None)
         series = store.daily_profit_series(14)
         _check("سری سود روزانه ۱۴ روز است", len(series) == 14)
         _check("سود خالص = سود + خدمات − هزینه",
