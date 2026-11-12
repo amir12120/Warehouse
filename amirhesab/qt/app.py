@@ -490,8 +490,9 @@ class QtApp:
         self.shop_label.setText(self.store.shop_name() or APP_NAME)
 
     def play_startup_sound(self):
+        """صدای باز شدن برنامه (اگر در تنظیمات خاموش نشده باشد)."""
         try:
-            self.root.show()
+            sounds.play_startup(self.store)
         except Exception:
             pass
 

@@ -285,6 +285,22 @@ def _open_html(html: str, filename: str) -> Path:
     return path
 
 
+def _paper_for(store, paper: Optional[str]) -> str:
+    """اندازهٔ کاغذ چاپ: مقدار صریح، وگرنه تنظیم «paper_size» (A4/A5)."""
+    if paper:
+        name = str(paper).strip().upper()
+        if name in ("A4", "A5"):
+            return name
+    if store is not None:
+        try:
+            saved = str(store.setting("paper_size", "A4") or "A4").strip().upper()
+        except Exception:
+            saved = "A4"
+        if saved in ("A4", "A5"):
+            return saved
+    return "A4"
+
+
 def _money(fmt, value) -> str:
     try:
         return fmt.money(int(value or 0))
@@ -300,9 +316,9 @@ def _money_t(fmt, value) -> str:
 
 
 def print_invoice(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
-                  store, fmt, paper: str = "A4") -> None:
+                  store, fmt, paper: Optional[str] = None) -> None:
     """چاپ فاکتور خرید/فروش با همهٔ جزئیات (اقلام، تخفیف، ارسال، مانده)."""
-    html = invoice_html(invoice, lines, store, fmt, paper=paper)
+    html = invoice_html(invoice, lines, store, fmt, paper=_paper_for(store, paper))
     _open_html(html, f"invoice_{invoice.get('id') or 'new'}.html")
 
 
@@ -469,7 +485,8 @@ def print_thermal(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
 
 
 def invoice_pdf(invoice: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt,
-                path: str | Path | None = None) -> Path:
+                path: str | Path | None = None,
+                paper: Optional[str] = None) -> Path:
     """ساخت PDF واقعی از فاکتور با Edge/Chrome نصب‌شده روی ویندوز.
 
     اگر مرورگری برای تبدیل HTML به PDF پیدا نشود، خطای فارسی با راهنمای
@@ -479,7 +496,8 @@ def invoice_pdf(invoice: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt
         Path(tempfile.gettempdir()) / "AmirHesab" /
         f"invoice-{invoice.get('invoice_no') or invoice.get('id') or 'new'}.pdf")
     target.parent.mkdir(parents=True, exist_ok=True)
-    html = invoice_html(invoice, lines, store, fmt, auto_print=False)
+    html = invoice_html(invoice, lines, store, fmt, auto_print=False,
+                        paper=_paper_for(store, paper))
     html_path = target.with_suffix(".html")
     html_path.write_text(html, encoding="utf-8")
     browser = _browser_executable()
@@ -621,7 +639,8 @@ def return_html(ret: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt,
 
 
 def inventory_html(products: List[Dict[str, Any]], fmt, store=None,
-                   paper: str = "A4") -> str:
+                   paper: Optional[str] = None) -> str:
+    paper = _paper_for(store, paper)
     """HTML فهرست موجودی انبار با سربرگ فروشگاه."""
     rows = []
     total_value = 0
@@ -648,8 +667,8 @@ def inventory_html(products: List[Dict[str, Any]], fmt, store=None,
     return _page("فهرست موجودی انبار", body, paper, **fields)
 
 
-def print_inventory(products: List[Dict[str, Any]], fmt, paper: str = "A4",
-                    store=None) -> None:
+def print_inventory(products: List[Dict[str, Any]], fmt,
+                    paper: Optional[str] = None, store=None) -> None:
     """چاپ فهرست موجودی انبار."""
     _open_html(inventory_html(products, fmt, store, paper), "inventory_list.html")
 
@@ -810,7 +829,8 @@ def _jdate(gdate: Optional[str]) -> str:
 
 
 def print_statement(statement: Dict[str, Any], store, fmt,
-                    paper: str = "A4") -> None:
+                    paper: Optional[str] = None) -> None:
+    paper = _paper_for(store, paper)
     party = statement.get("party") or {}
     name = str(party.get("name") or "statement")
     safe_name = "".join(ch if ch.isalnum() else "-" for ch in name)[:40]
@@ -819,15 +839,17 @@ def print_statement(statement: Dict[str, Any], store, fmt,
 
 
 def save_statement_html(path: str | Path, statement: Dict[str, Any], store,
-                        fmt, paper: str = "A4") -> Path:
+                        fmt, paper: Optional[str] = None) -> Path:
     path = Path(path)
-    path.write_text(statement_html(statement, store, fmt, paper), encoding="utf-8")
+    path.write_text(statement_html(statement, store, fmt, _paper_for(store, paper)),
+                    encoding="utf-8")
     return path
 
 
 def party_list_html(rows: List[Dict[str, Any]], fmt, store=None,
-                    paper: str = "A4",
+                    paper: Optional[str] = None,
                     title: str = "فهرست حساب مشتریان و تأمین‌کنندگان") -> str:
+    paper = _paper_for(store, paper)
     """HTML فهرست حساب طرف حساب‌ها با سربرگ فروشگاه."""
     body_rows = []
     total_receivable = 0
@@ -861,14 +883,16 @@ def party_list_html(rows: List[Dict[str, Any]], fmt, store=None,
     return _page(title, body, paper, **fields)
 
 
-def print_party_list(rows: List[Dict[str, Any]], fmt, paper: str = "A4",
+def print_party_list(rows: List[Dict[str, Any]], fmt,
+                     paper: Optional[str] = None,
                      title: str = "فهرست حساب مشتریان و تأمین‌کنندگان",
                      store=None) -> None:
     _open_html(party_list_html(rows, fmt, store, paper, title), "party_list.html")
 
 
 def till_html(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
-              store=None, paper: str = "A4") -> str:
+              store=None, paper: Optional[str] = None) -> str:
+    paper = _paper_for(store, paper)
     """HTML دفتر صندوق با سربرگ فروشگاه."""
     body_rows = []
     for r in rows:
@@ -901,5 +925,5 @@ def till_html(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
 
 
 def print_till(rows: List[Dict[str, Any]], summary: Dict[str, Any], fmt,
-               paper: str = "A4", store=None) -> None:
+               paper: Optional[str] = None, store=None) -> None:
     _open_html(till_html(rows, summary, fmt, store, paper), "till_book.html")

@@ -327,11 +327,19 @@ class TestServiceReceivable(PartyTestBase):
         with self.assertRaises(StoreError):
             self.service(amount=100000, received=-1)
 
-    def test_expense_is_always_paid_in_full(self):
+    def test_expense_can_be_paid_partially(self):
+        # بدون طرف حساب، هزینهٔ نسیه معنا ندارد و باید خطا بدهد
+        with self.assertRaises(StoreError):
+            self.store.add_cash_entry("expense", "اجاره", 500000, self.jy, self.jm, 3,
+                                      received=100000)
         result = self.store.add_cash_entry("expense", "اجاره", 500000, self.jy, self.jm, 3,
-                                           received=1000)
-        self.assertEqual(int(result["received"]), 500000)
-        self.assertEqual(self.store.cash_balance(), -500000)
+                                           received=100000, party="مالک مغازه")
+        self.assertEqual(int(result["received"]), 100000)
+        self.assertEqual(int(result["due"]), 400000)
+        # فقط پرداختی نقدی از صندوق خارج می‌شود و باقی‌مانده بدهی ماست
+        self.assertEqual(self.store.cash_balance(), -100000)
+        self.assertEqual(self.store.party_balance("مالک مغازه"), -400000)
+        self.assertEqual(self.store.payables_total(), 400000)
 
     def test_editing_service_keeps_or_changes_received(self):
         result = self.service(amount=300000, received=100000)

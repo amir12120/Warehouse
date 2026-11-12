@@ -1005,6 +1005,10 @@ class Store:
         services = [dict(r) for r in self.db.query(
             "SELECT party, party_norm, amount, cash_amount, gdate FROM cash_entries "
             "WHERE kind='service' AND TRIM(party)<>''")]
+        # هزینه‌هایی که کامل پرداخت نشده‌اند: باقی‌‌مانده بدهی ما به طرف حساب است.
+        expense_dues = [dict(r) for r in self.db.query(
+            "SELECT party, party_norm, amount, cash_amount, gdate FROM cash_entries "
+            "WHERE kind='expense' AND TRIM(party)<>'' AND amount > cash_amount")]
         returns = [dict(r) for r in self.db.query(
             "SELECT party, party_norm, kind, total, gdate FROM returns")]
         data: Dict[str, Dict[str, Any]] = {}
@@ -1016,6 +1020,7 @@ class Store:
                        "kind": "both", "opening_balance": 0, "sell": 0, "buy": 0,
                        "paid_in": 0, "paid_out": 0, "invoice_count": 0,
                        "payment_count": 0, "service_due": 0, "service_count": 0,
+                       "expense_due": 0, "expense_count": 0,
                        "sell_return": 0, "buy_return": 0, "return_count": 0,
                        "last_gdate": "", "archived": 0}
                 data[norm] = row
@@ -1069,6 +1074,17 @@ class Store:
             item["service_count"] = int(item["service_count"]) + 1
             item.setdefault("inferred_kind", "customer")
             item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
+        for row in expense_dues:
+            name = self._clean_party_name(row["party"])
+            norm = str(row["party_norm"] or "") or normalize_key(name)
+            if not norm:
+                continue
+            item = slot(norm, name)
+            due = int(row["amount"] or 0) - int(row["cash_amount"] or 0)
+            item["expense_due"] = int(item["expense_due"]) + due
+            item["expense_count"] = int(item["expense_count"]) + 1
+            item.setdefault("inferred_kind", "supplier")
+            item["last_gdate"] = max(str(item["last_gdate"] or ""), str(row["gdate"] or ""))
         for row in returns:
             name = self._clean_party_name(row["party"])
             norm = str(row["party_norm"] or "") or normalize_key(name)
@@ -1094,6 +1110,7 @@ class Store:
             balance = (int(item["opening_balance"]) + int(item["sell"])
                        - int(item["buy"]) - int(item["paid_in"]) + int(item["paid_out"])
                        + int(item.get("service_due") or 0)
+                       - int(item.get("expense_due") or 0)
                        - int(item.get("sell_return") or 0)
                        + int(item.get("buy_return") or 0))
             item["balance"] = balance
@@ -1173,6 +1190,10 @@ class Store:
         total += int(self.db.value(
             "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
             "WHERE kind='service' AND party_norm=? AND gdate<?", (norm, gdate), 0))
+        # هزینهٔ نسیه: باقی‌ماندهٔ پرداخت‌نشده بدهیِ ما به طرف حساب است.
+        total -= int(self.db.value(
+            "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
+            "WHERE kind='expense' AND party_norm=? AND gdate<?", (norm, gdate), 0))
         total += int(self.db.value(
             "SELECT COALESCE(SUM(CASE WHEN kind='buy_return' THEN total ELSE -total END), 0) "
             "FROM returns WHERE party_norm=? AND gdate<?", (norm, gdate), 0))
@@ -1207,6 +1228,10 @@ class Store:
             prior += int(self.db.value(
                 "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
                 "WHERE kind='service' AND party_norm=? AND gdate<?",
+                (norm, from_iso), 0))
+            prior -= int(self.db.value(
+                "SELECT COALESCE(SUM(amount - cash_amount), 0) FROM cash_entries "
+                "WHERE kind='expense' AND party_norm=? AND gdate<?",
                 (norm, from_iso), 0))
             prior += int(self.db.value(
                 "SELECT COALESCE(SUM(CASE WHEN kind='buy_return' THEN total ELSE -total END), 0) "
@@ -1344,6 +1369,42 @@ class Store:
                 "user_note": str(row["note"] or ""),
                 "cash_id": int(row["id"]),
                 "service_amount": amount, "received": received,
+                "items": [],
+            })
+
+        # هزینه‌های نسیه: مبلغ هزینه بستانکار طرف حساب و پرداختی نقدی بدهکار او
+        # می‌شود؛ پس باقی‌ماندهٔ پرداخت‌نشده در ماندهٔ حساب (منفی = بدهی ما)
+        # دیده می‌شود.
+        expense_sql = ("SELECT id, title, category, amount, cash_amount, gdate, jdate, "
+                       "invoice_no, note FROM cash_entries "
+                       "WHERE kind='expense' AND party_norm=? AND amount > cash_amount")
+        exp_params: List[Any] = [norm]
+        if from_iso:
+            expense_sql += " AND gdate>=?"
+            exp_params.append(from_iso)
+        if to_iso:
+            expense_sql += " AND gdate<=?"
+            exp_params.append(to_iso)
+        for row in self.db.query(expense_sql, tuple(exp_params)):
+            amount = int(row["amount"] or 0)
+            paid = int(row["cash_amount"] or 0)
+            bits = [f"مبلغ هزینه {format_num(amount, fa=False)}",
+                    f"پرداخت نقدی {format_num(paid, fa=False)}",
+                    f"باقی‌مانده {format_num(amount - paid, fa=False)}"]
+            if row["category"]:
+                bits.append(str(row["category"]))
+            if row["note"]:
+                bits.append(str(row["note"]))
+            entries.append({
+                "gdate": str(row["gdate"] or ""), "jdate": str(row["jdate"] or ""),
+                "kind": "expense", "kind_label": "هزینه",
+                "title": ("هزینه — " + str(row["title"] or "")
+                          + (f" — شمارهٔ سند {row['invoice_no']}" if row["invoice_no"] else "")),
+                "ref": str(row["invoice_no"] or ""),
+                "debit": paid, "credit": amount,
+                "note": " — ".join(bits),
+                "user_note": str(row["note"] or ""),
+                "cash_id": int(row["id"]),
                 "items": [],
             })
 
@@ -2951,6 +3012,10 @@ class Store:
         data = self._validate_cash(kind, title, amount, received)
         party_clean = self._clean_party_name(party)
         party_norm = normalize_key(party_clean)
+        if data["kind"] == "expense" and data["received"] < data["amount"] and not party_clean:
+            raise StoreError(
+                "این هزینه کامل پرداخت نشده است؛ برای اینکه باقی‌مانده به حساب کسی "
+                "بماند، طرف حساب (طلبکار) را وارد کن.")
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         with self._tx():
@@ -2981,12 +3046,16 @@ class Store:
         existing = self.cash_entry(entry_id)
         if not existing:
             raise StoreError("ثبت مورد نظر پیدا نشد.")
-        if received is None and str(existing.get("kind")) == "service":
-            # مبلغ دریافتیِ قبلی حفظ می‌شود مگر آنکه صریحاً عوض شود
+        if received is None:
+            # مبلغ دریافتی/پرداختی قبلی حفظ می‌شود مگر آنکه صریحاً عوض شود
             received = int(existing.get("cash_amount") or 0)
         data = self._validate_cash(kind, title, amount, received)
         party_clean = self._clean_party_name(party)
         party_norm = normalize_key(party_clean)
+        if data["kind"] == "expense" and data["received"] < data["amount"] and not party_clean:
+            raise StoreError(
+                "این هزینه کامل پرداخت نشده است؛ برای اینکه باقی‌مانده به حساب کسی "
+                "بماند، طرف حساب (طلبکار) را وارد کن.")
         gdate = jalali.gregorian_str_of(jy, jm, jd)
         jdate = jalali.format_j(jy, jm, jd)
         # شمارهٔ سند خودکار است؛ اگر ثبت قبلی شماره داشته باشد همان می‌ماند
@@ -3024,10 +3093,6 @@ class Store:
             raise StoreError("مبلغ باید عدد باشد.")
         if value <= 0:
             raise StoreError("مبلغ باید بزرگ‌تر از صفر باشد.")
-        if kind == "expense":
-            # هزینه همیشه کامل پرداخت می‌شود؛ باقی‌مانده‌ای برای حساب کسی نیست
-            return {"kind": kind, "title": clean_title, "amount": value,
-                    "received": value}
         if received is None:
             received_value = value
         else:
@@ -3038,12 +3103,33 @@ class Store:
             if received_value < 0:
                 raise StoreError("مبلغ دریافتی نمی‌تواند منفی باشد.")
             if received_value > value:
+                label = "هزینه" if kind == "expense" else "خدمت"
+                paid_word = "پرداختی" if kind == "expense" else "دریافتی"
                 raise StoreError(
-                    f"مبلغ دریافتی ({format_num(received_value, fa=False)} تومان) از مبلغ "
-                    f"خدمت ({format_num(value, fa=False)} تومان) بیشتر است؛ برای پیش‌دریافت، "
-                    "مبلغ را در دفتر صندوق به‌عنوان دریافت از مشتری ثبت کن.")
+                    f"مبلغ {paid_word} ({format_num(received_value, fa=False)} تومان) از مبلغ "
+                    f"{label} ({format_num(value, fa=False)} تومان) بیشتر است؛ برای "
+                    "پیش‌پرداخت، مبلغ را در دفتر صندوق به‌عنوان دریافت از مشتری ثبت کن.")
         return {"kind": kind, "title": clean_title, "amount": value,
                 "received": received_value}
+
+    def cash_categories(self, kind: Optional[str] = None) -> List[str]:
+        """دسته‌های خدمات/هزینه: پیش‌فرض‌ها + هر دسته‌ای که کاربر خودش نوشته."""
+        sql = "SELECT DISTINCT category FROM cash_entries WHERE TRIM(category)<>''"
+        params: List[Any] = []
+        if kind in ("service", "expense"):
+            sql += " AND kind=?"
+            params.append(kind)
+        rows = self.db.query(sql + " ORDER BY category", tuple(params))
+        names: List[str] = []
+        seen: set[str] = set()
+        for name in list(categories_for(kind) if kind in ("service", "expense") else ()) + \
+                [str(r["category"]) for r in rows]:
+            clean = clean_display_name(name)
+            key = normalize(clean)
+            if clean and key and key not in seen:
+                seen.add(key)
+                names.append(clean)
+        return names
 
     def cash_entry(self, entry_id: int) -> Optional[Dict[str, Any]]:
         row = self.db.one("SELECT * FROM cash_entries WHERE id=?", (int(entry_id),))

@@ -96,6 +96,13 @@ class SettingsTab(QWidget):
             button = QPushButton(text)
             button.clicked.connect(handler)
             look_row.addWidget(button)
+        look_row.addWidget(muted("اندازهٔ کاغذ چاپ:"))
+        self.paper_combo = QComboBox()
+        self.paper_combo.addItems(["A4", "A5"])
+        saved_paper = str(self.store.setting("paper_size", "A4") or "A4").upper()
+        self.paper_combo.setCurrentText("A5" if saved_paper == "A5" else "A4")
+        self.paper_combo.currentTextChanged.connect(self._paper_changed)
+        look_row.addWidget(self.paper_combo)
         self.fa_digits = QCheckBox("ارقام فارسی در نمایش")
         self.fa_digits.setChecked(bool(self.store.use_fa_digits()))
         self.fa_digits.stateChanged.connect(self._fa_digits_changed)
@@ -260,6 +267,11 @@ class SettingsTab(QWidget):
         fill_table(self.users_tree, rows, ids)
 
     # --------------------------------------------------------------- فروشگاه
+    def _paper_changed(self, value: str) -> None:
+        """اندازهٔ کاغذ همهٔ چاپ‌ها را ذخیره می‌کند (A4 یا A5)."""
+        self.store.set_setting("paper_size", "A5" if str(value).upper() == "A5" else "A4")
+        self.app.set_status(f"اندازهٔ کاغذ چاپ روی {value} تنظیم شد.")
+
     def _refresh_logo_preview(self) -> None:
         from PySide6.QtGui import QPixmap
         from ..core import assets

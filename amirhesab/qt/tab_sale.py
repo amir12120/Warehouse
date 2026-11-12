@@ -43,6 +43,7 @@ class SaleTab(QWidget):
         editor.addWidget(muted("کالا:"))
         self.product_entry = ProductPicker(self, store=self.store)
         self.product_entry.currentIndexChanged.connect(self._product_picked)
+        self.product_entry.editTextChanged.connect(self._show_product_info)
         editor.addWidget(self.product_entry, 2)
         editor.addWidget(muted("تعداد:"))
         self.qty = QtyEntry(value=1, width=8)
@@ -56,10 +57,14 @@ class SaleTab(QWidget):
         hl.addLayout(editor)
         self.hint_label = muted("نام کالا را بنویس؛ فهرست کالاهای مشابه خودکار باز می‌شود.")
         hl.addWidget(self.hint_label)
+        self.product_info = QLabel("قیمت خرید و فروش کالا پس از انتخاب کالا همین‌جا نشان داده می‌شود.")
+        self.product_info.setObjectName("cardTitle")
+        self.product_info.setWordWrap(True)
+        hl.addWidget(self.product_info)
         layout.addWidget(head)
 
         lines_card, lines_body = card("سطرهای فاکتور")
-        self.lines_table = table(["کالا", "تعداد", "قیمت واحد", "جمع"])
+        self.lines_table = table(["کالا", "تعداد", "قیمت خرید", "قیمت فروش", "جمع", "سود"])
         lines_body.addWidget(self.lines_table)
         line_actions = QHBoxLayout()
         edit_line = QPushButton("✏️ ویرایش سطر")
@@ -117,6 +122,29 @@ class SaleTab(QWidget):
             number = "—"
         self.number_label.setText(f"شمارهٔ فاکتور بعدی: {number}")
 
+    def _show_product_info(self, *_args) -> None:
+        """قیمت خرید، قیمت فروش و موجودی کالای انتخاب‌شده را نشان می‌دهد."""
+        name = self.product_entry.text().strip()
+        product = None
+        if name:
+            try:
+                product = self.store.find_product(name)
+            except Exception:
+                product = None
+        if not product:
+            self.product_info.setText(
+                "قیمت خرید و فروش کالا پس از انتخاب کالا همین‌جا نشان داده می‌شود.")
+            return
+        buy = int(product.get("avg_cost") or 0)
+        sell = int(product.get("sell_price") or 0)
+        stock = int(product.get("stock") or 0)
+        price = self.price.get_value(0) or sell or buy
+        self.product_info.setText(
+            f"قیمت خرید (میانگین): {self.fmt.money_t(buy)}   •   "
+            f"قیمت فروش: {self.fmt.money_t(sell)}   •   "
+            f"موجودی: {self.fmt.qty(stock)} {product.get('unit') or ''}   •   "
+            f"سود هر عدد: {self.fmt.money_t(max(price - buy, 0))}")
+
     def _product_picked(self, *_args) -> None:
         product = self.product_entry.picked()
         if not product:
@@ -129,6 +157,7 @@ class SaleTab(QWidget):
             f"موجودی: {self.fmt.qty(stock)} {product.get('unit') or ''}   •   "
             f"میانگین قیمت خرید: {self.fmt.money_t(buy)}   •   "
             f"سود هر عدد: {self.fmt.money_t(max(self.price.get_value(0) - buy, 0))}")
+        self._show_product_info()
 
     # ------------------------------------------------------------------ سطرها
     def add_line(self) -> None:
@@ -149,6 +178,7 @@ class SaleTab(QWidget):
         self.lines.append({
             "product_id": int(product["id"]), "product_name": product["name"],
             "qty": qty, "unit_price": price,
+            "buy_price": int(product.get("avg_cost") or 0),
             "unit": product.get("unit") or "",
         })
         self._render_lines()
@@ -191,10 +221,15 @@ class SaleTab(QWidget):
         self._render_lines()
 
     def _render_lines(self) -> None:
-        rows = [[line["product_name"], self.fmt.qty(line["qty"]),
-                 self.fmt.money(line["unit_price"]),
-                 self.fmt.money(int(line["qty"]) * int(line["unit_price"]))]
-                for line in self.lines]
+        rows = []
+        for line in self.lines:
+            qty = int(line["qty"])
+            price = int(line["unit_price"])
+            buy = int(line.get("buy_price") or 0)
+            rows.append([line["product_name"], self.fmt.qty(qty),
+                         self.fmt.money(buy), self.fmt.money(price),
+                         self.fmt.money(qty * price),
+                         self.fmt.money(qty * max(price - buy, 0))])
         fill_table(self.lines_table, rows)
         total = self._total()
         self.total_label.setText(f"جمع فاکتور: {self.fmt.money_t(total)}")
@@ -213,10 +248,12 @@ class SaleTab(QWidget):
         self.editing_id = int(invoice_id)
         self.lines = []
         for line in self.store.invoice_lines(int(invoice_id)):
+            product = self.store.find_product(line["product_name"]) or {}
             self.lines.append({
                 "product_id": int(line["product_id"]),
                 "product_name": line["product_name"],
                 "qty": int(line["qty"]), "unit_price": int(line["unit_price"]),
+                "buy_price": int(product.get("avg_cost") or 0),
             })
         self.party_entry.set_name(invoice.get("party") or "")
         parts = str(invoice.get("jdate") or "").split("/")
@@ -288,3 +325,4 @@ class SaleTab(QWidget):
         self.product_entry.reload(keep=True)
         self.party_entry.reload(keep=True)
         self._update_number()
+        self._show_product_info()

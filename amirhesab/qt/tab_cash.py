@@ -154,19 +154,42 @@ class CashTab(QWidget):
 
     def _kind_changed(self) -> None:
         kind = self._kind()
+        typed = self.category.currentText().strip()
+        self.category.blockSignals(True)
         self.category.clear()
-        self.category.addItems(list(categories_for(kind)) or ["سایر"])
-        is_service = kind == "service"
-        self.received.setEnabled(is_service)
-        if not is_service:
-            self.received.set_value(0)
+        try:
+            names = self.store.cash_categories(kind)
+        except Exception:
+            names = list(categories_for(kind))
+        self.category.addItems(names or list(categories_for(kind)) or ["سایر"])
+        if typed:
+            self.category.setCurrentText(typed)
+        self.category.blockSignals(False)
+        # دریافتی برای خدمت و پرداختی برای هزینه، هر دو قابل ثبت است.
+        self.received.setEnabled(True)
+        self.received.setToolTip(
+            "مبلغی که همین حالا نقداً دریافت شده" if kind == "service"
+            else "مبلغی که همین حالا نقداً پرداخت شده؛ باقی‌مانده به حساب طرف حساب می‌رود")
         self._amount_changed()
 
     def _amount_changed(self, *_args) -> None:
-        if self._kind() != "service":
-            self.hint.setText("مبلغ هزینه از صندوق خارج می‌شود.")
-            return
         amount = self.amount.get_value(0)
+        if self._kind() != "service":
+            paid = self.received.get_value(0)
+            if amount and paid > amount:
+                self.hint.setText("⚠️ پرداختی از مبلغ هزینه بیشتر است.")
+            elif amount and not paid:
+                self.hint.setText(
+                    f"تمام هزینه نسیه است و {self.fmt.money_t(amount)} به حساب طرف حساب می‌رود.")
+            elif amount and paid < amount:
+                self.hint.setText(
+                    f"نقد: {self.fmt.money_t(paid)}   •   "
+                    f"باقی‌مانده به حساب طرف حساب: {self.fmt.money_t(amount - paid)}")
+            elif amount:
+                self.hint.setText(f"تمام هزینه نقداً پرداخت می‌شود: {self.fmt.money_t(amount)}")
+            else:
+                self.hint.setText("مبلغ هزینه از صندوق خارج می‌شود.")
+            return
         received = self.received.get_value(0)
         if received > amount:
             self.hint.setText("⚠️ دریافتی از مبلغ خدمت بیشتر است.")
@@ -198,12 +221,17 @@ class CashTab(QWidget):
             warn(self, "مبلغ نامعتبر", "مبلغ باید بزرگ‌تر از صفر باشد.")
             self.amount.setFocus()
             return
-        received = None
-        if self._kind() == "service":
-            received = self.received.get_value(0)
-            if received > amount:
-                warn(self, "دریافتی نامعتبر", "دریافتی نمی‌تواند از مبلغ خدمت بیشتر باشد.")
-                return
+        received = self.received.get_value(0)
+        if received > amount:
+            warn(self, "مبلغ نامعتبر",
+                 "دریافتی/پرداختی نمی‌تواند از مبلغ سند بیشتر باشد.")
+            return
+        if self._kind() == "expense" and received < amount and not self.party.text().strip():
+            warn(self, "طرف حساب لازم است",
+                 "این هزینه کامل پرداخت نشده است؛ طرف حساب (طلبکار) را وارد کن تا "
+                 "باقی‌مانده به حساب او بماند.")
+            self.party.setFocus()
+            return
         try:
             if self.editing_id:
                 result = self.store.update_cash_entry(
@@ -224,11 +252,17 @@ class CashTab(QWidget):
         month = result.get("month") or {}
         due = int(result.get("due") or 0)
         extra = ""
-        if result.get("kind") == "service" and due > 0:
-            extra = (f"\nدریافتی نقدی: {self.fmt.money_t(result.get('received') or 0)}\n"
-                     f"به حساب «{result.get('party') or 'طرف حساب'}» اضافه شد: "
-                     f"{self.fmt.money_t(due)}\n")
+        if due > 0:
+            if result.get("kind") == "service":
+                extra = (f"\nدریافتی نقدی: {self.fmt.money_t(result.get('received') or 0)}\n"
+                         f"به حساب «{result.get('party') or 'طرف حساب'}» اضافه شد: "
+                         f"{self.fmt.money_t(due)}\n")
+            else:
+                extra = (f"\nپرداختی نقدی: {self.fmt.money_t(result.get('received') or 0)}\n"
+                         f"باقی‌مانده به حساب «{result.get('party') or 'طرف حساب'}» ماند: "
+                         f"{self.fmt.money_t(due)}\n")
         self.clear_form()
+        self._kind_changed()
         self.refresh()
         self.app.refresh_all()
         info(self, f"{result.get('kind_label') or ''} {action}",
@@ -326,6 +360,8 @@ class CashTab(QWidget):
                 due_total += due
             else:
                 expense_total += amount
+                received_total += -received
+                due_total += -due
             table_rows.append([
                 self.fmt.date(row.get("jdate") or ""),
                 str(row.get("invoice_no") or "—"),
@@ -333,8 +369,8 @@ class CashTab(QWidget):
                 str(row.get("title") or ""),
                 str(row.get("category") or ""),
                 self.fmt.money(amount),
-                self.fmt.money(received) if is_service else "—",
-                self.fmt.money(due) if is_service else "—",
+                self.fmt.money(received) if (is_service or received) else "—",
+                self.fmt.money(due) if due else "—",
                 str(row.get("party") or "—"),
             ])
         fill_table(self.tree, table_rows, ids)

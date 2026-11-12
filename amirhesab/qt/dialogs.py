@@ -345,15 +345,17 @@ class CashRowDialog(BaseDialog):
         form.addRow("عنوان", self.title_entry)
         self.category = QComboBox()
         self.category.setEditable(True)
-        self.category.addItems(list(categories_for(kind)))
+        try:
+            names = store.cash_categories(kind)
+        except Exception:
+            names = list(categories_for(kind))
+        self.category.addItems(names)
         self.category.setCurrentText(str(row.get("category") or ""))
         form.addRow("دسته", self.category)
         self.amount = MoneyEntry(value=int(row.get("amount") or 0), width=18)
         form.addRow("مبلغ (تومان)", self.amount)
-        self.received = None
-        if kind == "service":
-            self.received = MoneyEntry(value=int(row.get("cash_amount") or 0), width=18)
-            form.addRow("دریافت نقدی", self.received)
+        self.received = MoneyEntry(value=int(row.get("cash_amount") or 0), width=18)
+        form.addRow("دریافتی" if kind == "service" else "پرداختی", self.received)
         self.party_entry = QLineEdit(str(row.get("party") or ""))
         form.addRow("طرف حساب", self.party_entry)
         self.note_entry = QLineEdit(str(row.get("note") or ""))
@@ -373,7 +375,7 @@ class CashRowDialog(BaseDialog):
                 category=self.category.currentText().strip(),
                 party=self.party_entry.text().strip(),
                 note=self.note_entry.text().strip(),
-                received=(self.received.get_value(0) if self.received is not None else None))
+                received=self.received.get_value(0))
         except StoreError as exc:
             error(self, "ذخیره نشد", str(exc))
             return
@@ -471,6 +473,21 @@ class StatementDialog(BaseDialog):
         self.party_name = party_name
         self.statement: Dict[str, Any] = {}
         self.body.addWidget(muted(f"طرف حساب: {party_name}"))
+        range_row = QHBoxLayout()
+        range_row.addWidget(muted("از تاریخ:"))
+        self.from_date = DateEntry(allow_empty=True)
+        range_row.addWidget(self.from_date)
+        range_row.addWidget(muted("تا تاریخ:"))
+        self.to_date = DateEntry(allow_empty=True)
+        range_row.addWidget(self.to_date)
+        apply_range = primary_btn("🔍 نمایش بازه")
+        apply_range.clicked.connect(self.refresh)
+        range_row.addWidget(apply_range)
+        clear_range = QPushButton("پاک کردن بازه")
+        clear_range.clicked.connect(self._clear_range)
+        range_row.addWidget(clear_range)
+        range_row.addWidget(muted("خالی = همهٔ گردش حساب"), 1)
+        self.body.addLayout(range_row)
         self.summary = muted("")
         self.body.addWidget(self.summary)
         self.tree = table(["تاریخ", "نوع", "شرح", "بدهکار (طلب ما)",
@@ -488,8 +505,21 @@ class StatementDialog(BaseDialog):
         self.add_buttons("بستن", self.accept)
         self.refresh()
 
+    def _clear_range(self) -> None:
+        self.from_date.clear()
+        self.to_date.clear()
+        self.refresh()
+
+    def _range(self):
+        start = self.from_date.get()
+        end = self.to_date.get()
+        return (jalali.gregorian_str_of(*start) if start else None,
+                jalali.gregorian_str_of(*end) if end else None)
+
     def refresh(self) -> None:
-        self.statement = self.store.party_ledger(self.party_name) or {}
+        start, end = self._range()
+        self.statement = self.store.party_ledger(
+            self.party_name, from_iso=start, to_iso=end) or {}
         rows = []
         for row in self.statement.get("rows") or []:
             rows.append([self.fmt.date(row.get("jdate") or ""),

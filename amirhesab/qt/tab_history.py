@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QLineEdit,
-                               QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QInputDialog,
+                               QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from ..core import printing
 from ..core.services import StoreError
@@ -127,9 +127,17 @@ class HistoryTab(QWidget):
         invoice = self._current()
         if not invoice:
             return
+        # اندازهٔ کاغذ هنگام چاپ قابل انتخاب است (پیش‌فرض از تنظیمات).
+        saved = str(self.store.setting("paper_size", "A4") or "A4").upper()
+        options = ["A4", "A5"]
+        paper, ok = QInputDialog.getItem(
+            self, "اندازهٔ کاغذ", "کاغذ چاپ فاکتور:", options,
+            options.index("A5") if saved == "A5" else options.index("A4"), False)
+        if not ok:
+            return
         try:
             printing.print_invoice(invoice, self.store.invoice_lines(int(invoice["id"])),
-                                   self.store, self.fmt)
+                                   self.store, self.fmt, paper=paper)
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 
