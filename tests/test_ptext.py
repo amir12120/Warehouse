@@ -31,6 +31,13 @@ class TestNormalize(unittest.TestCase):
     def test_clean_display_keeps_name(self):
         self.assertEqual(ptext.clean_display_name("  کلگی   ۲۵ وات "), "کلگی 25 وات")
 
+    def test_display_name_keeps_zwnj(self):
+        """نیم‌فاصله در نام نمایشی می‌ماند ولی در کلید جست‌وجو حذف می‌شود."""
+        self.assertEqual(ptext.clean_display_name("انبار ثبت‌شده"),
+                         "انبار ثبت\u200cشده")
+        self.assertEqual(ptext.normalize("انبار ثبت\u200cشده"), "انبار ثبتشده")
+        self.assertEqual(ptext.normalize("انبار ثبتشده"), "انبار ثبتشده")
+
 
 class TestTokens(unittest.TestCase):
     def test_watt_synonyms(self):

@@ -21,11 +21,16 @@ _FA2EN = {ord(f): l for f, l in zip(_FA_DIGITS, _LATIN_DIGITS)}
 _FA2EN.update({ord(a): l for a, l in zip(_AR_DIGITS, _LATIN_DIGITS)})
 _EN2FA = {ord(l): f for f, l in zip(_FA_DIGITS, _LATIN_DIGITS)}
 
-# نویسه‌های بی‌اثر: نیم‌فاصله، جهت‌نما، کشیده، اعراب
-_ZERO_WIDTH = dict.fromkeys(
-    [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF, 0x0640,
-     0x064B, 0x064C, 0x064D, 0x064E, 0x064F, 0x0650, 0x0651, 0x0652,
-     0x0653, 0x0654, 0x0655, 0x0670], None)
+# نویسه‌های بی‌اثر برای جست‌وجو: نیم‌فاصله، جهت‌نما، کشیده، اعراب
+_INVISIBLE = [0x200B, 0x200C, 0x200D, 0x200E, 0x200F, 0xFEFF, 0x0640,
+              0x064B, 0x064C, 0x064D, 0x064E, 0x064F, 0x0650, 0x0651, 0x0652,
+              0x0653, 0x0654, 0x0655, 0x0670]
+_ZERO_WIDTH = dict.fromkeys(_INVISIBLE, None)
+# در نام نمایشی، نیم‌فاصله (U+200C) بخشی از نوشتار فارسی است و باید بماند؛
+# حذف آن «ثبت‌شده» را به «ثبتشده» تبدیل می‌کرد. فقط نویسه‌های واقعاً بی‌اثر
+# (جهت‌نما، کشیده، اعراب) حذف می‌شوند.
+_ZERO_WIDTH_DISPLAY = dict.fromkeys(
+    [code for code in _INVISIBLE if code != 0x200C], None)
 
 # یکسان‌سازی حروف عربی/فارسی
 _CHAR_MAP = {
@@ -169,10 +174,10 @@ def normalize_name_key(name) -> str:
 
 
 def clean_display_name(name) -> str:
-    """نام نمایشی: فاصله‌های اضافه حذف، بقیه دست‌نخورده."""
+    """نام نمایشی: فاصله‌های اضافه حذف، نیم‌فاصلهٔ فارسی حفظ می‌شود."""
     s = str(name or "")
     s = to_latin_digits(s)
-    s = s.translate(_ZERO_WIDTH)
+    s = s.translate(_ZERO_WIDTH_DISPLAY)
     s = re.sub(r"\s+", " ", s).strip()
     return s
 
