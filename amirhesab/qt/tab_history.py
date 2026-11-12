@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from PySide6.QtCore import QUrl
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QHBoxLayout, QInputDialog,
-                               QLineEdit, QPushButton, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QComboBox, QFileDialog, QHBoxLayout,
+                               QInputDialog, QLineEdit, QPushButton, QVBoxLayout,
+                               QWidget)
 
 from ..core import printing
 from ..core.services import StoreError
@@ -54,7 +55,6 @@ class HistoryTab(QWidget):
         for text, handler in (("👁 مشاهدهٔ جزئیات", self.open_invoice),
                               ("✏️ ویرایش فاکتور", self.edit_invoice),
                               ("🖶 چاپ فاکتور", self.print_invoice),
-                              ("🖨 چاپ حرارتی", self.print_thermal),
                               ("📄 خروجی PDF", self.export_pdf),
                               ("💬 واتساپ", self.send_whatsapp),
                               ("✉️ پیامک", self.send_sms)):
@@ -141,16 +141,6 @@ class HistoryTab(QWidget):
         except Exception as exc:  # noqa: BLE001
             error(self, "چاپ ممکن نشد", str(exc))
 
-    def print_thermal(self) -> None:
-        invoice = self._current()
-        if not invoice:
-            return
-        try:
-            printing.print_thermal(invoice, self.store.invoice_lines(int(invoice["id"])),
-                                   self.store, self.fmt)
-        except Exception as exc:  # noqa: BLE001
-            error(self, "چاپ ممکن نشد", str(exc))
-
     def export_pdf(self) -> None:
         invoice = self._current()
         if not invoice:
@@ -168,10 +158,30 @@ class HistoryTab(QWidget):
             return
         info(self, "آماده شد", f"فایل ذخیره شد:\n{path}")
 
-    def send_whatsapp(self) -> None:
-        invoice = self._current()
+    def _message_text(self, invoice) -> str:
+        """متن آمادهٔ فاکتور برای پیامک/واتساپ."""
+        try:
+            return printing.invoice_message(
+                invoice, self.store.invoice_lines(int(invoice["id"])), self.store, self.fmt)
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def _copy_message(self, text: str) -> None:
+        if text:
+            QApplication.clipboard().setText(text)
+
+    def _phone_of(self, invoice) -> str:
+        try:
+            return printing._party_phone(self.store, str(invoice.get("party") or ""))
+        except Exception:  # noqa: BLE001
+            return ""
+
+    def send_whatsapp(self, invoice=None) -> None:
+        if not isinstance(invoice, dict):
+            invoice = self._current()
         if not invoice:
             return
+        text = self._message_text(invoice)
         try:
             link = printing.whatsapp_link(invoice,
                                           self.store.invoice_lines(int(invoice["id"])),
@@ -179,20 +189,47 @@ class HistoryTab(QWidget):
         except Exception as exc:  # noqa: BLE001
             error(self, "لینک ساخته نشد", str(exc))
             return
-        QDesktopServices.openUrl(QUrl(link))
+        if not text:
+            error(self, "متن ساخته نشد", "متن فاکتور ساخته نشد؛ دوباره تلاش کن.")
+            return
+        self._copy_message(text)
+        if not link:
+            warn(self, "شمارهٔ واتساپ ثبت نشده",
+                 f"برای «{invoice.get('party') or 'طرف حساب'}» شمارهٔ موبایل ثبت نشده است.\n\n"
+                 "متن فاکتور در حافظه کپی شد؛ می‌توانی در واتساپ روی همان گفتگو "
+                 "بچسبانی. برای دفعهٔ بعد، از «طرف حساب‌ها ← ویرایش» شماره را وارد کن.")
+            return
+        if not QDesktopServices.openUrl(QUrl(link)):
+            warn(self, "واتساپ باز نشد",
+                 "باز کردن واتساپ ممکن نشد؛ متن فاکتور در حافظه کپی شده است و "
+                 "می‌توانی در واتساپ بچسبانی.")
 
-    def send_sms(self) -> None:
-        invoice = self._current()
+    def send_sms(self, invoice=None) -> None:
+        if not isinstance(invoice, dict):
+            invoice = self._current()
         if not invoice:
             return
+        text = self._message_text(invoice)
+        if not text:
+            error(self, "متن ساخته نشد", "متن فاکتور ساخته نشد؛ دوباره تلاش کن.")
+            return
+        # ویندوز معمولاً برنامهٔ پیامک پیش‌فرض ندارد؛ متن را کپی می‌کنیم تا
+        # کاربر در گوشی یا پیام‌رسان بچسباند.
+        self._copy_message(text)
         try:
             link = printing.sms_link(invoice,
                                      self.store.invoice_lines(int(invoice["id"])),
                                      self.store, self.fmt)
-        except Exception as exc:  # noqa: BLE001
-            error(self, "لینک ساخته نشد", str(exc))
-            return
-        QDesktopServices.openUrl(QUrl(link))
+        except Exception:  # noqa: BLE001
+            link = ""
+        if link:
+            QDesktopServices.openUrl(QUrl(link))
+        phone = self._phone_of(invoice)
+        who = f"شمارهٔ «{invoice.get('party')}»: {phone}" if phone else \
+            "برای این طرف حساب شماره‌ای ثبت نشده است."
+        info(self, "متن پیامک کپی شد",
+             f"{who}\n\nمتن فاکتور در حافظه کپی شد؛ در برنامهٔ پیام‌رسان یا پیامک "
+             "گوشی بچسبان و بفرست.")
 
     def clear_filters(self) -> None:
         self.kind_combo.setCurrentIndex(0)

@@ -45,6 +45,7 @@ class PurchaseTab(QWidget):
         editor.addWidget(muted("کالا:"))
         self.product_entry = ProductPicker(self, store=self.store)
         self.product_entry.currentIndexChanged.connect(self._product_picked)
+        self.product_entry.editTextChanged.connect(self._show_product_info)
         editor.addWidget(self.product_entry, 2)
         editor.addWidget(muted("تعداد:"))
         self.qty = QtyEntry(value=1, width=8)
@@ -68,7 +69,8 @@ class PurchaseTab(QWidget):
         self.sell_price = MoneyEntry(value=0, width=12)
         new_row.addWidget(self.sell_price)
         hl.addLayout(new_row)
-        self.hint_label = muted("موجودی فعلی کالای انتخاب‌شده اینجا نشان داده می‌شود.")
+        self.hint_label = muted("برای کالایی که قبلاً خریده باشی، آخرین قیمت خرید و "
+                                "موجودی قبل از این خرید اینجا نشان داده می‌شود.")
         hl.addWidget(self.hint_label)
         layout.addWidget(head)
 
@@ -143,18 +145,44 @@ class PurchaseTab(QWidget):
             number = "—"
         self.number_label.setText(f"شمارهٔ فاکتور بعدی: {number}")
 
+    def _show_product_info(self, *_args) -> None:
+        """آخرین قیمت خرید و موجودی قبل از خرید؛ برای کالای تازه چیزی نشان نمی‌دهد."""
+        name = self.product_entry.text().strip()
+        product = None
+        if name:
+            try:
+                product = self.store.find_product(name)
+            except Exception:  # noqa: BLE001
+                product = None
+        if not product:
+            self.hint_label.setText("")
+            return
+        stock = int(product.get("stock") or 0)
+        try:
+            last_price = self.store.last_purchase_price(int(product["id"]))
+        except Exception:  # noqa: BLE001
+            last_price = None
+        if last_price is None and not stock:
+            self.hint_label.setText("")
+            return
+        bits = []
+        if last_price is not None:
+            bits.append(f"آخرین قیمت خرید: {self.fmt.money_t(int(last_price))}")
+        unit = str(product.get("unit") or "").strip()
+        bits.append((f"موجودی قبل از خرید: {self.fmt.qty(stock)} {unit}").strip())
+        self.hint_label.setText("   •   ".join(bits))
+        if last_price is not None and not self.price.get_value(0):
+            self.price.set_value(int(last_price))
+
     def _product_picked(self, *_args) -> None:
         product = self.product_entry.picked()
         if not product:
+            self._show_product_info()
             return
         if not self.price.get_value(0):
             self.price.set_value(int(product.get("last_buy_price") or
                                      product.get("avg_cost") or 0))
-        self.hint_label.setText(
-            f"موجودی فعلی: {self.fmt.qty(product.get('stock') or 0)} "
-            f"{product.get('unit') or ''}   •   "
-            f"میانگین قیمت خرید: {self.fmt.money_t(product.get('avg_cost') or 0)}   •   "
-            f"آخرین قیمت خرید: {self.fmt.money_t(product.get('last_buy_price') or 0)}")
+        self._show_product_info()
 
     def _pay_full(self) -> None:
         self.paid.set_value(self._total())
@@ -278,6 +306,7 @@ class PurchaseTab(QWidget):
         self.sell_price.set_value(0)
         self.date_entry.set_today()
         self._update_number()
+        self._show_product_info()
 
     def save(self) -> None:
         if not self.lines:
@@ -309,6 +338,7 @@ class PurchaseTab(QWidget):
         self._render_lines()
         self._update_number()
         self.product_entry.reload(keep=False)
+        self._show_product_info()
         self.app.refresh_all()
         info(self, "ثبت شد", "فاکتور خرید ثبت شد و موجودی انبار به‌روز شد.")
 

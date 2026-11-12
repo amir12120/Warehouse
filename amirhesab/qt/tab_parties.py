@@ -56,7 +56,6 @@ class PartiesTab(QWidget):
             ("🔔 یادآوری بدهی‌ها", self.remind_debts),
             ("🗄️ آرشیو / بازگرداندن", self.toggle_archive),
             ("🗑 حذف", self.delete_party),
-            ("🧹 حذف طرف حساب‌های بدون گردش", self.purge_unused),
             ("📄 خروجی CSV", self.export_csv),
             ("🖶 چاپ فهرست", self.print_list),
         ):
@@ -227,44 +226,6 @@ class PartiesTab(QWidget):
             self.store.set_party_archived(party_id, archived)
             self.refresh()
             self.app.refresh_all()
-
-    def purge_unused(self) -> None:
-        """حذف همهٔ طرف حساب‌هایی که هیچ سند، پرداخت یا هزینه‌ای ندارند."""
-        try:
-            rows = self.store.parties()
-        except Exception as exc:  # noqa: BLE001
-            error(self, "خواندن فهرست ممکن نشد", str(exc))
-            return
-        removable = []
-        for row in rows:
-            pid = int(row.get("id") or row.get("party_id") or 0)
-            if not pid:
-                continue
-            try:
-                if self.store.party_usage(pid) == 0:
-                    removable.append(row)
-            except Exception:  # noqa: BLE001
-                continue
-        if not removable:
-            info(self, "چیزی برای حذف نیست",
-                 "همهٔ طرف حساب‌ها گردش حساب دارند و باید آرشیو شوند، نه حذف.")
-            return
-        names = "، ".join(str(r.get("name")) for r in removable[:12])
-        extra = "" if len(removable) <= 12 else f" و {len(removable) - 12} مورد دیگر"
-        if not confirm(self, "حذف طرف حساب‌های بدون گردش",
-                       f"{len(removable)} طرف حساب بدون سند و پرداخت برای همیشه حذف شود؟\n\n"
-                       f"{names}{extra}", danger=True):
-            return
-        removed = 0
-        for row in removable:
-            try:
-                self.store.delete_party(int(row.get("id") or row.get("party_id")))
-                removed += 1
-            except StoreError:
-                continue
-        self.refresh()
-        self.app.refresh_all()
-        info(self, "حذف شد", f"{removed} طرف حساب بدون گردش حذف شد.")
 
     def delete_party(self) -> None:
         item = self._selected_row()

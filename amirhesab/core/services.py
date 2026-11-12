@@ -2382,6 +2382,15 @@ class Store:
         items = [p for p in self.products() if include_archived or not p["archived"]]
         return search_products(items, query, limit=limit)
 
+    def last_purchase_price(self, product_id: int) -> Optional[int]:
+        """آخرین قیمت خرید ثبت‌شدهٔ یک کالا (None = هرگز خریده نشده)."""
+        return self.db.value(
+            "SELECT l.unit_price FROM invoice_lines l "
+            "JOIN invoices i ON i.id=l.invoice_id "
+            "WHERE i.kind='buy' AND l.product_id=? "
+            "ORDER BY i.gdate DESC, i.id DESC, l.id DESC LIMIT 1",
+            (int(product_id),), None)
+
     def find_product(self, name: str, include_archived: bool = True):
         return find_by_norm(
             [p for p in self.products() if include_archived or not p["archived"]], name)
