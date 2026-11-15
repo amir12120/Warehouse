@@ -92,6 +92,10 @@ class InventoryTab(QWidget):
         self.refresh()
 
     # ------------------------------------------------------------------ کمکی
+    def focus_main(self) -> None:
+        """فوکوس کلید‌ها روی فهرست کالاها تا جهت‌نماها بالا/پایین ببرند."""
+        self.tree.setFocus(Qt.OtherFocusReason)
+
     def _toggle(self, which: str) -> None:
         if which == "stock":
             self._only_in_stock = self.chk_stock.isChecked()

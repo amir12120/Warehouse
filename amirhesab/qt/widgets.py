@@ -8,14 +8,67 @@ from PySide6.QtCore import Qt, QTimer, QDate
 from PySide6.QtGui import QFont
 from PySide6.QtWidgets import (
     QComboBox, QCompleter, QFrame, QHBoxLayout, QHeaderView, QLabel, QLayout,
-    QMessageBox, QPushButton, QSizePolicy, QTableWidget, QTableWidgetItem,
-    QVBoxLayout, QWidget, QLineEdit, QToolButton, QDialog, QGridLayout,
-    QCalendarWidget,
+    QMessageBox, QPushButton, QScrollArea, QSizePolicy, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget, QLineEdit, QToolButton, QDialog,
+    QGridLayout, QCalendarWidget,
 )
 from PySide6.QtCore import QRect, QSize, QPoint
 
 from ..core import jalali
 from ..core.ptext import format_thousands, parse_int
+
+
+class ScrollPage(QScrollArea):
+    """پوشش اسکرول صفحه‌ها؛ با کلیدهای جهت، PageUp/PageDown و Home/End هم اسکرول می‌شود.
+
+    هر صفحهٔ برنامه داخل یکی از این‌ها می‌نشیند. اگر فوکوس روی خود صفحه باشد
+    (مثلاً بعد از کلیک روی فضای خالی) یا روی دکمه/برچسبی که کلید جهت را مصرف
+    نمی‌کند، جهت‌نماها صفحه را بالا و پایین می‌برند؛ اگر فوکوس داخل جدول یا
+    کادر متنی باشد، همان ویجت کلید را می‌گیرد و رفتار خودش را دارد.
+    """
+
+    def __init__(self, parent: Optional[QWidget] = None) -> None:
+        super().__init__(parent)
+        self.setWidgetResizable(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setFocusPolicy(Qt.StrongFocus)
+
+    def scroll_by_keys(self, key: int) -> bool:
+        bar = self.verticalScrollBar()
+        if bar.maximum() <= 0:
+            return False
+        step = bar.singleStep() or 40
+        if key == Qt.Key_Down:
+            bar.setValue(bar.value() + step)
+        elif key == Qt.Key_Up:
+            bar.setValue(bar.value() - step)
+        elif key == Qt.Key_PageDown:
+            bar.setValue(bar.value() + bar.pageStep())
+        elif key == Qt.Key_PageUp:
+            bar.setValue(bar.value() - bar.pageStep())
+        elif key == Qt.Key_Home:
+            bar.setValue(bar.minimum())
+        elif key == Qt.Key_End:
+            bar.setValue(bar.maximum())
+        else:
+            return False
+        return True
+
+    def keyPressEvent(self, event) -> None:  # noqa: N802 - امضای Qt
+        if self.scroll_by_keys(event.key()):
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+def scroll_page_for(widget: Optional[QWidget]) -> Optional["ScrollPage"]:
+    """نزدیک‌ترین پوشش اسکرولِ صفحه‌ای که ویجت داخل آن است."""
+    node = widget
+    while node is not None:
+        if isinstance(node, ScrollPage):
+            return node
+        node = node.parentWidget()
+    return None
 
 
 def card(title: str = "") -> tuple[QFrame, QVBoxLayout]:

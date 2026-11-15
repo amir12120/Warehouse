@@ -9,7 +9,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QMainWindow, QMenu,
-    QPushButton, QScrollArea, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
+    QPushButton, QStackedWidget, QStatusBar, QVBoxLayout, QWidget,
 )
 
 from .. import APP_NAME, VERSION
@@ -17,7 +17,7 @@ from ..core import assets, security, sounds
 from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
 from .style import qss
-from .widgets import info, warn, error, confirm, primary_btn
+from .widgets import ScrollPage, info, warn, error, confirm, primary_btn
 from ..ui.theme import COLORS, Fmt, apply as apply_theme, fonts
 from ..ui import theme
 
@@ -41,11 +41,9 @@ class LazyTabs:
                 # صفحه نباید زیر حداقل اندازهٔ محتوایش فشرده شود؛ در این حالت
                 # نوار اسکرول می‌آید نه اینکه جدول‌ها و کارت‌ها له شوند.
                 page_layout.setSizeConstraint(QLayout.SetMinimumSize)
-            # هر صفحه داخل یک QScrollArea می‌نشیند تا اگر صفحهٔ پرمحتوا از پنجره
+            # هر صفحه داخل یک پوشش اسکرول (ScrollPage) می‌نشیند تا اگر صفحهٔ پرمحتوا از پنجره
             # پهن‌تر شد، بخش سمت راست/چپ آن از دسترس خارج نشود.
-            scroll = QScrollArea()
-            scroll.setWidgetResizable(True)
-            scroll.setFrameShape(QScrollArea.NoFrame)
+            scroll = ScrollPage()
             scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
             scroll.setWidget(page)
@@ -290,6 +288,13 @@ class QtApp:
         container = self.tabs.container(key)
         self.stack.setCurrentWidget(container if container is not None else page)
         page.updateGeometry()
+        # فوکوس کلید‌ها به فهرست اصلی صفحه برود تا جهت‌نماها همان‌جا کار کنند
+        focus_main = getattr(page, "focus_main", None)
+        if callable(focus_main):
+            try:
+                focus_main()
+            except Exception:
+                pass
         # highlight nav
         active = None
         for gk, icon, label, children in NAV_GROUPS:

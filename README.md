@@ -117,6 +117,18 @@ An English step-by-step copy of this guide ships inside the package as
 
 ## Page guide
 
+Screenshots of every page, taken from the current Qt interface with sample data
+(`python tools\screenshot_demo.py` regenerates them):
+
+| | |
+|---|---|
+| ![](docs/shot-1-dashboard.png) **Dashboard** | ![](docs/shot-3-sale.png) **Sales invoice** |
+| ![](docs/shot-2-purchase.png) **Purchase invoice** | ![](docs/shot-4-inventory.png) **Inventory** |
+| ![](docs/shot-5-reports.png) **Monthly report** | ![](docs/shot-6-cash.png) **Services & expenses** |
+| ![](docs/shot-9-till.png) **Cash box** | ![](docs/shot-10-parties.png) **Customers & suppliers** |
+| ![](docs/shot-8-history.png) **Invoice history** | ![](docs/shot-13-returns.png) **Returns** |
+| ![](docs/shot-14-cheques.png) **Cheques** | ![](docs/shot-15-warehouses.png) **Warehouses** |
+
 **Dashboard** — today's and this month's profit, sales, expenses, stock value,
 cash balance, receivables/payables, the last 6 months and the latest invoices.
 
