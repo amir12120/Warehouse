@@ -18,8 +18,8 @@ from ..core import db as db_module
 from ..core import security, updater
 from ..core.services import StoreError
 from .dialogs import UserFormDialog
-from .widgets import (card, confirm, danger_btn, error, fill_table, info, muted,
-                      primary_btn, selected_id, table, warn)
+from .widgets import (card, confirm, danger_btn, error, fill_table, fit_field, info,
+                      muted, primary_btn, selected_id, table, warn)
 
 
 class SettingsTab(QWidget):
@@ -45,15 +45,16 @@ class SettingsTab(QWidget):
         row1 = QHBoxLayout()
         row1.addWidget(muted("نام فروشگاه:"))
         self.shop_name = QLineEdit(self.store.shop_name() or "")
-        row1.addWidget(self.shop_name, 1)
+        row1.addWidget(fit_field(self.shop_name, "name"), 1)
         row1.addWidget(muted("تلفن:"))
         self.shop_phone = QLineEdit(self.store.shop_phone() or "")
-        row1.addWidget(self.shop_phone)
+        row1.addWidget(fit_field(self.shop_phone, "code"))
+        row1.addStretch(1)
         shop.addLayout(row1)
         row2 = QHBoxLayout()
         row2.addWidget(muted("نشانی:"))
         self.shop_address = QLineEdit(self.store.shop_address() or "")
-        row2.addWidget(self.shop_address, 1)
+        row2.addWidget(fit_field(self.shop_address, "note"), 1)
         save = primary_btn("💾 ذخیره")
         save.clicked.connect(self.save_shop)
         row2.addWidget(save)
@@ -88,7 +89,7 @@ class SettingsTab(QWidget):
         self.theme.setCurrentIndex(1 if self._theme_mode() == "dark" else 0)
         self.theme.currentIndexChanged.connect(
             lambda index: self.app.set_theme_mode("dark" if index else "light"))
-        look_row.addWidget(self.theme)
+        look_row.addWidget(fit_field(self.theme, "combo"))
         look_row.addWidget(muted("اندازهٔ نوشته:"))
         for text, handler in (("بزرگ‌تر", self.app.zoom_in),
                               ("کوچک‌تر", self.app.zoom_out),
@@ -102,7 +103,7 @@ class SettingsTab(QWidget):
         saved_paper = str(self.store.setting("paper_size", "A4") or "A4").upper()
         self.paper_combo.setCurrentText("A5" if saved_paper == "A5" else "A4")
         self.paper_combo.currentTextChanged.connect(self._paper_changed)
-        look_row.addWidget(self.paper_combo)
+        look_row.addWidget(fit_field(self.paper_combo, "combo"))
         self.fa_digits = QCheckBox("ارقام فارسی در نمایش")
         self.fa_digits.setChecked(bool(self.store.use_fa_digits()))
         self.fa_digits.stateChanged.connect(self._fa_digits_changed)

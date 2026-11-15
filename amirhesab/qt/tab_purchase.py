@@ -9,7 +9,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLa
 from ..core import jalali
 from ..core.services import StoreError
 from .widgets import (DateEntry, MoneyEntry, PartyPicker, ProductPicker, QtyEntry,
-                      card, error, fill_table, info, muted, primary_btn, table, warn)
+                      card, error, fill_table, fit_field, info, muted, primary_btn, table,
+                      warn)
 
 
 class PurchaseTab(QWidget):
@@ -30,12 +31,12 @@ class PurchaseTab(QWidget):
         top.addWidget(self.date_entry)
         top.addWidget(muted("تأمین‌کننده:"))
         self.party_entry = PartyPicker(self, store=self.store, kind="supplier")
-        top.addWidget(self.party_entry, 1)
+        top.addWidget(self.party_entry)
         top.addWidget(muted("انبار مقصد:"))
         self.warehouse_combo = QComboBox()
-        top.addWidget(self.warehouse_combo)
+        top.addWidget(fit_field(self.warehouse_combo, "combo"))
         self.number_label = muted("")
-        top.addWidget(self.number_label)
+        top.addWidget(self.number_label, 1)
         clear = QPushButton("🧹 فاکتور تازه")
         clear.clicked.connect(self.clear_all)
         top.addWidget(clear)
@@ -61,10 +62,10 @@ class PurchaseTab(QWidget):
         new_row = QHBoxLayout()
         new_row.addWidget(muted("برای کالای تازه — شرکت/برند:"))
         self.brand_entry = QLineEdit()
-        new_row.addWidget(self.brand_entry)
+        new_row.addWidget(fit_field(self.brand_entry, "text"))
         new_row.addWidget(muted("دسته/نوع:"))
         self.category_entry = QLineEdit()
-        new_row.addWidget(self.category_entry)
+        new_row.addWidget(fit_field(self.category_entry, "text"))
         new_row.addWidget(muted("قیمت فروش پیشنهادی:"))
         self.sell_price = MoneyEntry(value=0, width=12)
         new_row.addWidget(self.sell_price)

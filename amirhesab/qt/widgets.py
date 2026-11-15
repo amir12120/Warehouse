@@ -215,6 +215,57 @@ def row(*widgets, stretch: int = -1) -> QWidget:
     return host
 
 
+# --------------------------------------------------------------------------
+# عرض استاندارد کادرها (پیکسل) بر اساس نوع محتوا
+#
+# قبلا هر کادر داخل QFormLayout تا انتهای پنجره کشیده می‌شد (کادر «تلفن» یا
+# «شمارهٔ چک» هم اندازهٔ «نام» می‌شد) و در چند فرم برعکس، پنجره آن‌قدر جمع
+# می‌شد که کادر «نام کالا» تُنُک بود. این جدول یک منبع واحد است: هر فیلد به
+# اندازهٔ محتوایش.
+# --------------------------------------------------------------------------
+FIELD_WIDTHS = {
+    "name": 320,     # نام کالا / طرف حساب / عنوان / نام انبار
+    "text": 250,     # برند، دسته، گروه، بانک، نشانی کوتاه
+    "note": 340,     # توضیح
+    "number": 165,   # مبلغ، تعداد، ضریب
+    "code": 175,     # تلفن، شمارهٔ چک، نام کاربری
+    "picker": 250,   # انتخاب‌گر طرف حساب / کالا
+    "combo": 185,    # فهرست کشویی کوتاه (واحد، نوع، نقش، روش پرداخت)
+    "date": 135,     # تاریخ شمسی
+}
+
+
+def field_width(kind: str) -> int:
+    """عرض پیشنهادی یک نوع فیلد."""
+    return FIELD_WIDTHS.get(kind, FIELD_WIDTHS["text"])
+
+
+# سقف عرض هم جداست تا فیلدهای کوتاه (تلفن، بانک، شمارهٔ چک) با بزرگ‌شدن
+# پنجره تمام عرض را نخورند.
+FIELD_MAX = {
+    "name": 420,
+    "text": 330,
+    "note": 460,
+    "number": 210,
+    "code": 230,
+    "picker": 320,
+    "combo": 240,
+    "date": 200,
+}
+
+
+def fit_field(widget, kind: str):
+    """کادر را به اندازهٔ محتوایش می‌کند: نه چسبیده به کل عرض فرم، نه تُنُک.
+
+    برای فیلدهای متنی چند پیکسل فضای رشد می‌گذارد تا با پنجرهٔ بزرگ‌تر کمی
+    باز شوند، ولی هیچ فیلدی تمام عرض پنجره را نمی‌خورد.
+    """
+    width = field_width(kind)
+    widget.setMinimumWidth(width)
+    widget.setMaximumWidth(FIELD_MAX.get(kind, width + 60))
+    return widget
+
+
 class PartyPicker(QComboBox):
     """انتخاب طرف حساب: تایپ بخشی از نام، با فهرست مشتریان/تأمین‌کنندگان."""
 
@@ -227,7 +278,8 @@ class PartyPicker(QComboBox):
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setMinimumWidth(170)
+        self.setMinimumWidth(field_width("picker"))
+        self.setMaximumWidth(FIELD_MAX["picker"])
         self.reload(keep=False)
         self._install_completer()
         self.currentTextChanged.connect(self._changed)
@@ -277,7 +329,8 @@ class ProductPicker(QComboBox):
         self.setEditable(True)
         self.setInsertPolicy(QComboBox.NoInsert)
         self.setLayoutDirection(Qt.RightToLeft)
-        self.setMinimumWidth(200)
+        self.setMinimumWidth(field_width("name"))
+        self.setMaximumWidth(FIELD_MAX["name"])
         self._fill("")
         completer = QCompleter(self.model(), self)
         completer.setCaseSensitivity(Qt.CaseInsensitive)
@@ -341,8 +394,8 @@ class MoneyEntry(QLineEdit):
         super().__init__(parent)
         self.setAlignment(Qt.AlignCenter)
         # اندازهٔ جمع‌وجور: عرض حداکثر تا ۱۴ نویسه، وگرنه ردیف فرم بی‌دلیل پهن می‌شد.
-        self.setMinimumWidth(min(max(width * 6, 70), 160))
-        self.setMaximumWidth(min(max(width * 10, 110), 260))
+        self.setMinimumWidth(min(max(width * 7, 96), 190))
+        self.setMaximumWidth(min(max(width * 11, 130), 240))
         self._value = int(value or 0)
         self.setText(format_thousands(self._value) if self._value else "")
         self.textEdited.connect(self._on_edit)
@@ -404,7 +457,9 @@ class DateEntry(QWidget):
         layout.addWidget(btn)
         self.entry.textChanged.connect(lambda _: self._check())
         self.entry.returnPressed.connect(self._enter)
-        self.setMinimumWidth(max(width * 6, 78))
+        self.setMinimumWidth(field_width("date"))
+        # سقف عرض روی خودِ ویجت هم گذاشته می‌شود، وگرنه داخل فرم تا انتهای پنجره کشیده می‌شد.
+        self.setMaximumWidth(int(field_width("date") * 1.5))
         # در فیلترها (allow_empty) تاریخ خالی شروع می‌شود تا فیلتر بازه اعمال نشود.
         if not allow_empty:
             self.set_today()

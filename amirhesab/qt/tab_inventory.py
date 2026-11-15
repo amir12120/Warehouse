@@ -13,8 +13,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
 from ..core import printing
 from ..core.services import DuplicateProduct, StoreError
 from .dialogs import AgingDialog, ReorderDialog, TransferDialog, UomDialog
-from .widgets import (MoneyEntry, card, confirm, danger_btn, error, fill_table, info,
-                      muted, primary_btn, table, warn)
+from .widgets import (MoneyEntry, card, confirm, danger_btn, error, field_width, fill_table,
+                      fit_field, info, muted, primary_btn, table, warn)
 
 SORT_OPTIONS = [("نام کالا", "name"), ("موجودی", "stock"), ("میانگین قیمت خرید", "avg_cost"),
                 ("آخرین قیمت خرید", "last_buy"), ("ارزش موجودی", "value")]
@@ -140,26 +140,27 @@ class InventoryTab(QWidget):
         dialog = QDialog(self)
         dialog.setWindowTitle("کالای جدید" if is_new else f"ویرایش: {product['name']}")
         dialog.setLayoutDirection(Qt.RightToLeft)
-        dialog.resize(520, 420)
+        dialog.setMinimumWidth(field_width("name") + 300)
         form = QFormLayout(dialog)
-        name_e = QLineEdit("" if is_new else product["name"])
+        name_e = fit_field(QLineEdit("" if is_new else product["name"]), "name")
         form.addRow("نام کالا *", name_e)
-        brand_e = QLineEdit("" if is_new else (product.get("brand") or ""))
+        brand_e = fit_field(QLineEdit("" if is_new else (product.get("brand") or "")), "text")
         form.addRow("شرکت / برند", brand_e)
-        cat_e = QLineEdit("" if is_new else (product.get("category") or ""))
+        cat_e = fit_field(QLineEdit("" if is_new else (product.get("category") or "")), "text")
         form.addRow("دسته / نوع", cat_e)
         unit_c = QComboBox()
         unit_c.addItems(UNITS)
         if not is_new:
             unit_c.setCurrentText(product.get("unit") or "عدد")
-        form.addRow("واحد شمارش", unit_c)
+        form.addRow("واحد شمارش", fit_field(unit_c, "combo"))
+        # قیمت‌ها و اعداد دقیقاً به اندازهٔ همان عددها هستند، نه به عرض نام کالا.
         sell_e = MoneyEntry(value=int(product.get("sell_price") or 0) if not is_new else 0,
                             width=14)
         form.addRow("قیمت فروش", sell_e)
         level_e = MoneyEntry(value=int(product.get("reorder_level") or 0) if not is_new else 0,
                              width=10)
         form.addRow("حد سفارش", level_e)
-        note_e = QLineEdit("" if is_new else (product.get("note") or ""))
+        note_e = fit_field(QLineEdit("" if is_new else (product.get("note") or "")), "note")
         form.addRow("توضیح", note_e)
         stock_e = None
         cost_e = None
@@ -213,11 +214,12 @@ class InventoryTab(QWidget):
         form = QFormLayout(dialog)
         form.addRow(QLabel(f"موجودی فعلی: {self.fmt.qty(product['stock'])} "
                            f"{product.get('unit') or ''}"))
+        dialog.setMinimumWidth(field_width("note") + 260)
         qty_e = MoneyEntry(value=int(product["stock"] or 0), width=10)
         form.addRow("موجودی واقعی", qty_e)
         cost_e = MoneyEntry(value=int(product["avg_cost"] or 0), width=14)
         form.addRow("قیمت خرید واحد", cost_e)
-        note_e = QLineEdit("اصلاح موجودی")
+        note_e = fit_field(QLineEdit("اصلاح موجودی"), "note")
         form.addRow("توضیح", note_e)
         buttons = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         buttons.button(QDialogButtonBox.Ok).setText("ثبت اصلاح")

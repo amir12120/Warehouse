@@ -58,7 +58,8 @@ class CashTab(QWidget):
         row2.addWidget(self.received)
         row2.addWidget(muted("طرف حساب:"))
         self.party = PartyPicker(self, store=self.store, kind=None)
-        row2.addWidget(self.party, 1)
+        row2.addWidget(self.party)
+        row2.addStretch(1)
         form.addLayout(row2)
 
         row3 = QHBoxLayout()

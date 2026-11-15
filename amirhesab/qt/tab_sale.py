@@ -31,9 +31,10 @@ class SaleTab(QWidget):
         top.addWidget(self.date_entry)
         top.addWidget(muted("مشتری:"))
         self.party_entry = PartyPicker(self, store=self.store, kind="customer")
-        top.addWidget(self.party_entry, 1)
+        # عرض انتخاب‌گر مشتری به اندازهٔ نام مشتری است، نه کل عرض ردیف فاکتور.
+        top.addWidget(self.party_entry)
         self.number_label = muted("")
-        top.addWidget(self.number_label)
+        top.addWidget(self.number_label, 1)
         clear = QPushButton("🧹 فاکتور تازه")
         clear.clicked.connect(self.clear_all)
         top.addWidget(clear)

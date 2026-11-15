@@ -24,8 +24,8 @@ from ..core.services import (
 )
 from .style import qss
 from .widgets import (
-    DateEntry, MoneyEntry, PartyPicker, QtyEntry, card, confirm, error, fill_table,
-    info, muted, primary_btn, selected_id, table, warn,
+    DateEntry, MoneyEntry, PartyPicker, QtyEntry, card, confirm, error, field_width,
+    fill_table, fit_field, info, muted, primary_btn, selected_id, table, warn,
 )
 
 
@@ -298,9 +298,9 @@ class PaymentEditDialog(BaseDialog):
         for key, label in PAYMENT_METHODS.items():
             self.method_combo.addItem(label, key)
         self.method_combo.setCurrentIndex(max(0, self.method_combo.findData(row.get("method"))))
-        form.addRow("روش پرداخت", self.method_combo)
+        form.addRow("روش پرداخت", fit_field(self.method_combo, "combo"))
         self.note_entry = QLineEdit(str(row.get("note") or ""))
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -342,7 +342,7 @@ class CashRowDialog(BaseDialog):
                 self.date.set_today()
         form.addRow("تاریخ", self.date)
         self.title_entry = QLineEdit(str(row.get("title") or ""))
-        form.addRow("عنوان", self.title_entry)
+        form.addRow("عنوان", fit_field(self.title_entry, "name"))
         self.category = QComboBox()
         self.category.setEditable(True)
         try:
@@ -351,15 +351,15 @@ class CashRowDialog(BaseDialog):
             names = list(categories_for(kind))
         self.category.addItems(names)
         self.category.setCurrentText(str(row.get("category") or ""))
-        form.addRow("دسته", self.category)
+        form.addRow("دسته", fit_field(self.category, "combo"))
         self.amount = MoneyEntry(value=int(row.get("amount") or 0), width=18)
         form.addRow("مبلغ (تومان)", self.amount)
         self.received = MoneyEntry(value=int(row.get("cash_amount") or 0), width=18)
         form.addRow("دریافتی" if kind == "service" else "پرداختی", self.received)
         self.party_entry = QLineEdit(str(row.get("party") or ""))
-        form.addRow("طرف حساب", self.party_entry)
+        form.addRow("طرف حساب", fit_field(self.party_entry, "name"))
         self.note_entry = QLineEdit(str(row.get("note") or ""))
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -394,7 +394,7 @@ class OpeningDialog(BaseDialog):
         self.amount = MoneyEntry(value=int(store.cash_opening() or 0), width=18)
         form.addRow("موجودی اولیه (تومان)", self.amount)
         self.note_entry = QLineEdit(str(store.cash_opening_note() or ""))
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -422,23 +422,23 @@ class PartyFormDialog(BaseDialog):
         self.result = None
         form = QFormLayout()
         self.name_entry = QLineEdit(str(self.party.get("name") or ""))
-        form.addRow("نام *", self.name_entry)
+        form.addRow("نام *", fit_field(self.name_entry, "name"))
         self.kind_combo = QComboBox()
         for key, label in PARTY_KINDS.items():
             self.kind_combo.addItem(label, key)
         self.kind_combo.setCurrentIndex(max(0, self.kind_combo.findData(
             self.party.get("kind") or "customer")))
-        form.addRow("نوع", self.kind_combo)
+        form.addRow("نوع", fit_field(self.kind_combo, "combo"))
         self.phone_entry = QLineEdit(str(self.party.get("phone") or ""))
-        form.addRow("تلفن", self.phone_entry)
+        form.addRow("تلفن", fit_field(self.phone_entry, "code"))
         self.group_entry = QLineEdit(str(self.party.get("party_group") or ""))
-        form.addRow("گروه", self.group_entry)
+        form.addRow("گروه", fit_field(self.group_entry, "text"))
         self.address_entry = QLineEdit(str(self.party.get("address") or ""))
-        form.addRow("نشانی", self.address_entry)
+        form.addRow("نشانی", fit_field(self.address_entry, "note"))
         self.opening = MoneyEntry(value=int(self.party.get("opening_balance") or 0), width=16)
         form.addRow("ماندهٔ اولیه (مثبت = طلب ما)", self.opening)
         self.note_entry = QLineEdit(str(self.party.get("note") or ""))
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -573,7 +573,7 @@ class ChequeDialog(BaseDialog):
         self.direction_combo.addItem("پرداختی (به تأمین‌کننده)", "out")
         self.direction_combo.setCurrentIndex(
             0 if (self.cheque.get("direction") or "in") == "in" else 1)
-        form.addRow("نوع چک", self.direction_combo)
+        form.addRow("نوع چک", fit_field(self.direction_combo, "combo"))
         self.amount = MoneyEntry(value=int(self.cheque.get("amount") or 0), width=18)
         form.addRow("مبلغ (تومان) *", self.amount)
         self.due = DateEntry()
@@ -588,11 +588,11 @@ class ChequeDialog(BaseDialog):
         self.party_picker.set_name(str(self.cheque.get("party") or ""))
         form.addRow("طرف حساب", self.party_picker)
         self.bank_entry = QLineEdit(str(self.cheque.get("bank") or ""))
-        form.addRow("بانک", self.bank_entry)
+        form.addRow("بانک", fit_field(self.bank_entry, "text"))
         self.serial_entry = QLineEdit(str(self.cheque.get("serial") or ""))
-        form.addRow("شمارهٔ چک", self.serial_entry)
+        form.addRow("شمارهٔ چک", fit_field(self.serial_entry, "code"))
         self.note_entry = QLineEdit(str(self.cheque.get("note") or ""))
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -641,11 +641,11 @@ class ReturnDialog(BaseDialog):
         for key, label in RETURN_KINDS.items():
             self.kind_combo.addItem(label, key)
         self.kind_combo.currentIndexChanged.connect(self._kind_changed)
-        top.addWidget(self.kind_combo)
+        top.addWidget(fit_field(self.kind_combo, "combo"))
         top.addWidget(QLabel("فاکتور:"))
         self.invoice_combo = QComboBox()
         self.invoice_combo.currentIndexChanged.connect(self._load_lines)
-        top.addWidget(self.invoice_combo, 1)
+        top.addWidget(fit_field(self.invoice_combo, "name"), 1)
         top.addWidget(QLabel("تاریخ:"))
         self.date = DateEntry()
         top.addWidget(self.date)
@@ -654,12 +654,13 @@ class ReturnDialog(BaseDialog):
         party_row = QHBoxLayout()
         party_row.addWidget(QLabel("طرف حساب:"))
         self.party_picker = PartyPicker(self, store=store, kind="customer")
-        party_row.addWidget(self.party_picker, 1)
+        party_row.addWidget(self.party_picker)
         self.only_party = QComboBox()
         self.only_party.addItem("همهٔ فاکتورها", False)
         self.only_party.addItem("فقط فاکتورهای همین طرف حساب", True)
         self.only_party.currentIndexChanged.connect(self._load_invoices)
-        party_row.addWidget(self.only_party)
+        party_row.addWidget(fit_field(self.only_party, "name"))
+        party_row.addStretch(1)
         self.body.addLayout(party_row)
         self.party_label = muted("طرف حساب: —")
         self.body.addWidget(self.party_label)
@@ -678,7 +679,7 @@ class ReturnDialog(BaseDialog):
         self.body.addLayout(bottom)
         self.body.addWidget(muted("توضیح:"))
         self.note_entry = QLineEdit("")
-        self.body.addWidget(self.note_entry)
+        self.body.addWidget(fit_field(self.note_entry, "note"))
         self.add_buttons("💾 ثبت برگشت", self._save)
 
         self._load_invoices()
@@ -793,14 +794,14 @@ class WarehouseFormDialog(BaseDialog):
         self.result = None
         form = QFormLayout()
         self.name_entry = QLineEdit(str(self.warehouse.get("name") or ""))
-        form.addRow("نام انبار *", self.name_entry)
+        form.addRow("نام انبار *", fit_field(self.name_entry, "name"))
         self.note_entry = QLineEdit(str(self.warehouse.get("note") or ""))
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.default_check = QComboBox()
         self.default_check.addItem("خیر", False)
         self.default_check.addItem("بله", True)
         self.default_check.setCurrentIndex(1 if self.warehouse.get("is_default") else 0)
-        form.addRow("انبار پیش‌فرض", self.default_check)
+        form.addRow("انبار پیش‌فرض", fit_field(self.default_check, "combo"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -841,7 +842,7 @@ class TransferDialog(BaseDialog):
             index = self.product_combo.findData(int(product_id))
             if index >= 0:
                 self.product_combo.setCurrentIndex(index)
-        form.addRow("کالا *", self.product_combo)
+        form.addRow("کالا *", fit_field(self.product_combo, "name"))
         self.from_combo = QComboBox()
         for wh in warehouses:
             self.from_combo.addItem(str(wh["name"]), int(wh["id"]))
@@ -849,19 +850,19 @@ class TransferDialog(BaseDialog):
             index = self.from_combo.findData(int(warehouse_id))
             if index >= 0:
                 self.from_combo.setCurrentIndex(index)
-        form.addRow("از انبار", self.from_combo)
+        form.addRow("از انبار", fit_field(self.from_combo, "combo"))
         self.to_combo = QComboBox()
         for wh in warehouses:
             self.to_combo.addItem(str(wh["name"]), int(wh["id"]))
         if self.to_combo.count() > 1:
             self.to_combo.setCurrentIndex(1)
-        form.addRow("به انبار", self.to_combo)
+        form.addRow("به انبار", fit_field(self.to_combo, "combo"))
         self.qty = QtyEntry(value=1)
         form.addRow("تعداد", self.qty)
         self.date = DateEntry()
         form.addRow("تاریخ", self.date)
         self.note_entry = QLineEdit("")
-        form.addRow("توضیح", self.note_entry)
+        form.addRow("توضیح", fit_field(self.note_entry, "note"))
         self.body.addLayout(form)
         self.add_buttons("💾 انتقال", self._save)
 
@@ -952,12 +953,12 @@ class UomDialog(BaseDialog):
             if index >= 0:
                 self.product_combo.setCurrentIndex(index)
         self.product_combo.currentIndexChanged.connect(self.refresh)
-        form.addRow("کالا", self.product_combo)
+        form.addRow("کالا", fit_field(self.product_combo, "name"))
         self.unit_combo = QComboBox()
         self.unit_combo.setEditable(True)
         for unit in store.uoms():
             self.unit_combo.addItem(str(unit["name"]))
-        form.addRow("واحد", self.unit_combo)
+        form.addRow("واحد", fit_field(self.unit_combo, "combo"))
         self.factor = MoneyEntry(value=1, width=8)
         form.addRow("ضریب به واحد پایه", self.factor)
         self.body.addLayout(form)
@@ -1033,18 +1034,19 @@ class UserFormDialog(BaseDialog):
         self.result = None
         form = QFormLayout()
         self.username_entry = QLineEdit(str(self.user.get("username") or ""))
-        form.addRow("نام کاربری *", self.username_entry)
+        form.addRow("نام کاربری *", fit_field(self.username_entry, "code"))
         self.name_entry = QLineEdit(str(self.user.get("name") or ""))
-        form.addRow("نام نمایشی", self.name_entry)
+        form.addRow("نام نمایشی", fit_field(self.name_entry, "name"))
         self.role_combo = QComboBox()
         self.role_combo.addItem("ادمین", "admin")
         self.role_combo.addItem("کاربر", "user")
         self.role_combo.setCurrentIndex(0 if (self.user.get("role") or "admin") == "admin" else 1)
         self.role_combo.setEnabled((self.user.get("role") or "") != "owner")
-        form.addRow("نقش", self.role_combo)
+        form.addRow("نقش", fit_field(self.role_combo, "combo"))
         self.password_entry = QLineEdit("")
         self.password_entry.setEchoMode(QLineEdit.Password)
-        form.addRow("رمز عبور" + ("" if is_new else " (خالی = بدون تغییر)"), self.password_entry)
+        form.addRow("رمز عبور" + ("" if is_new else " (خالی = بدون تغییر)"),
+                    fit_field(self.password_entry, "code"))
         self.body.addLayout(form)
         self.add_buttons("💾 ذخیره", self._save)
 
@@ -1177,7 +1179,7 @@ class ReconcileDialog(BaseDialog):
             if index >= 0:
                 self.warehouse_combo.setCurrentIndex(index)
         self.warehouse_combo.currentIndexChanged.connect(self.refresh)
-        top.addWidget(self.warehouse_combo)
+        top.addWidget(fit_field(self.warehouse_combo, "combo"))
         top.addWidget(muted("تعداد واقعی هر کالا را بنویس؛ خالی یعنی شمارش نشده."))
         top.addStretch(1)
         self.body.addLayout(top)
@@ -1284,7 +1286,7 @@ class ReorderDialog(BaseDialog):
             if index >= 0:
                 self.warehouse_combo.setCurrentIndex(index)
         self.warehouse_combo.currentIndexChanged.connect(self.refresh)
-        top.addWidget(self.warehouse_combo)
+        top.addWidget(fit_field(self.warehouse_combo, "combo"))
         set_level = QPushButton("✏️ تعیین حد سفارش")
         set_level.clicked.connect(self._set_level)
         top.addWidget(set_level)
