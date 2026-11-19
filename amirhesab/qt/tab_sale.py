@@ -80,7 +80,20 @@ class SaleTab(QWidget):
         lines_body.addLayout(line_actions)
         layout.addWidget(lines_card, 2)
 
-        foot_card, fl = card("تسویه")
+        foot_card, fl = card()
+        # عنوان «تسویه» در این کارت فقط یک برچسب بود و کلیک روی آن کاری نمی‌کرد؛
+        # حالا خودش یک دکمهٔ واقعی است: مبلغ فاکتور را در «دریافتی» می‌گذارد تا
+        # فاکتور با یک کلیک تسویه (تمام نقدی) شود.
+        settle_row = QHBoxLayout()
+        self.settle_btn = QPushButton("✅ تسویه")
+        self.settle_btn.setObjectName("primary")
+        self.settle_btn.setToolTip("مبلغ کل فاکتور را در «دریافتی» می‌گذارد؛ یعنی فاکتور "
+                                   "تمام نقدی تسویه می‌شود.")
+        self.settle_btn.clicked.connect(self.settle)
+        settle_row.addWidget(self.settle_btn)
+        settle_row.addWidget(muted("با این دکمه مبلغ فاکتور در «دریافتی» پر و "
+                                   "ماندهٔ فاکتور صفر می‌شود."), 1)
+        fl.addLayout(settle_row)
         foot = QHBoxLayout()
         foot.addWidget(muted("تخفیف:"))
         self.discount = MoneyEntry(value=0, width=12)
@@ -240,6 +253,18 @@ class SaleTab(QWidget):
             + ("   (تسویه شد)" if paid and paid >= total else "")
             + (f"   •   پیش‌پرداخت بیشتر از جمع: {self.fmt.money_t(paid - total)}"
                if paid > total else ""))
+
+    # ------------------------------------------------------------------ تسویه
+    def settle(self) -> None:
+        """تسویهٔ فاکتور: «دریافتی» خودکار برابر جمع فاکتور (پس از تخفیف و ارسال)."""
+        total = self._total()
+        self.paid.set_value(total)
+        self._render_lines()
+        if total <= 0:
+            self.app.set_status("جمع فاکتور صفر است؛ چیزی برای تسویه نیست.")
+            return
+        self.app.set_status(
+            f"فاکتور تسویه شد؛ دریافتی {self.fmt.money_t(total)} ثبت شد.")
 
     # ------------------------------------------------------------------ ثبت
     def load_invoice(self, invoice_id: int) -> None:
