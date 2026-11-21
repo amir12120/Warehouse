@@ -2,8 +2,21 @@ Amir Warehouse & Accounting - Installation Guide
 =================================================
 
 System requirements
-  - Windows 10 or Windows 11 (64-bit)
-  - No Python, no internet connection and no administrator rights needed
+  - Windows 10 (1809) or Windows 11, 64-bit
+  - Windows PowerShell 5.1 or newer (included in Windows)
+  - At least 500 MB free space on the Windows drive
+  - No Python and no administrator rights are needed to run the app itself
+
+Prerequisites (checked by the installer before anything is changed)
+  - Microsoft Visual C++ 2015-2022 Runtime (x64). The installer checks it (registry
+    and the DLLs themselves) and, when it is missing, downloads the latest official
+    package from Microsoft and installs it silently:
+      https://aka.ms/vs/17/release/vc_redist.x64.exe
+    Windows may ask once for administrator approval for this step only; Qt cannot
+    start without this runtime. If the download is blocked, install that file
+    manually and run install.cmd again.
+  - If a prerequisite cannot be met, the installer stops before touching anything
+    and prints exactly what is missing. In -Silent mode it exits with code 1.
 
 Install (easiest way)
   1. Extract the whole zip file to a folder (do not run install.cmd from inside the zip).
