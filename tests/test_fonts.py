@@ -164,28 +164,24 @@ class TestRealFonts(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("نویسه", why)
 
-    def test_chosen_font_is_installed_and_complete(self):
-        import tkinter
-        import tkinter.font as tkfont
+    def test_qt_stylesheet_prefers_the_bundled_persian_font(self):
+        """استایل Qt باید Vazirmatn را اول بگذارد و به فونت‌های ویندوز عقب‌نشینی کند."""
+        from amirhesab.qt.style import qss
 
-        from amirhesab.ui import theme
+        css = qss()
+        self.assertIn('font-family: "Vazirmatn"', css)
+        self.assertIn("Tahoma", css)
+        self.assertLess(css.index("Vazirmatn"), css.index("Tahoma"))
+        self.assertIn("sans-serif", css)
 
-        try:
-            root = tkinter.Tk()
-        except tkinter.TclError as exc:  # سرور بدون پنجره (مثلاً CI)
-            self.skipTest(f"پنجرهٔ گرافیکی در دسترس نیست: {exc}")
-        root.withdraw()
-        try:
-            chosen = theme.pick_font(root)
-            families = set(tkfont.families(root))
-            self.assertIn(chosen, families)
-            path = fontcheck.font_file(chosen)
-            if path is not None:
-                self.assertEqual(fontcheck.missing_chars(path), [],
-                                 f"فونت انتخاب‌شده ({chosen}) همهٔ نویسه‌ها را ندارد")
-            self.assertTrue(theme.font_status().startswith("فونت برنامه: "))
-        finally:
-            root.destroy()
+    def test_bundled_font_covers_every_character_the_ui_draws(self):
+        """فونت همراه برنامه باید همهٔ ارقام، جداکننده‌ها و نشانه‌های رابط را داشته باشد."""
+        bundled = fontcheck.bundled_files()
+        if not bundled:
+            self.skipTest("فونت همراه برنامه (assets/fonts) پیدا نشد")
+        for path in bundled:
+            self.assertEqual(fontcheck.missing_chars(path), [],
+                             f"فونت {path.name} همهٔ نویسه‌های رابط را ندارد")
 
 
 if __name__ == "__main__":

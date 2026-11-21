@@ -1,26 +1,23 @@
-"""تست جهت پاراگراف راست‌به‌چپ (rtl) برای متن‌های ترکیبی فارسی و انگلیسی."""
+"""جهت پاراگراف راست‌به‌چپ: منطق متن ترکیبی و جهت واقعی رابط Qt."""
 
 from __future__ import annotations
 
+import os
 import sys
-import tkinter
+import tempfile
 import unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from amirhesab.ui.rtl import (MARKS, RLE, has_rtl, install, rtl,  # noqa: E402
+from amirhesab.ui.rtl import (MARKS, RLE, has_rtl, rtl,  # noqa: E402
                               strip_marks)
 
-
-def _display_available() -> bool:
-    try:
-        root = tkinter.Tk()
-        root.withdraw()
-        root.destroy()
-        return True
-    except tkinter.TclError:
-        return False
+try:
+    import PySide6  # noqa: F401
+    HAS_QT = True
+except Exception:  # noqa: BLE001
+    HAS_QT = False
 
 
 class TestRtlHelper(unittest.TestCase):
@@ -75,45 +72,47 @@ class TestRtlHelper(unittest.TestCase):
         self.assertTrue(wrapped.endswith(MARKS[1]))
 
 
-@unittest.skipUnless(_display_available(), "پنجرهٔ گرافیکی در دسترس نیست")
-class TestWidgetPatching(unittest.TestCase):
+@unittest.skipUnless(HAS_QT, "PySide6 نصب نیست")
+class TestQtDirection(unittest.TestCase):
+    """چیدمان کل رابط Qt باید راست‌به‌چپ باشد و متن ورودی دست‌نخورده بماند."""
+
     @classmethod
     def setUpClass(cls):
-        from tkinter import ttk
-
-        cls.tk = tkinter
-        cls.ttk = ttk
-        cls.root = tkinter.Tk()
-        cls.root.withdraw()
-        install()
-
-    @classmethod
-    def tearDownClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from amirhesab.qt.login import ensure_qt_app
         try:
-            cls.root.destroy()
-        except cls.tk.TclError:
-            pass
+            cls.qapp = ensure_qt_app()
+        except Exception as exc:  # noqa: BLE001
+            raise unittest.SkipTest(f"ساخت QApplication ممکن نیست: {exc}")
 
-    def test_label_text_is_wrapped_and_readable(self):
-        label = self.ttk.Label(self.root, text="iPhone 13 گوشی")
-        self.assertTrue(label.cget("text").startswith(RLE))
-        self.assertEqual(strip_marks(label.cget("text")), "iPhone 13 گوشی")
-        label.configure(text="Samsung گلکسی A54")
-        self.assertEqual(strip_marks(label.cget("text")), "Samsung گلکسی A54")
+    def test_window_and_tables_are_right_to_left(self):
+        from PySide6.QtCore import Qt
 
-    def test_treeview_cells_and_headings_are_wrapped(self):
-        tree = self.ttk.Treeview(self.root, columns=("a",), show="headings")
-        tree.heading("a", text="نام کالا")
-        self.assertEqual(strip_marks(tree.heading("a", "text")), "نام کالا")
-        tree.insert("", "end", values=("iPhone 13 گوشی",))
-        stored = tree.item(tree.get_children()[0], "values")
-        self.assertEqual(strip_marks(stored[0]), "iPhone 13 گوشی")
+        from amirhesab.qt import app as qt_app_module
+
+        tmp = Path(tempfile.mkdtemp(prefix="amirhesab-rtl-"))
+        app = qt_app_module.QtApp(
+            db_path=tmp / "rtl.db", start_hidden=True,
+            user={"username": "admin", "name": "مدیر", "role": "owner"})
+        try:
+            self.assertEqual(app.app.layoutDirection(), Qt.RightToLeft)
+            self.assertEqual(app.root.layoutDirection(), Qt.RightToLeft)
+            app.select_tab("inventory")
+            table = app.tabs["inventory"].tree
+            self.assertEqual(table.layoutDirection(), Qt.RightToLeft)
+            app.select_tab("sale")
+            self.assertEqual(app.tabs["sale"].party_entry.layoutDirection(),
+                             Qt.RightToLeft)
+        finally:
+            app.on_close()
 
     def test_entry_text_is_never_touched(self):
         """متن ورودی کاربر نباید نویسهٔ جهت بگیرد (وگرنه جست‌وجو و ذخیره خراب می‌شود)."""
-        entry = self.tk.Entry(self.root)
-        entry.insert(0, "iPhone 13 گوشی")
-        self.assertEqual(entry.get(), "iPhone 13 گوشی")
+        from PySide6.QtWidgets import QLineEdit
+
+        entry = QLineEdit()
+        entry.setText("iPhone 13 گوشی")
+        self.assertEqual(entry.text(), "iPhone 13 گوشی")
 
 
 if __name__ == "__main__":

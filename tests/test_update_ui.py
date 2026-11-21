@@ -1,4 +1,4 @@
-"""تست رابط دکمهٔ به‌روزرسانی: بررسی، دانلود، پشتیبان، آماده‌سازی و بستن برنامه.
+"""دکمه‌های به‌روزرسانی در صفحهٔ تنظیمات Qt: بررسی، دانلود، پشتیبان و بستن.
 
 شبکه و نصب واقعی شبیه‌سازی می‌شوند تا تست سریع و بی‌خطر بماند؛ خودِ دانلود و
 نصب‌کننده در ``test_updater.py`` جداگانه آزمایش شده‌اند.
@@ -6,11 +6,9 @@
 
 from __future__ import annotations
 
-import shutil
+import os
 import sys
 import tempfile
-import time
-import tkinter
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -20,48 +18,50 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from amirhesab import VERSION  # noqa: E402
 from amirhesab.core import updater  # noqa: E402
 
-
-def _display_available() -> bool:
-    try:
-        root = tkinter.Tk()
-        root.withdraw()
-        root.destroy()
-        return True
-    except tkinter.TclError:
-        return False
+try:
+    import PySide6  # noqa: F401
+    HAS_QT = True
+except Exception:  # noqa: BLE001
+    HAS_QT = False
 
 
-@unittest.skipUnless(_display_available(), "پنجرهٔ گرافیکی در دسترس نیست")
-class UpdateButtonTest(unittest.TestCase):
+@unittest.skipUnless(HAS_QT, "PySide6 نصب نیست")
+class UpdateSettingsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from amirhesab.qt.login import ensure_qt_app
+        try:
+            cls.qapp = ensure_qt_app()
+        except Exception as exc:  # noqa: BLE001
+            raise unittest.SkipTest(f"ساخت QApplication ممکن نیست: {exc}")
+
     def setUp(self):
-        from amirhesab.ui.app import AmirApp
-        from amirhesab.ui import tab_settings
+        from amirhesab.qt import app as qt_app_module
+        from amirhesab.qt import tab_settings
 
         self.tab_settings = tab_settings
         self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-update-ui-"))
-        self.app = AmirApp(db_path=self.tmp / "test.db", start_hidden=True)
+        self.app = qt_app_module.QtApp(
+            db_path=self.tmp / "test.db", start_hidden=True,
+            user={"username": "admin", "name": "مدیر", "role": "owner"})
         self.tab = self.app.tabs["settings"]
         self.calls = {}
-        self.errors = []
         self.messages = []
-
-        def fake_confirm(*_args, **_kwargs):
-            self.calls["confirm"] = self.calls.get("confirm", 0) + 1
-            return True
-
-        def fake_info(_parent, title, message, *_args, **_kwargs):
-            self.messages.append((title, message))
-
-        def fake_error(_parent, title, message, *_args, **_kwargs):
-            self.errors.append((title, message))
+        self.errors = []
 
         self.patches = [
-            mock.patch.object(tab_settings, "confirm", fake_confirm),
-            mock.patch.object(tab_settings, "info", fake_info),
-            mock.patch.object(tab_settings, "error", fake_error),
-            mock.patch.object(self.app, "quit_app",
-                              side_effect=lambda: self.calls.__setitem__("quit", True)),
-            mock.patch.object(updater, "is_frozen", return_value=True),
+            mock.patch.object(tab_settings, "info",
+                              lambda _parent, title, text, *a, **k:
+                              self.messages.append((title, text))),
+            mock.patch.object(tab_settings, "warn",
+                              lambda _parent, title, text, *a, **k:
+                              self.messages.append((title, text))),
+            mock.patch.object(tab_settings, "error",
+                              lambda _parent, title, text, *a, **k:
+                              self.errors.append((title, text))),
+            mock.patch.object(self.app, "on_close",
+                              side_effect=lambda: self.calls.__setitem__("close", True)),
         ]
         for patch in self.patches:
             patch.start()
@@ -70,19 +70,10 @@ class UpdateButtonTest(unittest.TestCase):
         for patch in reversed(self.patches):
             patch.stop()
         try:
-            self.app.on_close()
-        except Exception:
+            self.app.store.close()
+        except Exception:  # noqa: BLE001
             pass
-        shutil.rmtree(self.tmp, ignore_errors=True)
-
-    def pump(self, predicate, timeout=8.0):
-        deadline = time.time() + timeout
-        while time.time() < deadline:
-            self.app.root.update()
-            if predicate():
-                return True
-            time.sleep(0.05)
-        return False
+        self.app.root.close()
 
     def release_info(self, version="9.9.9", notes="تغییرات آزمایشی"):
         return {"version": updater.parse_version(version), "tag": f"v{version}",
@@ -90,16 +81,35 @@ class UpdateButtonTest(unittest.TestCase):
                 "url": "https://github.com/example/x.zip", "asset_id": 1,
                 "size": 10, "published_at": "", "source": "api"}
 
-    def test_up_to_date_does_not_download(self):
+    def test_up_to_date_does_not_offer_install(self):
         with mock.patch.object(updater, "fetch_latest",
                                return_value=self.release_info(VERSION)):
-            self.tab.start_update()
-            self.assertTrue(self.pump(lambda: not self.tab._update_busy))
-        self.assertIn("به‌روز", str(self.tab.update_status.cget("text")))
-        self.assertNotIn("download", self.calls)
+            self.tab.check_update()
+
+        self.assertIn("به‌روز", self.tab.update_label.text())
+        self.assertFalse(self.tab.install_btn.isEnabled())
+
+    def test_new_version_enables_the_install_button(self):
+        with mock.patch.object(updater, "fetch_latest",
+                               return_value=self.release_info()):
+            self.tab.check_update()
+
+        self.assertIn("نسخهٔ تازه", self.tab.update_label.text())
+        self.assertIn("9.9.9", self.tab.update_label.text())
+        self.assertTrue(self.tab.install_btn.isEnabled())
+        self.assertIn("تغییرات آزمایشی", self.tab.update_notes.text())
+
+    def test_failed_check_reports_and_keeps_the_button_disabled(self):
+        with mock.patch.object(updater, "fetch_latest",
+                               side_effect=RuntimeError("اینترنت قطع است")):
+            self.tab.check_update()
+
+        self.assertFalse(self.tab.install_btn.isEnabled())
+        self.assertIn("اینترنت قطع است", self.tab.update_notes.text())
         self.assertTrue(self.messages)
 
-    def test_new_version_downloads_backs_up_and_relaunches(self):
+    @unittest.skipUnless(os.name == "nt", "نصب خودکار به‌روزرسانی فقط روی ویندوز")
+    def test_install_downloads_backs_up_and_closes_the_app(self):
         def fake_download(url, dest, expected_size=0, progress=None,
                           timeout=60.0, asset_id=0):
             dest = Path(dest)
@@ -129,15 +139,16 @@ class UpdateButtonTest(unittest.TestCase):
              mock.patch.object(updater, "backup_before_update", side_effect=fake_backup), \
              mock.patch.object(updater, "prepare_update", side_effect=fake_prepare), \
              mock.patch.object(updater, "launch_helper", side_effect=fake_launch):
-            self.tab.start_update()
-            self.assertTrue(self.pump(lambda: self.calls.get("quit"), timeout=10))
+            self.tab.check_update()
+            self.tab.install_update()
 
         self.assertTrue(self.calls.get("url", "").endswith(".zip"))
         self.assertEqual(updater.parse_version(self.calls.get("backup")), (9, 9, 9))
         self.assertEqual(updater.parse_version(self.calls.get("prepare")), (9, 9, 9))
         self.assertTrue(self.calls.get("launch"))
+        self.assertTrue(self.calls.get("close"),
+                        "بعد از آماده‌سازی نصب، برنامه باید بسته شود")
         self.assertFalse(self.errors, f"خطاهای ناخواسته: {self.errors}")
-        self.assertEqual(str(self.tab.update_button.cget("state")), "normal")
 
 
 if __name__ == "__main__":
