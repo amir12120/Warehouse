@@ -450,6 +450,12 @@ def prepare_update(zip_path: Path, version: Any, app_pid: Optional[int] = None,
     """بسته را باز و آماده می‌کند و اسکریپت کمکی را می‌سازد (هنوز اجرا نمی‌کند)."""
     _require_license()
     version_tuple = parse_version(version)
+    # نسخهٔ قدیمی‌تر یا مساوی نصب نمی‌شود؛ نه با اشتباه کاربر و نه با یک بستهٔ
+    # دست‌کاری‌شده. (به‌روزرسانی فقط رو به جلوست.)
+    if version_tuple <= parse_version(VERSION):
+        raise UpdateError(
+            f"بستهٔ نسخهٔ {version_text(version_tuple)} از نسخهٔ فعلی برنامه "
+            f"({VERSION}) قدیمی‌تر یا برابر آن است و نصب نمی‌شود.")
     target = Path(install_dir) if install_dir else default_install_dir()
     work = Path(tempfile.gettempdir()) / f"AmirHesabUpdate-{version_text(version_tuple)}"
     if work.exists():

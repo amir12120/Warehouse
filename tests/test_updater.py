@@ -264,6 +264,11 @@ class ExtractTest(unittest.TestCase):
             updater.verify_package(root)
 
 
+# بستهٔ آزمون باید از نسخهٔ جاری تازه‌تر باشد؛ به‌روزرسانی رو به جلوست و نسخهٔ
+# قدیمی‌تر یا مساوی عمداً رد می‌شود.
+NEWER_VERSION = "9.9.9"
+
+
 class PrepareUpdateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-prepare-"))
@@ -273,14 +278,14 @@ class PrepareUpdateTest(unittest.TestCase):
             Path(tempfile.mkdtemp(prefix="amirhesab-prepare-license-")))
 
     def tearDown(self):
-        prepared_dir = Path(tempfile.gettempdir()) / "AmirHesabUpdate-1.3.7"
+        prepared_dir = Path(tempfile.gettempdir()) / f"AmirHesabUpdate-{NEWER_VERSION}"
         shutil.rmtree(prepared_dir, ignore_errors=True)
         stop_patches(self.license_patches)
         restore_data_dir(self.previous_data_dir)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_prepare_builds_helper_with_pid_and_paths(self):
-        prepared = updater.prepare_update(self.archive, "1.3.7", app_pid=4321,
+        prepared = updater.prepare_update(self.archive, NEWER_VERSION, app_pid=4321,
                                           install_dir=self.tmp / "install")
         self.assertTrue(Path(prepared["helper"]).is_file())
         text = Path(prepared["helper"]).read_text(encoding="utf-8-sig")
@@ -292,7 +297,7 @@ class PrepareUpdateTest(unittest.TestCase):
         self.assertTrue((Path(prepared["setup_dir"]) / "install.ps1").is_file())
 
     def test_helper_launch_requires_windows(self):
-        prepared = updater.prepare_update(self.archive, "1.3.7", install_dir=self.tmp)
+        prepared = updater.prepare_update(self.archive, NEWER_VERSION, install_dir=self.tmp)
         if sys.platform != "win32":
             with self.assertRaises(updater.UpdateError):
                 updater.launch_helper(prepared)

@@ -138,6 +138,7 @@ class UpdateSettingsTest(unittest.TestCase):
         self.assertTrue(self.tab.check_btn.isEnabled())
         self.assertIn("آزمون تنظیمات", self.tab.license_label.text())
 
+    @unittest.skipUnless(os.name == "nt", "شروع نصب به‌روزرسانی فقط روی ویندوز")
     def test_the_installed_update_says_the_key_was_used(self):
         """پس از شروع نصب، پیام باید روشن بگوید کلید مصرف شده است."""
         def fake_download(url, dest, expected_size=0, progress=None,

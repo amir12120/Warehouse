@@ -112,3 +112,4 @@ jobs:
           name: AmirHesab-Setup-smoke
           path: dist/*.zip
           if-no-files-found: error
+          retention-days: 7

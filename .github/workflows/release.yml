@@ -56,18 +56,25 @@ jobs:
       - name: تست‌ها، ساخت exe و بستهٔ نصب
         run: powershell -NoProfile -ExecutionPolicy Bypass -File build/make_release.ps1 -SkipGuiSelftest
 
-      - name: بارگذاری بسته به‌عنوان Artifact
+      # فقط اجرای دستی (بدون تگ) بسته را به‌عنوان Artifact نگه می‌دارد. در اجرای
+      # تگ‌دار بسته مستقیم در Releases منتشر می‌شود تا گرفتار سهمیهٔ ذخیره‌سازی
+      # Artifactها نشویم (این سهمیه با هر بستهٔ ۵۰ مگابایتی خیلی زود پر می‌شود).
+      - name: بارگذاری بسته به‌عنوان Artifact (فقط اجرای دستی)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         uses: actions/upload-artifact@v4
         with:
           name: AmirHesab-Setup-windows
           path: dist/*.zip
           if-no-files-found: error
+          retention-days: 7
 
       - name: انتشار در Releases
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*.zip
+          # اگر تگی از قبل ریلیز داشته باشد، همان ریلیز به‌روز می‌شود
+          fail_on_unmatched_files: true
           generate_release_notes: true
           body: |
             ## نصب و به‌روزرسانی روی ویندوز ۱۰/۱۱

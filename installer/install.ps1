@@ -212,6 +212,22 @@ if (-not (Test-Path (Join-Path $Source 'AmirHesab.exe'))) {
     exit 1
 }
 
+# نسخهٔ قدیمی‌تر از نسخهٔ نصب‌شده نصب نمی‌شود؛ به‌روزرسانی فقط رو به جلوست و
+# برگشتن به نسخهٔ قبلی (حتی با نصب دوبارهٔ بستهٔ قدیمی) ممکن نیست.
+if ($IsUpdate -and $OldVersion) {
+    $older = $false
+    try { $older = ([version]$Version) -lt ([version]$OldVersion) } catch { $older = $false }
+    if ($older) {
+        Write-Host ''
+        Write-Host "This package ($Version) is OLDER than the installed version ($OldVersion)." -ForegroundColor Red
+        Write-Host 'Downgrading is not supported: install the newer package instead.' -ForegroundColor Yellow
+        Write-Host 'Nothing on this computer was changed.' -ForegroundColor Yellow
+        # install.cmd بعد از کد خروج غیرصفر خودش می‌ایستد؛ در حالت بی‌صدا
+        # (به‌روزرسان داخلی) هیچ پرسشی نباید پیش بیاید.
+        exit 1
+    }
+}
+
 # پیش‌نیازها پیش از هر تغییری روی این رایانه بررسی و در صورت نبود نصب می‌شوند.
 if (-not (Test-Prerequisites)) {
     Write-Host ''

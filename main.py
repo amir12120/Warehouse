@@ -153,6 +153,24 @@ def _report_problem(exc) -> None:
         _emit(f"{title}\n{message}")
 
 
+def _report_old_version(exc) -> None:
+    """پیام روشن وقتی نسخهٔ در حال اجرا از نسخهٔ نصب‌شده روی رایانه قدیمی‌تر است."""
+    title = "نسخهٔ قدیمی"
+    message = str(exc) + "\n\nنسخهٔ تازه را از صفحهٔ Releases بگیرید و نصب کنید."
+    try:
+        log_dir = os.path.join(os.environ.get("LOCALAPPDATA", "."), "AmirHesab")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "error.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"[{title}] {message}\n")
+    except Exception:
+        pass
+    try:
+        import tkinter.messagebox as mb
+        mb.showerror(title, message)
+    except Exception:
+        _emit(f"{title}\n{message}")
+
+
 def run_app(data_dir: str | None = None) -> int:
     from amirhesab.core import single_instance
     from amirhesab.core.db import DataTooNewError, MigrationError
@@ -173,6 +191,17 @@ def run_app(data_dir: str | None = None) -> int:
         return 0
 
     path = Path(data_dir) / "amirhesab.db" if data_dir else None
+
+    # قفل نسخه: بعد از هر به‌روزرسانی، نسخهٔ قدیمی‌تر روی همین رایانه اجرا
+    # نمی‌شود و نسخهٔ تازه‌تر هم کمترین نسخهٔ مجاز را بالا می‌برد.
+    from amirhesab.core import versionlock
+
+    try:
+        versionlock.guard()
+    except versionlock.OldVersionError as exc:
+        single_instance.release(lock)
+        _report_old_version(exc)
+        return 3
 
     # دروازهٔ ورود: نام کاربری و رمز (یا ساخت مدیر اصلی در اولین اجرا).
     try:
