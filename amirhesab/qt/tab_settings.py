@@ -205,6 +205,9 @@ class SettingsTab(QWidget):
         check_db = QPushButton("🩺 بررسی سلامت حساب‌ها")
         check_db.clicked.connect(self.check_consistency)
         about_row.addWidget(check_db)
+        sync_profit = QPushButton("🔄 هماهنگ‌سازی سود فروش")
+        sync_profit.clicked.connect(self.sync_profits)
+        about_row.addWidget(sync_profit)
         reset = danger_btn("♻️ بازنشانی تنظیمات")
         reset.clicked.connect(self.reset_settings)
         about_row.addWidget(reset)
@@ -550,6 +553,38 @@ class SettingsTab(QWidget):
             warn(self, "ایراد پیدا شد", "\n".join(problems[:20]))
         else:
             info(self, "سالم است", "همهٔ محاسبات انبار و حساب‌ها درست است.")
+
+    def sync_profits(self) -> None:
+        """کنترل سود فروش با دفتر خرید و اصلاح سطرهای ناهماهنگ."""
+        try:
+            report = self.store.sync_sale_costs(apply=False)
+        except Exception as exc:  # noqa: BLE001
+            error(self, "بررسی نشد", str(exc))
+            return
+        if not report["lines"]:
+            info(self, "هماهنگ است",
+                 "سود همهٔ فاکتورهای فروش با دفتر خرید و انبار می‌خواند.")
+            return
+        if not confirm(
+                self, "هماهنگ‌سازی سود",
+                f"{self.fmt.qty(report['lines'])} سطر فروش با دفتر خرید هماهنگ "
+                f"نیست و با اصلاح، جمع سود {self.fmt.money_t(report['profit_delta'])} "
+                "تغییر می‌کند.\n\nاصلاح شود؟"):
+            return
+        try:
+            result = self.store.sync_sale_costs()
+        except Exception as exc:  # noqa: BLE001
+            error(self, "هماهنگ نشد", str(exc))
+            return
+        info(self, "هماهنگ شد",
+             f"{self.fmt.qty(result['lines'])} سطر در "
+             f"{self.fmt.qty(result['invoices'])} فاکتور اصلاح شد.\n"
+             f"تغییر جمع سود: {self.fmt.money_t(result['profit_delta'])}")
+        try:
+            self.app.refresh_all()
+        except Exception:  # noqa: BLE001
+            pass
+        self.refresh()
 
     def reset_settings(self) -> None:
         if not security.can_access_settings(self.app.current_user):

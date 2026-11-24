@@ -134,6 +134,10 @@ class Store:
             try:
                 if self.consistency_check():
                     self.recalc_all()
+                # سود فروش‌های ثبت‌شده هم اگر با دفتر خرید نمی‌خواند، یک‌بار
+                # هماهنگ می‌شود (مثلاً بعد از ارتقا از نسخهٔ قبل).
+                if self.sale_cost_drift():
+                    self.sync_sale_costs()
             except Exception:
                 pass
         # اولین اجرا: حساب پیش‌فرض مدیر اصلی (admin / 1111) ساخته می‌شود و
@@ -633,6 +637,8 @@ class Store:
                      row["diff"], row["unit_cost"], adjust_id))
                 total_diff_value += row["diff"] * row["unit_cost"]
                 self._recalc_with(row["product_id"])
+            # شمارش انبار می‌تواند لایه‌های بهای تمام‌شدهٔ FIFO را عوض کند
+            self._sync_sale_profits_in_tx({int(r["product_id"]) for r in prepared})
         return {"changed": True, "reconcile_id": rec_id, "lines": len(prepared),
                 "warehouse_id": wid, "jdate": jdate, "total_diff_value": total_diff_value}
 
@@ -723,6 +729,8 @@ class Store:
                  note.strip(), out_adjust_id, in_adjust_id))
             transfer_id = int(cur.lastrowid)
             self._recalc_with(int(product_id))
+            # انتقال، موجودی و لایه‌های بهای هر دو انبار را عوض می‌کند
+            self._sync_sale_profits_in_tx({int(product_id)})
         return {"transfer_id": transfer_id, "product": prod["name"], "qty": qty,
                 "unit_cost": unit_cost, "value": qty * unit_cost,
                 "from_warehouse_id": from_id, "to_warehouse_id": to_id,
@@ -2778,11 +2786,17 @@ class Store:
         total_cost = 0
         profit_total = 0
         with self._tx():
-            # اثر فاکتور قبلی برداشته می‌شود تا موجودی واقعی (بدون این فاکتور) دیده شود
-            self._x("DELETE FROM movements WHERE invoice_id=?", (int(invoice_id),))
+            # گردش‌های قبلی همین فاکتور در جای خودشان به‌روز می‌شوند و از دفتر
+            # پاک نمی‌شوند؛ اگر پاک و از نو در انتهای دفتر نوشته شوند، فاکتور
+            # خریدی که اصلاح شده بعد از فروشی می‌نشیند که با آن انجام شده و
+            # میانگین قیمت و لایه‌های FIFO به هم می‌ریزد.
+            old_rows: Dict[int, List[Dict[str, Any]]] = {}
+            for movement in self._x(
+                    "SELECT * FROM movements WHERE invoice_id=? ORDER BY id",
+                    (int(invoice_id),)).fetchall():
+                old_rows.setdefault(int(movement["product_id"]), []).append(
+                    dict(movement))
             self._x("DELETE FROM invoice_lines WHERE invoice_id=?", (int(invoice_id),))
-            for pid in set(old_products) | {int(r["product_id"]) for r in prepared}:
-                self._recalc_with(pid)
 
             if is_sell:
                 needed: Dict[int, int] = {}
@@ -2791,50 +2805,50 @@ class Store:
                 problems = []
                 for pid, qty in needed.items():
                     prod = self.product(pid)
-                    wh_qty = int(self.stock_in_warehouse(int(pid), wh_id)["qty"])
+                    wh_qty = self._stock_excluding_invoice(int(pid), wh_id, int(invoice_id))
                     if wh_qty < qty:
                         problems.append({"name": prod["name"], "qty": qty, "stock": wh_qty})
                 if problems and not allow_negative:
                     raise InsufficientStock(problems)
 
-            # بهای تمام‌شده باید مثل ثبت فاکتور تازه، بین سطرهای هم‌نام و
-            # به‌ترتیب مصرف لایه‌های FIFO تقسیم شود؛ نه یک قیمت برای همه.
-            unit_costs = (self._sale_unit_costs(prepared, wh_id) if is_sell
-                          else [0] * len(prepared))
-            for row, unit_cost in zip(prepared, unit_costs):
-                if is_sell:
-                    row["unit_cost"] = unit_cost
-                    row["total"] = row["qty"] * row["unit_price"]
-                    row["profit"] = (row["unit_price"] - unit_cost) * row["qty"]
-                    total += row["total"]
-                    total_cost += unit_cost * row["qty"]
-                    profit_total += row["profit"]
+            # بهای تمام‌شدهٔ سطرهای فروش پایین‌تر (همگام‌سازی سود) از روی دفتر
+            # گردش‌ها نوشته می‌شود؛ این‌جا فقط ساختار سطرها و گردش‌ها ساخته می‌شود.
+            for row in prepared:
+                pid = int(row["product_id"])
+                qty = int(row["qty"])
+                price = int(row["unit_price"])
+                row["total"] = qty * price
+                total += row["total"]
+                queue = old_rows.get(pid) or []
+                movement = queue.pop(0) if queue else None
+                old_rows[pid] = queue
+                delta = -qty if is_sell else qty
+                if movement is not None:
                     self._x(
-                        "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, "
-                        "unit_cost, total, profit) VALUES(?, ?, ?, ?, ?, ?, ?)",
-                        (int(invoice_id), row["product_id"], row["qty"], row["unit_price"],
-                         row["unit_cost"], row["total"], row["profit"]))
-                    self._x(
-                        "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                        "gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id) "
-                        "VALUES(?, 'sell', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (row["product_id"], -row["qty"], row["unit_price"], row["unit_cost"],
-                         gdate, jdate, jy, jm, int(invoice_id), party.strip(), wh_id))
+                        "UPDATE movements SET kind=?, qty_delta=?, unit_price=?, "
+                        "unit_cost=?, gdate=?, jdate=?, jyear=?, jmonth=?, note=?, "
+                        "warehouse_id=? WHERE id=?",
+                        ("sell" if is_sell else "buy", delta, price, 0, gdate, jdate,
+                         jy, jm, party.strip(), wh_id, int(movement["id"])))
                 else:
-                    row["total"] = row["qty"] * row["unit_price"]
-                    total += row["total"]
                     self._x(
-                        "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, "
-                        "unit_cost, total, profit) VALUES(?, ?, ?, ?, 0, ?, 0)",
-                        (int(invoice_id), row["product_id"], row["qty"], row["unit_price"],
-                         row["total"]))
-                    self._x(
-                        "INSERT INTO movements(product_id, kind, qty_delta, unit_price, unit_cost, "
-                        "gdate, jdate, jyear, jmonth, invoice_id, note, warehouse_id) "
-                        "VALUES(?, 'buy', ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
-                        (row["product_id"], row["qty"], row["unit_price"], gdate, jdate, jy, jm,
-                         int(invoice_id), party.strip(), wh_id))
-                self._recalc_with(int(row["product_id"]))
+                        "INSERT INTO movements(product_id, kind, qty_delta, unit_price, "
+                        "unit_cost, gdate, jdate, jyear, jmonth, invoice_id, note, "
+                        "warehouse_id) VALUES(?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)",
+                        (pid, "sell" if is_sell else "buy", delta, price, gdate, jdate,
+                         jy, jm, int(invoice_id), party.strip(), wh_id))
+                row["unit_cost"] = 0
+                row["profit"] = 0
+                self._x(
+                    "INSERT INTO invoice_lines(invoice_id, product_id, qty, unit_price, "
+                    "unit_cost, total, profit) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    (int(invoice_id), pid, qty, price, row["unit_cost"], row["total"],
+                     row["profit"]))
+
+            # سطرهایی که از فاکتور حذف شده‌اند، گردش انبارشان هم برداشته می‌شود
+            for pid, leftovers in old_rows.items():
+                for movement in leftovers:
+                    self._x("DELETE FROM movements WHERE id=?", (int(movement["id"]),))
 
             number = (invoice_no or inv["invoice_no"] or "").strip()
             if not number:
@@ -2902,6 +2916,16 @@ class Store:
             self._x("UPDATE payments SET party=?, party_norm=? WHERE invoice_id=?",
                     (party_clean, party_norm, int(invoice_id)))
             self._sync_invoice_paid(int(invoice_id))
+            # هر چیزی که به این فاکتور وابسته است (موجودی، سود فروش‌های بعدی،
+            # برگشت از فروش‌ها و جمع بهای تمام‌شده) از روی همان دفتر تازه می‌شود.
+            affected = (set(old_products)
+                        | {int(r["product_id"]) for r in prepared})
+            for pid in affected:
+                self._recalc_with(int(pid))
+            self._sync_sale_profits_in_tx(affected)
+            current = self.invoice(int(invoice_id)) or {}
+            profit_total = int(current.get("profit") or 0)
+            total_cost = int(current.get("total_cost") or 0)
             paid_amount = self.invoice_paid(int(invoice_id))
             self._invalidate()
         return {"invoice_id": int(invoice_id), "invoice_no": number, "kind": kind,
@@ -2911,6 +2935,305 @@ class Store:
                 "remaining": max(int(total) - int(paid_amount), 0),
                 "profit": profit_total, "cost": total_cost,
                 "lines": len(prepared), "jdate": jdate, "new_products": new_products}
+
+    # -------------------------------------------------- همگام‌سازی سود فروش
+    # سود هر سطر فروش موقع ثبت «قفل» می‌شود تا با تغییر قیمت‌های بعدی عوض نشود؛
+    # اما اگر خودِ فاکتور خرید (قیمت یا تعداد) اصلاح یا حذف شود، عدد قفل‌شده با
+    # دفتر گردش‌ها نمی‌خواند و سود فروش قدیمی می‌ماند. این بخش بهای درست را از
+    # روی همان دفتر بازمی‌سازد و «کنترل» آن را در consistency_check گزارش می‌دهد.
+    def _product_valuation(self, pid: int) -> str:
+        row = self.db.one("SELECT valuation_method FROM products WHERE id=?", (int(pid),))
+        return str((row["valuation_method"] if row else DEFAULT_VALUATION)
+                   or DEFAULT_VALUATION)
+
+    def _sale_products(self) -> List[int]:
+        return [int(r["product_id"]) for r in self.db.query(
+            "SELECT DISTINCT product_id FROM movements WHERE kind='sell'")]
+
+    @staticmethod
+    def _moving_sale_costs(rows: Iterable[Any], fallback: int) -> Dict[int, int]:
+        """بهای هر گردش فروش با میانگین متحرک، به ترتیب همین گردش‌ها."""
+        stock = 0
+        avg = 0
+        last_buy = 0
+        costs: Dict[int, int] = {}
+        for m in rows:
+            kind = m["kind"]
+            qty = int(m["qty_delta"])
+            price = int(m["unit_price"] or 0)
+            if kind == "buy":
+                new_stock = stock + qty
+                avg = (int(round((stock * avg + qty * price) / new_stock))
+                       if new_stock > 0 else price)
+                stock = new_stock
+                last_buy = price
+            elif kind == "adjust":
+                if qty > 0:
+                    cost = price if price else int(m["unit_cost"] or 0) or avg
+                    new_stock = stock + qty
+                    avg = (int(round((stock * avg + qty * cost) / new_stock))
+                           if new_stock > 0 else cost)
+                    stock = new_stock
+                else:
+                    stock += qty
+            else:   # sell
+                costs[int(m["id"])] = (avg if stock > 0
+                                        else (last_buy or avg or fallback))
+                stock += qty
+        return costs
+
+    @staticmethod
+    def _fifo_sale_costs(rows: Iterable[Any], fallback: int) -> Dict[int, int]:
+        """بهای هر گردش فروش با FIFO، به ترتیب همین گردش‌ها."""
+        layers: List[List[int]] = []
+        stock = 0
+        value = 0
+        costs: Dict[int, int] = {}
+
+        def _consume(take: int) -> int:
+            nonlocal value
+            consumed = 0
+            while take > 0 and layers:
+                lq, lc = layers[0]
+                use = min(lq, take)
+                consumed += use * lc
+                layers[0][0] = lq - use
+                take -= use
+                if layers[0][0] == 0:
+                    layers.pop(0)
+            value -= consumed
+            return consumed
+
+        for m in rows:
+            kind = m["kind"]
+            qty = int(m["qty_delta"])
+            price = int(m["unit_price"] or 0)
+            unit_cost = int(m["unit_cost"] or 0)
+            if kind == "buy":
+                layers.append([qty, price])
+                stock += qty
+                value += qty * price
+            elif kind == "adjust":
+                if qty > 0:
+                    cost = unit_cost or (value // stock if stock > 0 else price)
+                    layers.append([qty, cost])
+                    stock += qty
+                    value += qty * cost
+                else:
+                    _consume(-qty)
+                    stock += qty
+            else:   # sell
+                consumed = _consume(-qty)
+                stock += qty
+                costs[int(m["id"])] = (int(round(consumed / -qty)) if consumed
+                                        else fallback)
+        return costs
+
+    def _ledger_sale_costs(self, products: Optional[Sequence[int]] = None) \
+            -> Dict[int, int]:
+        """بهای تمام‌شدهٔ هر گردش فروش از روی دفتر گردش‌های همان انبار.
+
+        خروجی نگاشت ``movement_id`` → بهای هر واحد است. ترتیب بازپخش همان ترتیب
+        ثبت گردش‌هاست (شناسه)، یعنی همان ترتیبی که موقع ثبت فروش مبنای محاسبه بود.
+        اگر در آن لحظه موجودی منفی بوده (فروش بیشتر از انبار)، مثل خود برنامه
+        قیمت خرید شناخته‌شدهٔ کالا به‌عنوان جایگزین گرفته می‌شود.
+        """
+        pids = (self._sale_products() if products is None
+                else sorted({int(p) for p in products}))
+        costs: Dict[int, int] = {}
+        for pid in pids:
+            method = self._product_valuation(pid)
+            prod = self.product(pid) or {}
+            fallback = int(prod.get("avg_cost") or prod.get("last_buy_price") or 0)
+            by_wh: Dict[int, List[Any]] = {}
+            for m in self.db.query(
+                    "SELECT * FROM movements WHERE product_id=? "
+                    "ORDER BY warehouse_id, id", (int(pid),)):
+                by_wh.setdefault(int(m["warehouse_id"] or 1), []).append(m)
+            for wrows in by_wh.values():
+                if method == "fifo":
+                    costs.update(self._fifo_sale_costs(wrows, fallback))
+                else:
+                    costs.update(self._moving_sale_costs(wrows, fallback))
+        return costs
+
+    def _sale_cost_updates(self, products: Optional[Sequence[int]] = None) \
+            -> List[Dict[str, Any]]:
+        """سطرهای فروشی که بهای قفل‌شده‌شان با دفتر گردش‌ها نمی‌خواند.
+
+        هر سطر فروش با گردش فروش هم‌نامش (همان فاکتور، همان کالا و به همان
+        ترتیب) جفت می‌شود؛ اگر تعدادشان جفت نشود، برای اینکه سود اشتباهی نوشته
+        نشود آن گروه دست‌نخورده می‌ماند.
+        """
+        costs = self._ledger_sale_costs(products)
+        lines: Dict[tuple, List[Dict[str, Any]]] = {}
+        for line in self.db.query(
+                "SELECT l.id, l.invoice_id, l.product_id, l.qty, l.unit_price, l.unit_cost "
+                "FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id "
+                "WHERE i.kind='sell' ORDER BY l.invoice_id, l.id"):
+            lines.setdefault((int(line["invoice_id"]), int(line["product_id"])),
+                             []).append(dict(line))
+        movements: Dict[tuple, List[int]] = {}
+        for m in self.db.query(
+                "SELECT id, invoice_id, product_id FROM movements WHERE kind='sell' "
+                "ORDER BY invoice_id, id"):
+            if m["invoice_id"] is None:
+                continue
+            movements.setdefault((int(m["invoice_id"]), int(m["product_id"])),
+                                 []).append(int(m["id"]))
+        updates: List[Dict[str, Any]] = []
+        for key, rows in lines.items():
+            movement_ids = movements.get(key) or []
+            if len(movement_ids) != len(rows):
+                continue
+            for line, movement_id in zip(rows, movement_ids):
+                if movement_id not in costs:
+                    continue
+                cost = int(costs[movement_id])
+                if int(line["unit_cost"] or 0) == cost:
+                    continue
+                qty = int(line["qty"] or 0)
+                price = int(line["unit_price"] or 0)
+                updates.append({"line_id": int(line["id"]),
+                                "invoice_id": int(line["invoice_id"]),
+                                "product_id": int(line["product_id"]),
+                                "movement_id": int(movement_id),
+                                "qty": qty, "unit_price": price,
+                                "old_cost": int(line["unit_cost"] or 0),
+                                "unit_cost": cost,
+                                "profit": (price - cost) * qty})
+        return updates
+
+    def sale_cost_drift(self, products: Optional[Sequence[int]] = None) \
+            -> List[Dict[str, Any]]:
+        """کنترل سود: فهرست سطرهای فروشی که با دفتر خرید هماهنگ نیستند."""
+        return self._sale_cost_updates(products)
+
+    def _apply_sale_costs_in_tx(self, updates: Sequence[Dict[str, Any]]) -> None:
+        """نوشتن بهای تازهٔ سطرها و بازمحاسبهٔ جمع بهای تمام‌شده/سود فاکتورها."""
+        invoices: Dict[int, None] = {}
+        for update in updates:
+            self._x("UPDATE invoice_lines SET unit_cost=?, profit=? WHERE id=?",
+                    (int(update["unit_cost"]), int(update["profit"]),
+                     int(update["line_id"])))
+            if update.get("movement_id"):
+                self._x("UPDATE movements SET unit_cost=? WHERE id=?",
+                        (int(update["unit_cost"]), int(update["movement_id"])))
+            invoices[int(update["invoice_id"])] = None
+        for invoice_id in invoices:
+            row = self._x(
+                "SELECT COALESCE(SUM(l.unit_cost * l.qty), 0) AS cost, "
+                "       COALESCE(SUM(l.profit), 0) AS profit, "
+                "       COALESCE(i.discount, 0) AS discount, "
+                "       COALESCE(i.shipping, 0) AS shipping "
+                "FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id "
+                "WHERE l.invoice_id=?", (int(invoice_id),)).fetchone()
+            if row is None:
+                continue
+            self._x("UPDATE invoices SET total_cost=?, profit=? WHERE id=?",
+                    (int(row["cost"]),
+                     int(row["profit"]) - int(row["discount"]) + int(row["shipping"]),
+                     int(invoice_id)))
+
+    def _sync_sell_returns_in_tx(self, products: Sequence[int]) -> int:
+        """هماهنگ‌کردن برگشت از فروش‌ها با بهای تازهٔ سطر فروش مبدأ."""
+        pids = {int(p) for p in products}
+        if not pids:
+            return 0
+        changed = 0
+        for doc in self._x(
+                "SELECT id, original_invoice_id FROM returns "
+                "WHERE kind='sell_return' ORDER BY id").fetchall():
+            return_id = int(doc["id"])
+            lines = [dict(r) for r in self._x(
+                "SELECT id, product_id, qty, unit_price, unit_cost FROM return_lines "
+                "WHERE return_id=? ORDER BY id", (return_id,)).fetchall()]
+            if not any(int(line["product_id"]) in pids for line in lines):
+                continue
+            original = int(doc["original_invoice_id"] or 0)
+            costs: Dict[int, int] = {}
+            if original:
+                for line in self._x(
+                        "SELECT product_id, unit_cost FROM invoice_lines "
+                        "WHERE invoice_id=? ORDER BY id", (original,)).fetchall():
+                    costs.setdefault(int(line["product_id"]), int(line["unit_cost"] or 0))
+            total_cost = 0
+            profit_total = 0
+            touched = False
+            for line in lines:
+                pid = int(line["product_id"])
+                cost = costs.get(pid, int(line["unit_cost"] or 0))
+                qty = int(line["qty"] or 0)
+                price = int(line["unit_price"] or 0)
+                total_cost += cost * qty
+                profit_total += -((price - cost) * qty)
+                if cost != int(line["unit_cost"] or 0):
+                    self._x("UPDATE return_lines SET unit_cost=?, profit=? WHERE id=?",
+                            (cost, -((price - cost) * qty), int(line["id"])))
+                    self._x("UPDATE movements SET unit_cost=? "
+                            "WHERE return_id=? AND product_id=?",
+                            (cost, return_id, pid))
+                    touched = True
+            if touched:
+                self._x("UPDATE returns SET total_cost=?, profit=? WHERE id=?",
+                        (total_cost, profit_total, return_id))
+                changed += 1
+        return changed
+
+    def _sync_sale_profits_in_tx(self, products: Sequence[int]) -> Dict[str, Any]:
+        """(داخل تراکنش) هماهنگ‌سازی سود فروش‌ها با دفتر گردش‌ها.
+
+        چون بهای برگشت از فروش از سطر فروش گرفته می‌شود و خودش هم یک گردش انبار
+        است، چند گذر کوتاه تکرار می‌شود تا هر دو طرف با هم جفت شوند.
+        """
+        pids = sorted({int(p) for p in products})
+        empty = {"lines": 0, "invoices": 0, "profit_delta": 0, "returns": 0}
+        if not pids:
+            return empty
+        before = {int(r["id"]): int(r["profit"] or 0) for r in self.db.query(
+            "SELECT id, profit FROM invoices WHERE kind='sell'")}
+        lines = 0
+        invoices: Dict[int, None] = {}
+        returns = 0
+        for _round in range(3):
+            updates = self._sale_cost_updates(pids)
+            for update in updates:
+                invoices[int(update["invoice_id"])] = None
+            lines += len(updates)
+            self._apply_sale_costs_in_tx(updates)
+            changed_returns = self._sync_sell_returns_in_tx(pids)
+            returns += changed_returns
+            if not updates and not changed_returns:
+                break
+        after = {int(r["id"]): int(r["profit"] or 0) for r in self.db.query(
+            "SELECT id, profit FROM invoices WHERE kind='sell'")}
+        delta = sum(after.get(invoice_id, 0) - before.get(invoice_id, 0)
+                    for invoice_id in invoices)
+        self._invalidate()
+        return {"lines": lines, "invoices": len(invoices),
+                "profit_delta": int(delta), "returns": returns}
+
+    def sync_sale_costs(self, products: Optional[Sequence[int]] = None,
+                        apply: bool = True) -> Dict[str, Any]:
+        """هماهنگ‌سازی سود فاکتورهای فروش با دفتر خرید (کنترل دستی و خودکار).
+
+        خروجی: تعداد سطرهای اصلاح‌شده، تعداد فاکتورها و تغییر جمع سود.
+        با ``apply=False`` فقط گزارش می‌دهد و چیزی نمی‌نویسد.
+        """
+        if not apply:
+            updates = self._sale_cost_updates(products)
+            delta = 0
+            for update in updates:
+                delta += (update["profit"]
+                          - (update["unit_price"] - update["old_cost"]) * update["qty"])
+            return {"applied": False, "lines": len(updates),
+                    "invoices": len({u["invoice_id"] for u in updates}),
+                    "profit_delta": int(delta), "returns": 0,
+                    "changes": updates}
+        with self._tx():
+            result = self._sync_sale_profits_in_tx(
+                self._sale_products() if products is None else products)
+        return {"applied": True, **result}
 
     # -------------------------------------------------- اطلاعات قیمت خرید
     def buy_price_info(self, product_id: int, limit: int = 4) -> Dict[str, Any]:
@@ -3406,6 +3729,16 @@ class Store:
                 remaining.pop(0)
         return consumed, remaining
 
+    def _stock_excluding_invoice(self, pid: int, wid: int, invoice_id: int) -> int:
+        """موجودی یک (کالا، انبار) بدون اثر گردش‌های یک فاکتور (برای ویرایش)."""
+        method = self._product_valuation(pid)
+        rows = self._x(
+            "SELECT * FROM movements WHERE product_id=? AND warehouse_id=? "
+            "AND (invoice_id IS NULL OR invoice_id<>?) ORDER BY id",
+            (int(pid), int(wid), int(invoice_id))).fetchall()
+        stock, _avg, _value, _last_buy, _last_sale = self._replay_rows(rows, method)
+        return int(stock)
+
     def unit_cost_for_sale(self, pid: int, wid: int, qty: int) -> int:
         """بهای تمام‌شدهٔ یک واحد فروش از یک انبار (برای روش ارزش‌گذاری انتخابی)."""
         prod = self.product(int(pid)) or {}
@@ -3450,6 +3783,12 @@ class Store:
             if int(row["qty"]) != int(row["real_qty"]):
                 problems.append(f"انبار {row['warehouse_id']}/کالا {row['product_id']}: "
                                 f"خلاصه {row['qty']} / گردش {row['real_qty']}")
+        # بهای قفل‌شدهٔ سطرهای فروش هم باید با دفتر خرید بخواند؛ وگرنه سود ماه
+        # به تغییر فاکتور خرید جواب نمی‌دهد.
+        for drift in self._sale_cost_updates():
+            problems.append(
+                f"سود فاکتور {drift['invoice_id']} (کالا {drift['product_id']}): "
+                f"بهای ثبت‌شده {drift['old_cost']} / دفتر {drift['unit_cost']}")
         return problems
 
     # -------------------------------------------------- فهرست و جزئیات فاکتور
@@ -3517,6 +3856,8 @@ class Store:
             self._x("DELETE FROM invoices WHERE id=?", (int(invoice_id),))
             for pid in affected:
                 self._recalc_with(pid)
+            # سود فروش‌های همین کالا و برگشت‌هایشان با دفتر تازه هماهنگ می‌شود
+            self._sync_sale_profits_in_tx(affected)
         return {"kind": inv["kind"], "jdate": inv["jdate"], "total": inv["total"],
                 "invoice_no": inv["invoice_no"], "products": len(affected)}
 
@@ -3660,6 +4001,7 @@ class Store:
                      ("برگشت از فروش — " if is_sell_return else "برگشت از خرید — ")
                      + (party_clean or number), wh_id))
                 self._recalc_with(int(row["product_id"]))
+            self._sync_sale_profits_in_tx({int(r["product_id"]) for r in prepared})
             self._invalidate()
         return {"return_id": return_id, "return_no": number, "kind": kind,
                 "kind_label": RETURN_KINDS[kind], "total": total,
@@ -3731,6 +4073,7 @@ class Store:
             self._x("DELETE FROM returns WHERE id=?", (int(return_id),))
             for pid in affected:
                 self._recalc_with(pid)
+            self._sync_sale_profits_in_tx(affected)
         return {"kind": ret["kind"], "kind_label": ret["kind_label"],
                 "return_no": ret["return_no"], "total": ret["total"],
                 "products": len(affected),
