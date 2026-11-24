@@ -266,6 +266,32 @@ foreach ($extra in @('reset_pin.ps1', 'بازنشانی-رمز.cmd')) {
     if (Test-Path $source) { Copy-Item $source $Target -Force }
 }
 
+# ثبت نسخهٔ تازه در «قفل نسخه»: از همین لحظه نسخهٔ قبلی روی این رایانه اجرا
+# نمی‌شود، حتی اگر کاربر هنوز برنامهٔ تازه را باز نکرده باشد.
+$stateDir = Join-Path $env:LOCALAPPDATA 'AmirHesab'
+try {
+    New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
+    $statePath = Join-Path $stateDir 'install-state.json'
+    $recorded = ''
+    if (Test-Path $statePath) {
+        try { $recorded = [string](Get-Content -Raw $statePath | ConvertFrom-Json).version } catch { $recorded = '' }
+    }
+    $keepOld = $false
+    if ($recorded) {
+        try { if ([version]$recorded -gt [version]$Version) { $keepOld = $true } } catch { $keepOld = $false }
+    }
+    if (-not $keepOld) {
+        $stamp = [pscustomobject]@{ version = $Version; updated_at = ((Get-Date).ToString('s')) }
+        $json = $stamp | ConvertTo-Json -Compress
+        # بدون BOM نوشته می‌شود تا برنامه بتواند آن را بخواند
+        $utf8 = New-Object System.Text.UTF8Encoding($false)
+        [System.IO.File]::WriteAllText($statePath, $json, $utf8)
+        Write-Step "Version lock updated: older versions will not start on this computer from now on"
+    }
+} catch {
+    Write-Host "   (The version lock will be updated by the app on its first start.)" -ForegroundColor Yellow
+}
+
 $exePath = Join-Path $Target 'AmirHesab.exe'
 
 Write-Step 'Creating the Start-menu shortcut'

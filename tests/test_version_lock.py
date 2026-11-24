@@ -58,6 +58,13 @@ class VersionLockTest(unittest.TestCase):
         saved = json.loads(versionlock.state_path().read_text(encoding="utf-8"))
         self.assertEqual(saved["version"], VERSION)
 
+    def test_bom_in_the_state_file_is_tolerated(self):
+        # نصب‌کننده ویندوز ممکن است فایل را با BOM بنویسد
+        versionlock.state_path().write_text('\ufeff{"version": "1.18.1"}',
+                                            encoding="utf-8")
+        self.assertEqual(versionlock.minimum(), "1.18.1")
+        self.assertRaises(versionlock.OldVersionError, versionlock.check, "1.18.0")
+
     def test_state_file_is_outside_the_database(self):
         # با بازیابی پشتیبان یا نصب دوباره، این فایل برنمی‌گردد/عوض نمی‌شود.
         versionlock.record("1.18.1")
@@ -132,6 +139,14 @@ class DowngradeGuardsTest(unittest.TestCase):
         text = (ROOT / "installer" / "install.ps1").read_text(encoding="utf-8")
         self.assertIn("Downgrading is not supported", text)
         self.assertIn("([version]$Version) -lt ([version]$OldVersion)", text)
+
+    def test_installer_stamps_the_new_version_right_after_copying_the_files(self):
+        text = (ROOT / "installer" / "install.ps1").read_text(encoding="utf-8")
+        copy_at = text.index("Copy-Item -Path (Join-Path $Source '*')")
+        stamp_at = text.index("install-state.json")
+        shortcut_at = text.index("Creating the Start-menu shortcut")
+        self.assertLess(copy_at, stamp_at)
+        self.assertLess(stamp_at, shortcut_at)
 
     def test_app_start_checks_the_version_lock(self):
         text = (ROOT / "main.py").read_text(encoding="utf-8")

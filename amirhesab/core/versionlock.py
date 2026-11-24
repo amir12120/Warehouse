@@ -57,7 +57,8 @@ def state_path() -> Path:
 
 def _read() -> Dict[str, Any]:
     try:
-        data = json.loads(state_path().read_text(encoding="utf-8"))
+        # utf-8-sig: فایل را با یا بدون BOM می‌خواند (نصب‌کننده آن را می‌نویسد)
+        data = json.loads(state_path().read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return {}
     return data if isinstance(data, dict) else {}
