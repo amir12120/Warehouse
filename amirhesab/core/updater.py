@@ -117,6 +117,15 @@ def _token() -> str:
     return ""
 
 
+def _require_license() -> None:
+    """دانلود و نصب نسخهٔ جدید فقط با لایسنس معتبرِ همین رایانه انجام می‌شود."""
+    from . import licensing
+    try:
+        licensing.require()
+    except licensing.LicenseError as exc:
+        raise UpdateError(str(exc))
+
+
 # ------------------------------------------------------------------ بررسی نسخه
 class _AuthStrippingRedirect(urllib.request.HTTPRedirectHandler):
     """هنگام تغییر مسیر به CDN، هدر توکن را حذف می‌کند."""
@@ -211,6 +220,7 @@ def _version_from_redirect(timeout: float) -> Tuple[int, int, int]:
 
 def fetch_latest(timeout: float = 15.0) -> Dict[str, Any]:
     """آخرین انتشار را پیدا می‌کند؛ اول API و بعد صفحهٔ Releases."""
+    _require_license()
     token = _token()
     api_problem = ""
     try:
@@ -266,6 +276,7 @@ def download(url: str, dest: Path, expected_size: int = 0,
     برای مخزن خصوصی، اگر توکن محلی موجود باشد از API دارایی انتشار استفاده
     می‌شود؛ توکن هرگز در فایل یا پیام چاپ نمی‌شود.
     """
+    _require_license()
     token = _token()
     # فقط برای مخزن خصوصی از API دارایی استفاده می‌شود؛ برای انتشار عمومی،
     # همان آدرس معمولی دانلود کافی و امن‌تر است.
@@ -437,6 +448,7 @@ exit 0
 def prepare_update(zip_path: Path, version: Any, app_pid: Optional[int] = None,
                    install_dir: Optional[Path] = None) -> Dict[str, Any]:
     """بسته را باز و آماده می‌کند و اسکریپت کمکی را می‌سازد (هنوز اجرا نمی‌کند)."""
+    _require_license()
     version_tuple = parse_version(version)
     target = Path(install_dir) if install_dir else default_install_dir()
     work = Path(tempfile.gettempdir()) / f"AmirHesabUpdate-{version_text(version_tuple)}"
@@ -494,6 +506,13 @@ def launch_helper(prepared: Dict[str, Any]) -> subprocess.Popen:
         raise UpdateError(
             "نصب‌کننده نتوانست شروع شود. فایل گزارش را ببینید:\n"
             f"{prepared['log']}")
+    # نصب شروع شد؛ کلید لایسنس همین‌جا مصرف می‌شود تا برای نصب بعدی کلید تازه
+    # لازم باشد. اگر دانلود یا نصب شروع نمی‌شد، کلید دست‌نخورده می‌ماند.
+    from . import licensing
+    try:
+        licensing.consume()
+    except licensing.LicenseError:
+        pass
     return process
 
 

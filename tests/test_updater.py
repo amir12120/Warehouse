@@ -15,8 +15,11 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from amirhesab.core import updater  # noqa: E402
+from license_fixture import (activate_test_license, restore_data_dir,  # noqa: E402
+                             stop_patches)
 
 
 def make_zip(path: Path, *, extra: dict | None = None) -> Path:
@@ -156,6 +159,17 @@ class DownloadTest(unittest.TestCase):
         cls.server.server_close()
         shutil.rmtree(cls.tmp, ignore_errors=True)
 
+    def setUp(self):
+        # دانلود فقط با لایسنس معتبر انجام می‌شود؛ لایسنس آزمایشی می‌گذاریم.
+        self.data_dir = Path(tempfile.mkdtemp(prefix="amirhesab-download-license-"))
+        self.previous_data_dir = os.environ.get("AMIRHESAB_DATA_DIR")
+        self.license_patches = activate_test_license(self.data_dir)
+
+    def tearDown(self):
+        stop_patches(self.license_patches)
+        restore_data_dir(self.previous_data_dir)
+        shutil.rmtree(self.data_dir, ignore_errors=True)
+
     def url(self, name="setup.zip"):
         return f"http://127.0.0.1:{self.port}/{name}"
 
@@ -254,10 +268,15 @@ class PrepareUpdateTest(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-prepare-"))
         self.archive = make_zip(self.tmp / "setup.zip")
+        self.previous_data_dir = os.environ.get("AMIRHESAB_DATA_DIR")
+        self.license_patches = activate_test_license(
+            Path(tempfile.mkdtemp(prefix="amirhesab-prepare-license-")))
 
     def tearDown(self):
         prepared_dir = Path(tempfile.gettempdir()) / "AmirHesabUpdate-1.3.7"
         shutil.rmtree(prepared_dir, ignore_errors=True)
+        stop_patches(self.license_patches)
+        restore_data_dir(self.previous_data_dir)
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def test_prepare_builds_helper_with_pid_and_paths(self):

@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
 
 from .. import APP_NAME, VERSION
 from ..core import db as db_module
-from ..core import security, updater
+from ..core import licensing, security, updater
 from ..core.services import StoreError
 from .dialogs import UserFormDialog
 from .widgets import (card, confirm, danger_btn, error, fill_table, fit_field, info,
@@ -142,9 +142,9 @@ class SettingsTab(QWidget):
         update_row = QHBoxLayout()
         self.update_label = muted(f"نسخهٔ فعلی: {VERSION}")
         update_row.addWidget(self.update_label, 1)
-        check = primary_btn("🔄 بررسی نسخهٔ جدید")
-        check.clicked.connect(self.check_update)
-        update_row.addWidget(check)
+        self.check_btn = primary_btn("🔄 بررسی نسخهٔ جدید")
+        self.check_btn.clicked.connect(self.check_update)
+        update_row.addWidget(self.check_btn)
         self.install_btn = QPushButton("⬇️ دانلود و نصب نسخهٔ جدید")
         self.install_btn.setEnabled(False)
         self.install_btn.clicked.connect(self.install_update)
@@ -152,6 +152,23 @@ class SettingsTab(QWidget):
         update.addLayout(update_row)
         self.update_notes = muted("برای بررسی نسخهٔ جدید، اینترنت لازم است.")
         update.addWidget(self.update_notes)
+        # --- لایسنس: دانلود و نصب نسخهٔ جدید فقط با کد لایسنس همین رایانه
+        license_row = QHBoxLayout()
+        license_row.addWidget(muted("کد درخواست این رایانه:"))
+        self.license_code = QLineEdit(licensing.request_code())
+        self.license_code.setReadOnly(True)
+        self.license_code.setCursorPosition(0)
+        license_row.addWidget(fit_field(self.license_code, "code"))
+        copy_code = QPushButton("📋 کپی کد درخواست")
+        copy_code.clicked.connect(self.copy_license_code)
+        license_row.addWidget(copy_code)
+        license_key = primary_btn("🔑 ثبت کد لایسنس")
+        license_key.clicked.connect(self.activate_license)
+        license_row.addWidget(license_key)
+        license_row.addStretch(1)
+        update.addLayout(license_row)
+        self.license_label = muted("")
+        update.addWidget(self.license_label)
         layout.addWidget(update_card)
 
         # ------------------------------------------------------------ کاربران
@@ -250,6 +267,7 @@ class SettingsTab(QWidget):
         self.backup_hint.setText(
             f"{self.fmt.qty(len(backups))} پشتیبان در {self.store.backup_folder()}")
         self._refresh_users()
+        self._refresh_license()
         running = self.app.lan_server is not None
         self.lan_toggle.setText("خاموش کردن" if running else "روشن کردن")
         self.lan_label.setText(self.app.lan_url() if running else "خاموش است.")
@@ -386,8 +404,50 @@ class SettingsTab(QWidget):
         if path:
             self._restore(path)
 
+    # ------------------------------------------------------------- لایسنس
+    def _refresh_license(self) -> bool:
+        """وضعیت لایسنس را نشان می‌دهد و دکمه‌های به‌روزرسانی را روشن/خاموش می‌کند."""
+        state = licensing.status()
+        self.license_label.setText(state["message"])
+        active = bool(state["active"])
+        self.check_btn.setEnabled(active)
+        if not active:
+            self.install_btn.setEnabled(False)
+        self.license_code.setText(state["request_code"])
+        self.license_code.setCursorPosition(0)
+        return active
+
+    def copy_license_code(self) -> None:
+        from PySide6.QtWidgets import QApplication
+        QApplication.clipboard().setText(self.license_code.text())
+        self.app.set_status("کد درخواست کپی شد؛ آن را برای فروشنده بفرستید.")
+
+    def activate_license(self) -> None:
+        """ثبت کد لایسنس دریافتی روی همین رایانه."""
+        from PySide6.QtWidgets import QInputDialog
+        text, ok = QInputDialog.getMultiLineText(
+            self, "ثبت کد لایسنس",
+            "کد لایسنس دریافتی را کامل اینجا بچسبانید:")
+        if not ok or not str(text or "").strip():
+            return
+        try:
+            payload = licensing.activate(text)
+        except licensing.LicenseError as exc:
+            error(self, "لایسنس ثبت نشد", str(exc))
+            self._refresh_license()
+            return
+        self._refresh_license()
+        customer = str(payload.get("c") or "")
+        info(self, "لایسنس فعال شد",
+             "این رایانه مجاز به دریافت و نصب نسخه‌های جدید است."
+             + (f"\nمشتری: {customer}" if customer else ""))
+
     # ---------------------------------------------------------- به‌روزرسانی
     def check_update(self) -> None:
+        if not self._refresh_license():
+            warn(self, "لایسنس لازم است",
+                 "برای بررسی و دریافت نسخهٔ جدید، اول کد لایسنس این رایانه را ثبت کنید.")
+            return
         self.update_label.setText("در حال بررسی نسخهٔ جدید…")
         self.install_btn.setEnabled(False)
         try:
@@ -410,6 +470,10 @@ class SettingsTab(QWidget):
             self.update_notes.setText("نسخهٔ جدیدتری برای نصب نیست.")
 
     def install_update(self) -> None:
+        state = licensing.status()
+        if not state["active"]:
+            warn(self, "لایسنس لازم است", state["message"])
+            return
         latest = self._latest
         if not latest or not latest.get("url"):
             warn(self, "نسخهٔ جدید", "اول «بررسی نسخهٔ جدید» را بزن.")
@@ -454,8 +518,11 @@ class SettingsTab(QWidget):
         except Exception as exc:  # noqa: BLE001
             error(self, "نصب نشد", str(exc))
             return
+        # کلید لایسنس هنگام شروع نصب مصرف می‌شود؛ برای نصب بعدی کلید تازه لازم است.
+        self._refresh_license()
         info(self, "نصب شروع شد",
-             "برنامه بسته می‌شود و نسخهٔ جدید نصب می‌گردد. اطلاعاتت حفظ می‌شود.")
+             "برنامه بسته می‌شود و نسخهٔ جدید نصب می‌گردد. اطلاعاتت حفظ می‌شود.\n\n"
+             "این کد لایسنس مصرف شد؛ برای به‌روزرسانی بعدی از فروشنده کد تازه بگیرید.")
         self.app.on_close()
 
     # ---------------------------------------------------------------- کاربران

@@ -14,9 +14,12 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from amirhesab import VERSION  # noqa: E402
-from amirhesab.core import updater  # noqa: E402
+from amirhesab.core import licensing, updater  # noqa: E402
+from license_fixture import (activate_test_license, make_test_license,  # noqa: E402
+                             restore_data_dir, stop_patches)
 
 try:
     import PySide6  # noqa: F401
@@ -42,6 +45,10 @@ class UpdateSettingsTest(unittest.TestCase):
 
         self.tab_settings = tab_settings
         self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-update-ui-"))
+        # دانلود و نصب نسخهٔ جدید فقط با لایسنس معتبر باز می‌شود؛ برای تست
+        # همین شرایط با کلید آزمایشی ساخته می‌شود.
+        self.previous_data_dir = os.environ.get("AMIRHESAB_DATA_DIR")
+        self.license_patches = activate_test_license(self.tmp / "data")
         self.app = qt_app_module.QtApp(
             db_path=self.tmp / "test.db", start_hidden=True,
             user={"username": "admin", "name": "مدیر", "role": "owner"})
@@ -74,6 +81,8 @@ class UpdateSettingsTest(unittest.TestCase):
         except Exception:  # noqa: BLE001
             pass
         self.app.root.close()
+        stop_patches(self.license_patches)
+        restore_data_dir(self.previous_data_dir)
 
     def release_info(self, version="9.9.9", notes="تغییرات آزمایشی"):
         return {"version": updater.parse_version(version), "tag": f"v{version}",
@@ -98,6 +107,61 @@ class UpdateSettingsTest(unittest.TestCase):
         self.assertIn("9.9.9", self.tab.update_label.text())
         self.assertTrue(self.tab.install_btn.isEnabled())
         self.assertIn("تغییرات آزمایشی", self.tab.update_notes.text())
+
+    def test_without_a_license_the_update_is_blocked(self):
+        licensing.license_path().unlink()
+        self.tab._refresh_license()
+        self.assertFalse(self.tab.check_btn.isEnabled())
+        with mock.patch.object(updater, "fetch_latest") as fetch:
+            self.tab.check_update()
+        self.assertFalse(fetch.called, "بدون لایسنس نباید بررسی نسخه انجام شود")
+        self.assertFalse(self.tab.install_btn.isEnabled())
+        self.assertTrue(self.messages)
+        self.assertIn("لایسنس", self.messages[-1][0])
+
+    def test_license_activation_shows_the_status_and_enables_the_check(self):
+        state = licensing.status()
+        self.assertTrue(state["active"])
+        self.assertTrue(self.tab.check_btn.isEnabled())
+        self.assertIn("فعال", self.tab.license_label.text())
+        self.assertIn(state["request_code"], self.tab.license_code.text())
+
+    def test_activating_a_key_from_settings_unlocks_the_update(self):
+        licensing.license_path().unlink()
+        self.tab._refresh_license()
+        self.assertFalse(self.tab.check_btn.isEnabled())
+        key = make_test_license(customer="آزمون تنظیمات")
+        with mock.patch("PySide6.QtWidgets.QInputDialog.getMultiLineText",
+                        return_value=(key, True)):
+            self.tab.activate_license()
+        self.assertTrue(licensing.status()["active"])
+        self.assertTrue(self.tab.check_btn.isEnabled())
+        self.assertIn("آزمون تنظیمات", self.tab.license_label.text())
+
+    def test_the_installed_update_says_the_key_was_used(self):
+        """پس از شروع نصب، پیام باید روشن بگوید کلید مصرف شده است."""
+        def fake_download(url, dest, expected_size=0, progress=None,
+                          timeout=60.0, asset_id=0):
+            dest = Path(dest)
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"fake")
+            return dest
+
+        with mock.patch.object(updater, "fetch_latest",
+                               return_value=self.release_info()), \
+             mock.patch.object(updater, "download", side_effect=fake_download), \
+             mock.patch.object(updater, "backup_before_update",
+                               side_effect=lambda *a: self.tmp / "b.db"), \
+             mock.patch.object(updater, "prepare_update",
+                               side_effect=lambda *a, **k: {"helper": "h"}), \
+             mock.patch.object(updater, "launch_helper", side_effect=lambda p: object()):
+            self.tab.check_update()
+            self.tab.install_update()
+
+        titles = [title for title, _text in self.messages]
+        self.assertIn("نصب شروع شد", titles)
+        text = dict(self.messages)["نصب شروع شد"]
+        self.assertIn("مصرف شد", text)
 
     def test_failed_check_reports_and_keeps_the_button_disabled(self):
         with mock.patch.object(updater, "fetch_latest",

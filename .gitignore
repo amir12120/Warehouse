@@ -26,3 +26,5 @@ build/print-check/
 *.db-wal
 *.db-shm
 testdata/
+# کلید خصوصی لایسنس (فقط روی رایانهٔ فروشنده؛ هرگز در مخزن نرود)
+build/license-private-key.json

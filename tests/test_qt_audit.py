@@ -35,7 +35,7 @@ class _Stubs:
 
     def __enter__(self):
         from PySide6.QtGui import QDesktopServices
-        from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
+        from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox
 
         self.saved = {
             "info": QMessageBox.information,
@@ -49,6 +49,8 @@ class _Stubs:
             "exec": QDialog.exec,
             "show": QDialog.show,
             "web": webbrowser.open,
+            "input_text": QInputDialog.getText,
+            "input_multi": QInputDialog.getMultiLineText,
         }
         QMessageBox.information = staticmethod(lambda *a, **k: QMessageBox.Ok)
         QMessageBox.warning = staticmethod(lambda *a, **k: QMessageBox.Ok)
@@ -58,6 +60,10 @@ class _Stubs:
         QFileDialog.getOpenFileName = staticmethod(lambda *a, **k: ("", ""))
         QFileDialog.getExistingDirectory = staticmethod(lambda *a, **k: "")
         QDesktopServices.openUrl = staticmethod(lambda *a, **k: True)
+        # گفت‌وگوهای ورودی (مثل ثبت کد لایسنس یا تغییر رمز) در حالت آزمون
+        # نباید منتظر کاربر بمانند.
+        QInputDialog.getText = staticmethod(lambda *a, **k: ("", False))
+        QInputDialog.getMultiLineText = staticmethod(lambda *a, **k: ("", False))
         QDialog.exec = lambda self, *a, **k: 0
         QDialog.show = lambda self, *a, **k: None
         webbrowser.open = lambda *a, **k: True
@@ -65,8 +71,10 @@ class _Stubs:
 
     def __exit__(self, *_exc):
         from PySide6.QtGui import QDesktopServices
-        from PySide6.QtWidgets import QDialog, QFileDialog, QMessageBox
+        from PySide6.QtWidgets import QDialog, QFileDialog, QInputDialog, QMessageBox
 
+        QInputDialog.getText = self.saved["input_text"]
+        QInputDialog.getMultiLineText = self.saved["input_multi"]
         QMessageBox.information = self.saved["info"]
         QMessageBox.warning = self.saved["warn"]
         QMessageBox.critical = self.saved["crit"]

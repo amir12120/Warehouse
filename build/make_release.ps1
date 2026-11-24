@@ -127,6 +127,17 @@ Copy-Item (Join-Path $root 'installer\install.cmd') $release -Force
 Copy-Item (Join-Path $root 'installer\uninstall.cmd') $release -Force
 Copy-Item (Join-Path $root 'installer\بازنشانی-رمز.cmd') $release -Force
 
+# ابزارهای ساخت لایسنس و فایل‌های توسعهٔ فروشنده هرگز نباید در بستهٔ نصب باشند.
+foreach ($name in @('make-license.cmd', 'tools', 'tests', 'docs', 'build',
+                     'license-private-key.json')) {
+    if (Test-Path (Join-Path $release $name)) {
+        Fail "فایل توسعه در بستهٔ نصب پیدا شد: $name"
+    }
+    if (Test-Path (Join-Path $release "app\$name")) {
+        Fail "فایل توسعه در پوشهٔ app بستهٔ نصب پیدا شد: $name"
+    }
+}
+
 # نصب‌کننده با شمارهٔ نسخهٔ همین انتشار نوشته می‌شود تا در «برنامه‌ها و ویژگی‌ها»
 # و پیام‌های نصب/به‌روزرسانی، نسخهٔ درست نمایش داده شود.
 $installer = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'installer\install.ps1')
