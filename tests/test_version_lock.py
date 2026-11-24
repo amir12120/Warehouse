@@ -4,13 +4,15 @@
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from amirhesab import VERSION
-from amirhesab.core import updater, versionlock
+from amirhesab.core import db, updater, versionlock
+from amirhesab.core.services import Store
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -67,14 +69,54 @@ class VersionLockTest(unittest.TestCase):
         versionlock.record("1.18.1")
         with mock.patch.dict(os.environ, {versionlock.OVERRIDE_ENV: "1"}):
             versionlock.guard("1.0.0")
-        # بدون override دوباره قفل است و نسخه پایین نمی‌آید
-        self.assertEqual(versionlock.minimum(), VERSION)
+        # override فقط همان اجرا را باز می‌کند و سقف ثبت‌شده را پایین نمی‌آورد
+        self.assertEqual(versionlock.minimum(), "1.18.1")
         self.assertRaises(versionlock.OldVersionError, versionlock.check, "1.0.0")
 
     def test_parse_version_handles_prefixes_and_short_values(self):
         self.assertEqual(versionlock.parse_version("v1.18.1"), (1, 18, 1))
         self.assertEqual(versionlock.parse_version("1.18"), (1, 18, 0))
         self.assertEqual(versionlock.parse_version(""), (0, 0, 0))
+
+
+class DataFileGuardTest(unittest.TestCase):
+    """قفل دوم: فایل اطلاعاتی که نسخهٔ تازه‌تر باز کرده، با نسخهٔ قدیمی باز نمی‌شود."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="wh-dbguard-"))
+        patcher = mock.patch.dict(os.environ, {"AMIRHESAB_DATA_DIR": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        self.db_path = self.tmp / "amirhesab.db"
+
+    def _stamp(self, version):
+        conn = sqlite3.connect(self.db_path)
+        conn.execute("UPDATE meta SET value=? WHERE key='app_version'", (version,))
+        conn.commit()
+        conn.close()
+
+    def test_newer_stamp_blocks_an_older_build(self):
+        Store(self.db_path, auto_backup=False).close()
+        self._stamp("99.0.0")
+        with self.assertRaises(db.AppVersionTooNewError):
+            Store(self.db_path, auto_backup=False)
+
+    def test_same_build_opens_and_refreshes_the_stamp(self):
+        Store(self.db_path, auto_backup=False).close()
+        self._stamp("1.0.0")
+        Store(self.db_path, auto_backup=False).close()
+        conn = sqlite3.connect(self.db_path)
+        value = conn.execute(
+            "SELECT value FROM meta WHERE key='app_version'").fetchone()[0]
+        conn.close()
+        self.assertEqual(value, VERSION)
+
+    def test_support_override_releases_the_database_lock(self):
+        Store(self.db_path, auto_backup=False).close()
+        self._stamp("99.0.0")
+        with mock.patch.dict(os.environ, {versionlock.OVERRIDE_ENV: "1"}):
+            Store(self.db_path, auto_backup=False).close()
 
 
 class DowngradeGuardsTest(unittest.TestCase):
@@ -95,6 +137,7 @@ class DowngradeGuardsTest(unittest.TestCase):
         text = (ROOT / "main.py").read_text(encoding="utf-8")
         self.assertIn("versionlock.guard()", text)
         self.assertIn("OldVersionError", text)
+        self.assertIn("AppVersionTooNewError", text)
 
 
 if __name__ == "__main__":

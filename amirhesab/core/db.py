@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -397,6 +397,7 @@ CREATE TABLE IF NOT EXISTS movements (
 );
 CREATE INDEX IF NOT EXISTS idx_mov_product ON movements(product_id, id);
 CREATE INDEX IF NOT EXISTS idx_mov_invoice ON movements(invoice_id);
+CREATE INDEX IF NOT EXISTS idx_mov_invoice ON movements(invoice_id);
 """ + CASH_ENTRIES_TABLE + ";\n" + ";\n".join(CASH_ENTRIES_INDEXES) + ";\n"
 
 # ساختار نصب تازه: همان جدول‌های قبلی + انبارها + واحدها + مغایرت‌گیری
@@ -471,6 +472,47 @@ class DataTooNewError(Exception):
         super().__init__(
             f"ساختار فایل اطلاعات نسخهٔ {db_version} است ولی این برنامه تا نسخهٔ "
             f"{app_version} را می‌شناسد.")
+
+
+class AppVersionTooNewError(Exception):
+    """فایل اطلاعات با نسخهٔ جدیدتری از این برنامه باز شده است.
+
+    این خطا جلوی برگشتن به نسخهٔ قدیمی را می‌گیرد: حتی اگر پوشهٔ برنامه با یک
+    بستهٔ قدیمی عوض شود، نسخهٔ قدیمی نمی‌تواند اطلاعاتی را که نسخهٔ تازه‌تر باز
+    کرده است باز کند (قفل دوم، مستقل از ``install-state.json``).
+    """
+
+    def __init__(self, data_version: str, app_version: str):
+        self.data_version = str(data_version)
+        self.app_version = str(app_version)
+        super().__init__(
+            f"این فایل اطلاعات آخرین بار با نسخهٔ {self.data_version} برنامه باز "
+            f"شده است و این برنامه نسخهٔ {self.app_version} است. برای اینکه اطلاعات "
+            "خراب نشود، نسخهٔ قدیمی اجازهٔ باز کردن آن را ندارد؛ نسخهٔ تازه را نصب کنید.")
+
+
+def app_version_in_file(conn: sqlite3.Connection) -> str:
+    """آخرین نسخهٔ برنامه‌ای که این فایل اطلاعات را باز کرده ('' اگر نباشد)."""
+    try:
+        row = conn.execute(
+            "SELECT value FROM meta WHERE key='app_version'").fetchone()
+    except sqlite3.Error:
+        return ""
+    return str(row[0]) if row and row[0] else ""
+
+
+def _guard_app_version(conn: sqlite3.Connection) -> None:
+    """اگر فایل با نسخهٔ جدیدتری باز شده باشد، اجازهٔ ادامه نمی‌دهد."""
+    recorded = app_version_in_file(conn)
+    if not recorded:
+        return
+    # import محلی: نسخه‌قفل خودش به همین ماژول وابسته است (جلوگیری از حلقه)
+    from .versionlock import override_active, parse_version
+
+    if override_active():
+        return
+    if parse_version(recorded) > parse_version(VERSION):
+        raise AppVersionTooNewError(recorded, VERSION)
 
 
 # ------------------------------------------------------------------ ابزار مهاجرت
@@ -681,6 +723,17 @@ def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
                      (normalize_key(str(row[1] or "")), int(row[0])))
 
 
+def _migrate_10_to_11(conn: sqlite3.Connection) -> None:
+    """۱۰ → ۱۱ : قفل یک‌طرفه و ایندکس دفتر گردش.
+
+    از این نسخه به بعد ساختار اطلاعات ۱۱ است؛ برنامه‌های نسخهٔ ۱۰ (۱.۱۸.۱ و
+    قدیمی‌تر) با دیدن نسخهٔ ۱۱ می‌فهمند فایل جدیدتر است و بازش نمی‌کنند. تنها
+    تغییر داده‌ای یک ایندکس افزودنی برای بازمحاسبهٔ سریع‌تر سود از دفتر گردش‌هاست؛
+    هیچ سند، مانده یا موجودی‌ای عوض نمی‌شود.
+    """
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_mov_invoice ON movements(invoice_id)")
+
+
 def _migrate_9_to_10(conn: sqlite3.Connection) -> None:
     """۹ → ۱۰ : چند کاربره با نام کاربری و رمز.
 
@@ -713,6 +766,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     7: ("برگشت از فروش/خرید و دفتر چک", _migrate_7_to_8),
     8: ("گروه طرف حساب", _migrate_8_to_9),
     9: ("چند کاربره: نام کاربری، رمز و نقش", _migrate_9_to_10),
+    10: ("قفل یک‌طرفهٔ نسخه + ایندکس دفتر گردش", _migrate_10_to_11),
 }
 
 
@@ -877,6 +931,7 @@ class Database:
                               "value TEXT)")
         self.schema_version = version
         if version == SCHEMA_VERSION:
+            _guard_app_version(self.conn)
             _meta_set(self.conn, "app_version", VERSION)
             return
 
@@ -1098,7 +1153,8 @@ __all__ = [
     "WAREHOUSES_TABLE", "WAREHOUSE_STOCK_TABLE",
     "WAREHOUSE_STOCK_INDEXES", "UOM_TABLES", "RECONCILE_TABLES", "STOCK_TRANSFERS_TABLE",
     "DEFAULT_WAREHOUSE_NAME", "normalize_key", "_split_sql",
-    "MIGRATIONS", "MigrationError", "DataTooNewError", "Database", "add_column_if_missing",
+    "MIGRATIONS", "MigrationError", "DataTooNewError", "AppVersionTooNewError",
+    "app_version_in_file", "Database", "add_column_if_missing",
     "migration_chain", "data_dir", "default_db_path", "backups_dir", "list_backups",
     "inspect_db", "data_info_text",
 ]

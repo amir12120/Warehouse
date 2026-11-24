@@ -15,7 +15,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from amirhesab.core import jalali, printing, sounds  # noqa: E402
+from amirhesab.core import db as db_module, jalali, printing, sounds  # noqa: E402
 from amirhesab.core.lanserver import LanServer, make_token  # noqa: E402
 from amirhesab.core.services import Store, StoreError  # noqa: E402
 from amirhesab.ui.theme import Fmt  # noqa: E402
@@ -40,7 +40,7 @@ class Base(unittest.TestCase):
 
 class TestReturns(Base):
     def test_schema_has_returns_and_cheques(self):
-        self.assertEqual(self.store.db.schema_version, 10)
+        self.assertEqual(self.store.db.schema_version, db_module.SCHEMA_VERSION)
         tables = {r[0] for r in self.store.db.query(
             "SELECT name FROM sqlite_master WHERE type='table'")}
         self.assertIn("returns", tables)

@@ -118,8 +118,11 @@ def _parse_args(argv):
 
 def _data_problem_message(exc) -> tuple[str, str]:
     """(تیتر، متن) پیام فارسی برای خطاهای فایل اطلاعات."""
-    from amirhesab.core.db import DataTooNewError, MigrationError, backups_dir
+    from amirhesab.core.db import (AppVersionTooNewError, DataTooNewError,
+                                   MigrationError, backups_dir)
 
+    if isinstance(exc, AppVersionTooNewError):
+        return ("نسخهٔ قدیمی", str(exc))
     if isinstance(exc, DataTooNewError):
         return ("فایل اطلاعات جدیدتر است",
                 "اطلاعات فروشگاه تو با نسخهٔ جدیدتری از برنامه ذخیره شده است.\n\n"
@@ -173,7 +176,7 @@ def _report_old_version(exc) -> None:
 
 def run_app(data_dir: str | None = None) -> int:
     from amirhesab.core import single_instance
-    from amirhesab.core.db import DataTooNewError, MigrationError
+    from amirhesab.core.db import AppVersionTooNewError, DataTooNewError, MigrationError
     from amirhesab.core.services import Store
     from amirhesab.qt.app import QtApp
     from amirhesab.qt.login import ask_login
@@ -206,7 +209,7 @@ def run_app(data_dir: str | None = None) -> int:
     # دروازهٔ ورود: نام کاربری و رمز (یا ساخت مدیر اصلی در اولین اجرا).
     try:
         guard = Store(path, auto_backup=False, auto_repair=False)
-    except (MigrationError, DataTooNewError) as exc:
+    except (MigrationError, DataTooNewError, AppVersionTooNewError) as exc:
         single_instance.release(lock)
         _report_problem(exc)
         return 2
@@ -228,7 +231,7 @@ def run_app(data_dir: str | None = None) -> int:
 
     try:
         app = QtApp(db_path=path, user=user)
-    except (MigrationError, DataTooNewError) as exc:
+    except (MigrationError, DataTooNewError, AppVersionTooNewError) as exc:
         single_instance.release(lock)
         _report_problem(exc)
         return 2
