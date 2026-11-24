@@ -118,5 +118,38 @@ class DialogSaveTest(unittest.TestCase):
         self.assertEqual(self.store.consistency_check(), [])
 
 
+    def test_product_movements_dialog_shows_dates_and_both_prices(self):
+        from amirhesab.core import jalali
+        from amirhesab.qt.dialogs import ProductMovementsDialog
+
+        y, m, d = jalali.today()
+        pid = self.store.save_product("کالای گردش")
+        self.store.add_purchase([{"product_id": pid, "qty": 5, "unit_price": 30000}],
+                                y, m, d, party="تأمین‌کننده", invoice_no="C-1")
+        self.store.add_sale([{"product_id": pid, "qty": 2, "unit_price": 50000}],
+                            y, m, d, party="مشتری", invoice_no="S-1")
+
+        dialog = ProductMovementsDialog(None, self.store, self.fmt, pid)
+        try:
+            self.assertIn("کالای گردش", dialog.windowTitle())
+            self.assertEqual(dialog.tree.rowCount(), 2)
+            # سطر اول خرید: قيمت خريد، بدون قيمت فروش و سود
+            self.assertEqual(dialog.tree.item(0, 0).text(),
+                             self.fmt.date(jalali.format_j(y, m, d)))
+            self.assertEqual(dialog.tree.item(0, 1).text(), "خرید")
+            self.assertEqual(dialog.tree.item(0, 6).text(), self.fmt.money(30000))
+            self.assertEqual(dialog.tree.item(0, 7).text(), "—")
+            # سطر دوم فروش: هم قيمت خريد (بهاي تمام‌شده) هم قيمت فروش
+            self.assertEqual(dialog.tree.item(1, 1).text(), "فروش")
+            self.assertEqual(dialog.tree.item(1, 5).text(), self.fmt.qty(2))
+            self.assertEqual(dialog.tree.item(1, 6).text(), self.fmt.money(30000))
+            self.assertEqual(dialog.tree.item(1, 7).text(), self.fmt.money(50000))
+            self.assertEqual(dialog.tree.item(1, 8).text(), self.fmt.signed_money(40000))
+            self.assertIn(self.fmt.money_t(50000), dialog.totals.text())
+            self.assertIn(self.fmt.money_t(40000), dialog.totals.text())
+        finally:
+            dialog.deleteLater()
+
+
 if __name__ == "__main__":
     unittest.main()

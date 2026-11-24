@@ -560,6 +560,43 @@ class Store:
             })
         return out[-limit:]
 
+    def movement_totals(self, product_id: int,
+                        warehouse_id: Optional[int] = None) -> Dict[str, Any]:
+        """جمع گردش یک کالا: تعداد/مبلغ خرید، تعداد/مبلغ فروش، سود و آخرین خرید.
+
+        برخلاف ``cardex`` که فهرست نمایشی و محدود می‌دهد، این جمع‌ها روی همهٔ
+        دفتر گردش حساب می‌شوند تا فهرست بلندتر از سقف نمایش، آمار را کم نکند.
+        سود فروش از قیمت خریدی حساب می‌شود که همان لحظهٔ فروش قفل شده است.
+        """
+        sql = ("SELECT COALESCE(SUM(CASE WHEN kind='buy' THEN qty_delta END), 0) AS buy_qty, "
+               "       COALESCE(SUM(CASE WHEN kind='buy' THEN qty_delta * unit_price END), 0) "
+               "                AS buy_value, "
+               "       COALESCE(SUM(CASE WHEN kind='sell' THEN -qty_delta END), 0) AS sell_qty, "
+               "       COALESCE(SUM(CASE WHEN kind='sell' THEN -qty_delta * unit_price END), 0) "
+               "                AS sell_value, "
+               "       COALESCE(SUM(CASE WHEN kind='sell' THEN -qty_delta * unit_cost END), 0) "
+               "                AS sell_cost "
+               "FROM movements WHERE product_id=?")
+        params: List[Any] = [int(product_id)]
+        if warehouse_id is not None:
+            sql += " AND warehouse_id=?"
+            params.append(int(warehouse_id))
+        row = self.db.one(sql, tuple(params)) or {}
+        buy_qty = int(row["buy_qty"] or 0)
+        buy_value = int(row["buy_value"] or 0)
+        sell_qty = int(row["sell_qty"] or 0)
+        sell_value = int(row["sell_value"] or 0)
+        sell_cost = int(row["sell_cost"] or 0)
+        last_sql = ("SELECT unit_price FROM movements WHERE product_id=? AND kind='buy'"
+                    + (" AND warehouse_id=?" if warehouse_id is not None else "")
+                    + " ORDER BY id DESC LIMIT 1")
+        last = self.db.one(last_sql, tuple(params))
+        return {"buy_qty": buy_qty, "buy_value": buy_value,
+                "buy_avg": int(round(buy_value / buy_qty)) if buy_qty else 0,
+                "sell_qty": sell_qty, "sell_value": sell_value,
+                "sell_cost": sell_cost, "profit": sell_value - sell_cost,
+                "last_buy": int(last["unit_price"] or 0) if last else 0}
+
     # ------------------------------------------------------------ مغایرت‌گیری
     def reconcile_preview(self, warehouse_id: int) -> List[Dict[str, Any]]:
         """موجودی دفتری هر کالا در یک انبار — برای شمارش فیزیکی."""

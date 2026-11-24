@@ -1348,10 +1348,117 @@ class ReorderDialog(BaseDialog):
         self.refresh()
 
 
+class ProductMovementsDialog(BaseDialog):
+    """گردش کامل یک کالا: هر ورود و خروج با تاریخ، قیمت خرید و قیمت فروش.
+
+    کاردکس برای هر سطر فقط یک «قیمت واحد» داشت (در فروش قیمت فروش، در خرید
+    قیمت خرید)، پس سود واقعی هر گردش از آن پیدا نبود. این پنجره برای هر سطر
+    هم قیمت خرید (بهای تمام‌شده در فروش) و هم قیمت فروش را کنار تاریخ
+    می‌آورد و جمع خرید/فروش و سود کل را بالای جدول نشان می‌دهد.
+    """
+
+    KINDS = {"buy": "خرید", "sell": "فروش", "adjust": "اصلاح موجودی",
+             "transfer_in": "انتقال (ورود)", "transfer_out": "انتقال (خروج)"}
+
+    def __init__(self, parent, store, fmt, product_id: int,
+                 warehouse_id: Optional[int] = None):
+        self.store = store
+        self.fmt = fmt
+        self.product_id = int(product_id)
+        self.product = store.product(self.product_id) or {}
+        super().__init__(parent, f"گردش کالا: {self.product.get('name') or ''}",
+                         width=1120, height=640)
+
+        top = QHBoxLayout()
+        top.addWidget(QLabel("انبار:"))
+        self.warehouse_combo = QComboBox()
+        self.warehouse_combo.addItem("همهٔ انبارها", None)
+        self.warehouse_names: Dict[int, str] = {}
+        for warehouse in store.warehouses():
+            wid = int(warehouse["id"])
+            self.warehouse_names[wid] = str(warehouse["name"])
+            self.warehouse_combo.addItem(self.warehouse_names[wid], wid)
+        if warehouse_id:
+            index = self.warehouse_combo.findData(int(warehouse_id))
+            if index >= 0:
+                self.warehouse_combo.setCurrentIndex(index)
+        self.warehouse_combo.currentIndexChanged.connect(lambda _i: self.refresh())
+        top.addWidget(fit_field(self.warehouse_combo, "combo"))
+        top.addStretch(1)
+        self.body.addLayout(top)
+
+        self.summary = muted("")
+        self.body.addWidget(self.summary)
+        self.totals = muted("")
+        self.body.addWidget(self.totals)
+
+        self.tree = table(["تاریخ", "نوع گردش", "انبار", "طرف حساب / توضیح",
+                           "ورود", "خروج", "قیمت خرید", "قیمت فروش", "سود", "مانده"])
+        self.body.addWidget(self.tree, 1)
+        self.add_buttons("بستن", self.accept)
+        self.refresh()
+
+    def refresh(self) -> None:
+        product = self.store.product(self.product_id) or self.product
+        warehouse_value = self.warehouse_combo.currentData()
+        wid = int(warehouse_value) if warehouse_value else None
+        stock = int(product.get("stock") or 0)
+        avg_cost = int(product.get("avg_cost") or 0)
+        self.summary.setText(
+            f"موجودی فعلی: {self.fmt.qty(stock)} {product.get('unit') or ''}"
+            f"   •   میانگین قیمت خرید: {self.fmt.money_t(avg_cost)}"
+            f"   •   ارزش موجودی: {self.fmt.money_t(stock * avg_cost)}"
+            + (f"   •   قیمت فروش: {self.fmt.money_t(product.get('sell_price'))}"
+               if product.get("sell_price") else ""))
+
+        totals = self.store.movement_totals(self.product_id, warehouse_id=wid)
+        parts: List[str] = []
+        if totals["buy_qty"]:
+            parts.append(f"خرید: {self.fmt.qty(totals['buy_qty'])} عدد به مبلغ "
+                         f"{self.fmt.money_t(totals['buy_value'])}"
+                         f" (میانگین {self.fmt.money_t(totals['buy_avg'])})")
+            if totals["last_buy"]:
+                parts.append(f"آخرین خرید: {self.fmt.money_t(totals['last_buy'])}")
+        if totals["sell_qty"]:
+            parts.append(f"فروش: {self.fmt.qty(totals['sell_qty'])} عدد به مبلغ "
+                         f"{self.fmt.money_t(totals['sell_value'])}")
+            parts.append(f"سود فروش: {self.fmt.money_t(totals['profit'])}")
+        self.totals.setText("   •   ".join(parts) or "برای این کالا گردشی ثبت نشده است.")
+
+        table_rows = []
+        for row in self.store.cardex(self.product_id, warehouse_id=wid):
+            qty = int(row.get("qty") or 0)
+            kind = str(row.get("kind") or "")
+            price = int(row.get("unit_price") or 0)
+            cost = int(row.get("unit_cost") or 0)
+            if kind == "sell":
+                buy_cell = self.fmt.money(cost)
+                sell_cell = self.fmt.money(price)
+                profit_cell = self.fmt.signed_money((price - cost) * abs(qty))
+            else:
+                buy_cell = self.fmt.money(cost or price) if (cost or price) else "—"
+                sell_cell = "—"
+                profit_cell = "—"
+            table_rows.append([
+                self.fmt.date(row.get("jdate") or ""),
+                self.KINDS.get(kind, kind),
+                self.warehouse_names.get(int(row.get("warehouse_id") or 0), "—"),
+                str(row.get("party") or row.get("note") or "—"),
+                self.fmt.qty(qty) if qty > 0 else "—",
+                self.fmt.qty(abs(qty)) if qty < 0 else "—",
+                buy_cell,
+                sell_cell,
+                profit_cell,
+                self.fmt.qty(row.get("balance") or 0),
+            ])
+        fill_table(self.tree, table_rows
+                   or [["—"] * 3 + ["هنوز گردشی ثبت نشده"] + [""] * 6])
+
+
 __all__ = [
     "BaseDialog", "PaymentDialog", "PaymentEditDialog", "CashRowDialog", "OpeningDialog",
     "PartyFormDialog", "StatementDialog", "ChequeDialog", "ReturnDialog",
     "WarehouseFormDialog", "TransferDialog", "AgingDialog", "UomDialog",
-    "ReconcileDialog", "ReorderDialog",
+    "ReconcileDialog", "ReorderDialog", "ProductMovementsDialog",
     "UserFormDialog", "CalculatorDialog",
 ]

@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
 
 from ..core import printing
 from ..core.services import DuplicateProduct, StoreError
-from .dialogs import AgingDialog, ReorderDialog, TransferDialog, UomDialog
+from .dialogs import (AgingDialog, ProductMovementsDialog, ReorderDialog, TransferDialog,
+                      UomDialog)
 from .widgets import (MoneyEntry, card, confirm, danger_btn, error, field_width, fill_table,
                       fit_field, info, muted, primary_btn, table, warn)
 
@@ -59,6 +60,7 @@ class InventoryTab(QWidget):
                               ("✏️ ویرایش", self.edit_product),
                               ("🔢 اصلاح موجودی", self.adjust_stock),
                               ("📄 کاردکس کالا", self.show_kardex),
+                              ("📈 گردش کالا", self.show_movements),
                               ("📉 حد سفارش", self.reorder),
                               ("📏 واحدهای فرعی", self.uom),
                               ("🗄 آرشیو/بازگرداندن", self.toggle_archive),
@@ -302,6 +304,13 @@ class InventoryTab(QWidget):
         actions.addWidget(close)
         box.addLayout(actions)
         dialog.exec()
+
+    def show_movements(self) -> None:
+        """گردش کالای انتخاب‌شده: هر ورود/خروج با تاریخ، قیمت خرید و قیمت فروش."""
+        product = self._require_product()
+        if not product:
+            return
+        ProductMovementsDialog(self, self.store, self.fmt, int(product["id"])).exec()
 
     def reorder(self) -> None:
         product = self._get_selected_pid()

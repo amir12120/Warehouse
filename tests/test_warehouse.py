@@ -481,6 +481,37 @@ class TestWarehouseSummaryAndCardex(WarehouseTestBase):
         self.assertEqual(sum(s["value"] for s in exact), 10 * 40000 + 5 * 50000)
 
 
+class TestMovementTotals(WarehouseTestBase):
+    """جمع گردش یک کالا برای پنجرهٔ «گردش کالا» (خرید، فروش و سود)."""
+
+    def test_totals_split_buy_and_sell_with_profit(self):
+        pid = self.store.save_product("باتری")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}])
+        self.buy([{"product_id": pid, "qty": 5, "unit_price": 46000}], jd=8)
+        self.sell([{"product_id": pid, "qty": 4, "unit_price": 70000}])
+        totals = self.store.movement_totals(pid)
+        self.assertEqual(totals["buy_qty"], 15)
+        self.assertEqual(totals["buy_value"], 630000)
+        self.assertEqual(totals["buy_avg"], 42000)
+        self.assertEqual(totals["last_buy"], 46000)
+        self.assertEqual(totals["sell_qty"], 4)
+        self.assertEqual(totals["sell_value"], 280000)
+        # قیمت خرید قفل‌شده در لحظهٔ فروش، میانگین دو خرید است
+        self.assertEqual(totals["sell_cost"], 4 * 42000)
+        self.assertEqual(totals["profit"], 280000 - 168000)
+
+    def test_totals_are_per_warehouse_and_safe_when_empty(self):
+        second = self.store.save_warehouse("انبار فرعی")
+        pid = self.store.save_product("کلگی")
+        self.buy([{"product_id": pid, "qty": 10, "unit_price": 40000}], wid=self.main)
+        self.buy([{"product_id": pid, "qty": 2, "unit_price": 50000}], wid=second)
+        self.assertEqual(self.store.movement_totals(pid, self.main)["buy_qty"], 10)
+        self.assertEqual(self.store.movement_totals(pid, second)["buy_qty"], 2)
+        empty = self.store.movement_totals(self.store.save_product("بدون گردش"))
+        self.assertEqual((empty["buy_qty"], empty["sell_qty"], empty["profit"]),
+                         (0, 0, 0))
+
+
 class TestStockTransfer(WarehouseTestBase):
     """انتقال بین انبارها: موجودی جابه‌جا می‌شود، ارزش کل عوض نمی‌شود."""
 

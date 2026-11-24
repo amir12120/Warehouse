@@ -152,7 +152,9 @@ are unique.
 (rent, utilities, repairs, …) with categories; edit or delete any row.
 
 **Inventory** — products with stock, average cost, last purchase price, stock
-value; fixed/archived products, cardex (movement history), reorder level.
+value; fixed/archived products, cardex (movement history), **product movements**
+(every in/out with date, purchase price, sale price and per-row profit) and
+reorder level.
 
 **Warehouses** — several warehouses with separate stock and average cost,
 transfer between warehouses (cost value is preserved), stock counting,
