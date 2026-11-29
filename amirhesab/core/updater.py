@@ -286,11 +286,14 @@ def cleanup_downloads(keep: Optional[Path] = None) -> List[Path]:
             candidates.extend(folder.glob("AmirHesabUpdate-*"))
         except OSError:
             continue
-    try:
-        candidates.extend(download_dir().glob("*.zip"))
-        candidates.extend(download_dir().glob("*.zip.part"))
-    except OSError:
-        pass
+    # پوشهٔ دانلود و مسیر قدیمی (نسخه‌های پیش از 1.18.6 که بسته را مستقیم در
+    # پوشهٔ AmirHesab می‌گذاشتند) هر دو پاک می‌شوند.
+    for folder in (download_dir(), Path(tempfile.gettempdir()) / "AmirHesab"):
+        try:
+            candidates.extend(folder.glob("*.zip"))
+            candidates.extend(folder.glob("*.zip.part"))
+        except OSError:
+            continue
     for path in candidates:
         if keep_path is not None and path == keep_path:
             continue
@@ -454,6 +457,7 @@ _HELPER = r"""param(
     [string]$ZipPath
 )
 $ErrorActionPreference = 'Continue'
+try { New-Item -ItemType Directory -Force -Path (Split-Path $LogPath) | Out-Null } catch { }
 function Log($text) {
     try {
         $line = "[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text
@@ -545,6 +549,27 @@ def _powershell() -> str:
     return "powershell.exe"
 
 
+# پرچم‌های شروع فرایند کمکی.
+#
+# DETACHED_PROCESS اینجا کار نمی‌کند: powershell با آن بی‌درنگ و با کد خروج ۰
+# بسته می‌شود و هیچ خطی از اسکریپت اجرا نمی‌شود؛ نتیجه همان چیزی بود که کاربر
+# دید: برنامه بسته می‌شد، ولی نسخهٔ قبلی سر جایش می‌ماند. با
+# CREATE_NO_WINDOW پنجرهٔ کنسول دیده نمی‌شود و CREATE_NEW_PROCESS_GROUP هم
+# باعث می‌شود فرایند کمکی به بسته شدن برنامهٔ والد وابسته نباشد.
+_CREATE_NO_WINDOW = 0x08000000
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+# چند لحظه صبر می‌کنیم تا اگر فرایند کمکی بلافاصله خطا داد، همان‌جا دیده شود.
+STARTUP_WAIT = 0.8
+
+
+def _spawn(args: List[str], cwd: Path) -> subprocess.Popen:
+    """شروع یک فرایند پس‌زمینهٔ بی‌پنجره که بعد از بسته شدن برنامه زنده می‌ماند."""
+    return subprocess.Popen(
+        args, creationflags=_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP,
+        close_fds=True, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, cwd=str(cwd))
+
+
 def launch_helper(prepared: Dict[str, Any]) -> subprocess.Popen:
     """اسکریپت کمکی را جدا از برنامه اجرا می‌کند تا بعد از بسته شدن هم بماند."""
     if sys.platform != "win32":
@@ -558,21 +583,21 @@ def launch_helper(prepared: Dict[str, Any]) -> subprocess.Popen:
         "-LogPath", str(prepared["log"]),
         "-ZipPath", str(prepared.get("zip") or ""),
     ]
-    flags = 0
-    if hasattr(subprocess, "DETACHED_PROCESS"):
-        flags = subprocess.DETACHED_PROCESS
     try:
-        process = subprocess.Popen(
-            command, creationflags=flags, close_fds=True,
-            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL, cwd=str(prepared["setup_dir"]))
+        process = _spawn(command, Path(prepared["setup_dir"]))
     except OSError as exc:
         raise UpdateError(f"شروع نصب‌کننده ممکن نشد: {exc}")
-    # یک لحظه صبر می‌کنیم تا اگر اسکریپت بلافاصله خطا داد، همان‌جا دیده شود.
-    time.sleep(0.8)
+    time.sleep(STARTUP_WAIT)
     if process.poll() not in (None, 0):
         raise UpdateError(
             "نصب‌کننده نتوانست شروع شود. فایل گزارش را ببینید:\n"
+            f"{prepared['log']}")
+    # اسکریپت کمکی اولین کارش نوشتن همین گزارش است؛ اگر ساخته نشده باشد
+    # یعنی فرایند واقعاً اجرا نشده و نباید بی‌صدا رها شود.
+    if not Path(prepared["log"]).exists():
+        raise UpdateError(
+            "نصب‌کنندهٔ به‌روزرسانی شروع نشد. یک بار دیگر تلاش کنید؛ اگر تکرار شد، "
+            "بستهٔ تازه را دستی از صفحهٔ انتشار دانلود و نصب کنید:\n"
             f"{prepared['log']}")
     # نصب شروع شد؛ کلید لایسنس همین‌جا مصرف می‌شود تا برای نصب بعدی کلید تازه
     # لازم باشد. اگر دانلود یا نصب شروع نمی‌شد، کلید دست‌نخورده می‌ماند.

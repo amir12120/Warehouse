@@ -8,9 +8,11 @@
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -138,6 +140,119 @@ class StartupAndUpdateTest(unittest.TestCase):
             self.assertEqual(info["version"], (9, 9, 9))
             with self.assertRaises(updater.UpdateError):
                 updater.fetch_latest(5)                  # مسیر عادی: لایسنس می‌خواهد
+
+    @unittest.skipUnless(sys.platform == "win32", "فرایند کمکی فقط روی ویندوز")
+    def test_helper_process_really_runs_the_script(self):
+        """فرایند کمکی باید واقعاً اسکریپت را اجرا کند، نه بی‌صدا بسته شود.
+
+        با پرچم DETACHED_PROCESS، پاورشل با کد خروج ۰ برمی‌گشت و هیچ خطی اجرا
+        نمی‌شد؛ نتیجه‌اش همین بود که برنامه بسته می‌شد ولی نسخهٔ قبلی می‌ماند.
+        """
+        import time as _time
+
+        from amirhesab.core import updater
+
+        work = Path(tempfile.mkdtemp(prefix="ah-spawn-"))
+        script = work / "probe.ps1"
+        marker = work / "marker.txt"
+        script.write_text('param([string]$Marker)\nSet-Content -Path $Marker -Value "ok"\n',
+                          encoding="utf-8-sig")
+        process = updater._spawn(
+            [updater._powershell(), "-NoProfile", "-ExecutionPolicy", "Bypass",
+             "-File", str(script), "-Marker", str(marker)], work)
+        deadline = _time.time() + 25
+        while _time.time() < deadline and not marker.exists():
+            _time.sleep(0.2)
+        self.assertTrue(marker.exists(), "فرایند کمکی اجرا نشد")
+        self.assertEqual(marker.read_text(encoding="utf-8-sig").strip(), "ok")
+        process.wait(timeout=25)
+
+    @unittest.skipUnless(sys.platform == "win32", "نصب خودکار فقط روی ویندوز")
+    def test_launch_helper_reports_a_helper_that_never_started(self):
+        """اگر اسکریپت کمکی گزارشش را ننوشت، کاربر باید خطا ببیند (سکوت ممنوع)."""
+        from amirhesab.core import licensing, updater
+
+        work = Path(tempfile.mkdtemp(prefix="ah-helper-"))
+        prepared = {"helper": work / "apply_update.ps1", "setup_dir": work,
+                    "exe": work / "AmirHesab.exe", "log": work / "update.log",
+                    "app_pid": os.getpid(), "zip": str(work / "setup.zip")}
+
+        class _Dummy:
+            def poll(self):
+                return 0
+
+        original_spawn, original_wait = updater._spawn, updater.STARTUP_WAIT
+        original_consume = licensing.consume
+        updater._spawn = lambda *a, **k: _Dummy()
+        updater.STARTUP_WAIT = 0
+        licensing.consume = lambda: {}
+        try:
+            with self.assertRaises(updater.UpdateError):
+                updater.launch_helper(prepared)
+        finally:
+            updater._spawn, updater.STARTUP_WAIT = original_spawn, original_wait
+            licensing.consume = original_consume
+
+    @unittest.skipUnless(sys.platform == "win32", "نصب خودکار فقط روی ویندوز")
+    def test_helper_actually_runs_the_silent_installer(self):
+        """زنجیرهٔ واقعی (helper + نصب‌کنندهٔ بی‌صدا) باید تا آخر اجرا شود.
+
+        بستهٔ ساختگی است و نصب‌کنندهٔ داخلش فقط یک فایل نشانه می‌سازد؛ هیچ
+        تغییری در نصب واقعی ویندوز انجام نمی‌شود.
+        """
+        import time as _time
+
+        from amirhesab.core import licensing, updater
+
+        work = Path(tempfile.mkdtemp(prefix="ah-e2e-"))
+        staging = work / "staging"
+        (staging / "app").mkdir(parents=True)
+        (staging / "app" / "AmirHesab.exe").write_bytes(b"stub")
+        marker = work / "installed.txt"
+        (staging / "install.ps1").write_text(
+            'param([switch]$Silent)\n'
+            f'Set-Content -Path "{marker}" -Value "silent=$Silent"\n'
+            'exit 0\n', encoding="utf-8-sig")
+        archive = work / "AmirHesab-Setup-9.9.9-win-x64.zip"
+        with zipfile.ZipFile(archive, "w") as zf:
+            for item in sorted(staging.rglob("*")):
+                if item.is_file():
+                    zf.write(item, item.relative_to(staging).as_posix())
+        target = work / "Programs"   # مقصد ساختگی؛ برنامهٔ نصب‌شده دست نمی‌خورد
+        target.mkdir()
+        original_license = updater._require_license
+        original_consume = licensing.consume
+        updater._require_license = lambda: None
+        licensing.consume = lambda: {}
+        try:
+            prepared = updater.prepare_update(archive, "9.9.9", app_pid=999_999,
+                                              install_dir=target)
+            self.assertFalse(Path(prepared["log"]).exists())
+            updater.launch_helper(prepared)
+            self.assertTrue(Path(prepared["log"]).exists(), "اسکریپت کمکی اجرا نشد")
+            deadline = _time.time() + 120
+            while _time.time() < deadline and not marker.exists():
+                _time.sleep(0.25)
+            self.assertTrue(marker.exists(), "نصب‌کنندهٔ بی‌صدا اجرا نشد")
+            self.assertEqual(marker.read_text(encoding="utf-8-sig").strip(),
+                             "silent=True")
+            log_path = Path(prepared["log"])
+            log_text = log_path.read_text(encoding="utf-8-sig")
+            self.assertIn("اجرای نصب‌کنندهٔ بی‌صدا", log_text)
+            # خط "کد خروج" کمی بعد از پایان نصب‌کننده نوشته می‌شود.
+            deadline = _time.time() + 60
+            while _time.time() < deadline:
+                log_text = log_path.read_text(encoding="utf-8-sig")
+                if "تمام شد" in log_text:
+                    break
+                _time.sleep(0.25)
+            self.assertIn("با کد 0 تمام شد", log_text)
+        finally:
+            updater._require_license = original_license
+            licensing.consume = original_consume
+            shutil.rmtree(work, ignore_errors=True)
+            shutil.rmtree(Path(tempfile.gettempdir()) / "AmirHesabUpdate-9.9.9",
+                            ignore_errors=True)
 
     def test_helper_script_deletes_the_downloaded_package(self):
         from amirhesab.core import updater

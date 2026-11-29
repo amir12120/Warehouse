@@ -287,7 +287,13 @@ class SingleUseTest(unittest.TestCase):
         prepared = {"helper": self.tmp / "helper.ps1", "setup_dir": self.tmp,
                     "exe": self.tmp / "AmirHesab.exe", "log": self.tmp / "log",
                     "app_pid": 1}
-        with mock.patch.object(updater.subprocess, "Popen", return_value=_Started()), \
+
+        def _fake_spawn(args, cwd):
+            # اسکریپت کمکی اولین کارش نوشتن گزارش است؛ همان نشانهٔ شروع.
+            prepared["log"].write_text("شروع\n", encoding="utf-8")
+            return _Started()
+
+        with mock.patch.object(updater, "_spawn", _fake_spawn), \
                 mock.patch.object(updater.time, "sleep"):
             updater.launch_helper(prepared)
         self.assertFalse(licensing.status()["active"])

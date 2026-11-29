@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import tempfile
 from pathlib import Path
 
 from PySide6.QtCore import Qt
@@ -481,7 +480,9 @@ class SettingsTab(QWidget):
         if os.name != "nt":
             warn(self, "فقط ویندوز", "نصب خودکار به‌روزرسانی فقط روی ویندوز پشتیبانی می‌شود.")
             return
-        target = Path(tempfile.gettempdir()) / "AmirHesab" / Path(str(latest["url"])).name
+        # همان پوشه‌ای که شروع برنامه هم استفاده می‌کند تا بازمانده‌ها یک‌جا
+        # پاک شوند (updater.cleanup_downloads).
+        target = updater.download_dir() / updater.setup_name(latest["version"])
         target.parent.mkdir(parents=True, exist_ok=True)
         progress = QProgressDialog("دانلود نسخهٔ جدید…", "لغو", 0, 100, self)
         progress.setWindowTitle("به‌روزرسانی")
