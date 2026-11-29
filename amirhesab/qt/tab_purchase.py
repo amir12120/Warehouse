@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QFormLayout, QHBoxLayout, QLa
 from ..core import jalali
 from ..core.services import StoreError
 from .widgets import (DateEntry, MoneyEntry, PartyPicker, ProductPicker, QtyEntry,
-                      card, error, fill_table, fit_field, info, muted, primary_btn, table,
-                      warn)
+                      card, error, field_label, fill_table, fit_field, info, muted,
+                      primary_btn, table, warn)
 
 
 class PurchaseTab(QWidget):
@@ -26,13 +26,14 @@ class PurchaseTab(QWidget):
 
         head, hl = card("فاکتور خرید")
         top = QHBoxLayout()
-        top.addWidget(muted("تاریخ:"))
+        top.setSpacing(10)
+        top.addWidget(field_label("تاریخ:"))
         self.date_entry = DateEntry()
         top.addWidget(self.date_entry)
-        top.addWidget(muted("تأمین‌کننده:"))
+        top.addWidget(field_label("تأمین‌کننده:"))
         self.party_entry = PartyPicker(self, store=self.store, kind="supplier")
         top.addWidget(self.party_entry)
-        top.addWidget(muted("انبار مقصد:"))
+        top.addWidget(field_label("انبار مقصد:"))
         self.warehouse_combo = QComboBox()
         top.addWidget(fit_field(self.warehouse_combo, "combo"))
         self.number_label = muted("")
@@ -43,15 +44,16 @@ class PurchaseTab(QWidget):
         hl.addLayout(top)
 
         editor = QHBoxLayout()
-        editor.addWidget(muted("کالا:"))
+        editor.setSpacing(10)
+        editor.addWidget(field_label("کالا:"))
         self.product_entry = ProductPicker(self, store=self.store)
         self.product_entry.currentIndexChanged.connect(self._product_picked)
         self.product_entry.editTextChanged.connect(self._show_product_info)
         editor.addWidget(self.product_entry, 2)
-        editor.addWidget(muted("تعداد:"))
+        editor.addWidget(field_label("تعداد:"))
         self.qty = QtyEntry(value=1, width=8)
         editor.addWidget(self.qty)
-        editor.addWidget(muted("قیمت خرید:"))
+        editor.addWidget(field_label("قیمت خرید:"))
         self.price = MoneyEntry(value=0, width=14)
         editor.addWidget(self.price)
         add = primary_btn("افزودن به فاکتور")
@@ -60,13 +62,14 @@ class PurchaseTab(QWidget):
         hl.addLayout(editor)
 
         new_row = QHBoxLayout()
-        new_row.addWidget(muted("برای کالای تازه — شرکت/برند:"))
+        new_row.setSpacing(10)
+        new_row.addWidget(field_label("برای کالای تازه — شرکت/برند:"))
         self.brand_entry = QLineEdit()
         new_row.addWidget(fit_field(self.brand_entry, "text"))
-        new_row.addWidget(muted("دسته/نوع:"))
+        new_row.addWidget(field_label("دسته/نوع:"))
         self.category_entry = QLineEdit()
         new_row.addWidget(fit_field(self.category_entry, "text"))
-        new_row.addWidget(muted("قیمت فروش پیشنهادی:"))
+        new_row.addWidget(field_label("قیمت فروش پیشنهادی:"))
         self.sell_price = MoneyEntry(value=0, width=12)
         new_row.addWidget(self.sell_price)
         hl.addLayout(new_row)
@@ -93,7 +96,8 @@ class PurchaseTab(QWidget):
 
         foot_card, fl = card("تسویه")
         foot = QHBoxLayout()
-        foot.addWidget(muted("پرداختی:"))
+        foot.setSpacing(10)
+        foot.addWidget(field_label("پرداختی:"))
         self.paid = MoneyEntry(value=0, width=14)
         self.paid.textChanged.connect(self._render_lines)
         foot.addWidget(self.paid)
@@ -148,13 +152,8 @@ class PurchaseTab(QWidget):
 
     def _show_product_info(self, *_args) -> None:
         """آخرین قیمت خرید و موجودی قبل از خرید؛ برای کالای تازه چیزی نشان نمی‌دهد."""
-        name = self.product_entry.text().strip()
-        product = None
-        if name:
-            try:
-                product = self.store.find_product(name)
-            except Exception:  # noqa: BLE001
-                product = None
+        # با نوشتن هر بخشی از نام هم کار می‌کند (نه فقط نام کامل)
+        product, _matches = self.product_entry.resolve()
         if not product:
             self.hint_label.setText("")
             return
@@ -200,7 +199,15 @@ class PurchaseTab(QWidget):
             warn(self, "تعداد نامعتبر", "تعداد باید بزرگ‌تر از صفر باشد.")
             return
         price = self.price.get_value(0)
-        product = self.store.find_product(name)
+        # جست‌وجو از هر جای نام: متن بخشی از نام یک کالا باشد، همان کالا به
+        # سطر وصل می‌شود (نه اینکه کالای تازه با نام ناقص ساخته شود).
+        product, matches = self.product_entry.resolve()
+        if not product and matches > 1:
+            names = "، ".join(self.product_entry.match_names())
+            warn(self, "چند کالا با این نام پیدا شد",
+                 f"این نام به {self.fmt.qty(matches)} کالا می‌خورد:\n{names}\n\n"
+                 "کالای درست را از فهرست پیشنهادها انتخاب کن، یا نام تازه‌ای بنویس.")
+            return
         line = {"product_name": name, "name": name, "qty": qty, "unit_price": price,
                 "brand": self.brand_entry.text().strip(),
                 "category": self.category_entry.text().strip(),

@@ -9,8 +9,8 @@ from PySide6.QtWidgets import (QDialog, QFormLayout, QHBoxLayout, QLabel, QLineE
 from ..core import jalali
 from ..core.services import StoreError
 from .widgets import (DateEntry, MoneyEntry, PartyPicker, ProductPicker, QtyEntry,
-                      card, confirm, error, fill_table, info, muted, primary_btn,
-                      table, warn)
+                      card, confirm, error, field_label, fill_table, info, muted,
+                      primary_btn, table, warn)
 
 
 class SaleTab(QWidget):
@@ -26,10 +26,12 @@ class SaleTab(QWidget):
 
         head, hl = card("فاکتور فروش")
         top = QHBoxLayout()
-        top.addWidget(muted("تاریخ:"))
+        # فاصلهٔ یکنواخت بین برچسب و کادر همان فیلد (و کادر بعدی)
+        top.setSpacing(10)
+        top.addWidget(field_label("تاریخ:"))
         self.date_entry = DateEntry()
         top.addWidget(self.date_entry)
-        top.addWidget(muted("مشتری:"))
+        top.addWidget(field_label("مشتری:"))
         self.party_entry = PartyPicker(self, store=self.store, kind="customer")
         # عرض انتخاب‌گر مشتری به اندازهٔ نام مشتری است، نه کل عرض ردیف فاکتور.
         top.addWidget(self.party_entry)
@@ -41,15 +43,16 @@ class SaleTab(QWidget):
         hl.addLayout(top)
 
         editor = QHBoxLayout()
-        editor.addWidget(muted("کالا:"))
+        editor.setSpacing(10)
+        editor.addWidget(field_label("کالا:"))
         self.product_entry = ProductPicker(self, store=self.store)
         self.product_entry.currentIndexChanged.connect(self._product_picked)
         self.product_entry.editTextChanged.connect(self._show_product_info)
         editor.addWidget(self.product_entry, 2)
-        editor.addWidget(muted("تعداد:"))
+        editor.addWidget(field_label("تعداد:"))
         self.qty = QtyEntry(value=1, width=8)
         editor.addWidget(self.qty)
-        editor.addWidget(muted("قیمت فروش:"))
+        editor.addWidget(field_label("قیمت فروش:"))
         self.price = MoneyEntry(value=0, width=14)
         editor.addWidget(self.price)
         add = primary_btn("افزودن به فاکتور")
@@ -95,15 +98,16 @@ class SaleTab(QWidget):
                                    "ماندهٔ فاکتور صفر می‌شود."), 1)
         fl.addLayout(settle_row)
         foot = QHBoxLayout()
-        foot.addWidget(muted("تخفیف:"))
+        foot.setSpacing(10)
+        foot.addWidget(field_label("تخفیف:"))
         self.discount = MoneyEntry(value=0, width=12)
         self.discount.textChanged.connect(self._render_lines)
         foot.addWidget(self.discount)
-        foot.addWidget(muted("ارسال:"))
+        foot.addWidget(field_label("ارسال:"))
         self.shipping = MoneyEntry(value=0, width=12)
         self.shipping.textChanged.connect(self._render_lines)
         foot.addWidget(self.shipping)
-        foot.addWidget(muted("دریافتی:"))
+        foot.addWidget(field_label("دریافتی:"))
         self.paid = MoneyEntry(value=0, width=14)
         self.paid.textChanged.connect(self._render_lines)
         foot.addWidget(self.paid)
@@ -138,13 +142,8 @@ class SaleTab(QWidget):
 
     def _show_product_info(self, *_args) -> None:
         """قیمت خرید، قیمت فروش و موجودی کالای انتخاب‌شده را نشان می‌دهد."""
-        name = self.product_entry.text().strip()
-        product = None
-        if name:
-            try:
-                product = self.store.find_product(name)
-            except Exception:
-                product = None
+        # با نوشتن هر بخشی از نام هم کار می‌کند (نه فقط نام کامل)
+        product, _matches = self.product_entry.resolve()
         if not product:
             self.product_info.setText(
                 "قیمت خرید و فروش کالا پس از انتخاب کالا همین‌جا نشان داده می‌شود.")
@@ -158,6 +157,14 @@ class SaleTab(QWidget):
             f"قیمت فروش: {self.fmt.money_t(sell)}   •   "
             f"موجودی: {self.fmt.qty(stock)} {product.get('unit') or ''}   •   "
             f"سود هر عدد: {self.fmt.money_t(max(price - buy, 0))}")
+
+    def preset_product(self, product) -> None:
+        """کالای آماده (مثلاً از کاردکس) را در فرم فروش می‌گذارد."""
+        if not product:
+            return
+        self.product_entry.set_name(product.get("name") or "")
+        self.price.set_value(int(product.get("sell_price") or product.get("avg_cost") or 0))
+        self._product_picked()
 
     def _product_picked(self, *_args) -> None:
         product = self.product_entry.picked()
@@ -179,10 +186,18 @@ class SaleTab(QWidget):
         if not name:
             warn(self, "کالا انتخاب نشده", "نام کالا را بنویس و از فهرست انتخاب کن.")
             return
-        product = self.store.find_product(name)
+        # جست‌وجو از هر جای نام: اگر متن بخشی از نام یک کالا باشد همان انتخاب
+        # می‌شود؛ اگر به چند کالا بخورد، کاربر باید از فهرست یکی را انتخاب کند.
+        product, matches = self.product_entry.resolve()
         if not product:
-            warn(self, "کالا پیدا نشد",
-                 "این کالا در انبار نیست. اول آن را در «خرید (فاکتور)» ثبت کن.")
+            if matches > 1:
+                names = "، ".join(self.product_entry.match_names())
+                warn(self, "چند کالا با این نام پیدا شد",
+                     f"این نام به {self.fmt.qty(matches)} کالا می‌خورد:\n{names}\n\n"
+                     "کالای درست را از فهرست پیشنهادها انتخاب کن.")
+            else:
+                warn(self, "کالا پیدا نشد",
+                     "این کالا در انبار نیست. اول آن را در «خرید (فاکتور)» ثبت کن.")
             return
         qty = self.qty.get_value(0)
         if qty <= 0:

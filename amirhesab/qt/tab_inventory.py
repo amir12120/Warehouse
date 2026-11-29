@@ -83,13 +83,17 @@ class InventoryTab(QWidget):
         layout.addWidget(toolbar_card)
 
         table_card, body = card("")
+        # جمع‌های فهرست بالای جدول می‌نشیند تا با هر جست‌وجو (مثلاً «کابل»)
+        # تعداد و ارزش همان کالاهای یافت‌شده در دید کاربر باشد.
+        self.summary = QLabel("")
+        self.summary.setObjectName("cardTitle")
+        self.summary.setWordWrap(True)
+        body.addWidget(self.summary)
         self.tree = table(["کالا", "برند / شرکت", "دسته", "موجودی", "واحد",
                            "میانگین قیمت خرید", "قیمت فروش", "آخرین قیمت خرید",
                            "آخرین قیمت فروش", "ارزش موجودی", "حد سفارش"])
         self.tree.doubleClicked.connect(self.edit_product)
         body.addWidget(self.tree)
-        self.summary = muted("")
-        body.addWidget(self.summary)
         layout.addWidget(table_card, 1)
         self.refresh()
 
@@ -400,8 +404,7 @@ class InventoryTab(QWidget):
         for product in rows_data:
             stock = int(product["stock"])
             value = int(product["value"])
-            if stock > 0:
-                total_value += value
+            total_value += value
             total_qty += stock
             rows.append([product["name"], product.get("brand") or "—",
                          product.get("category") or "—", self.fmt.qty(stock),
@@ -418,7 +421,9 @@ class InventoryTab(QWidget):
             item = self.tree.item(index, 0)
             if item is not None:
                 item.setData(Qt.UserRole, int(product["id"]))
+        searched = self.search_entry.text().strip()
         self.summary.setText(
-            f"تعداد کالا: {self.fmt.qty(len(rows))}   •   "
-            f"مجموع موجودی: {self.fmt.qty(total_qty)}   •   "
-            f"ارزش کل انبار: {self.fmt.money_t(total_value)}")
+            (f"نتیجهٔ جست‌وجوی «{searched}»" if searched else "کل انبار")
+            + f"   •   تعداد کالا: {self.fmt.qty(len(rows))}"
+            + f"   •   جمع تعداد اقلام: {self.fmt.qty(total_qty)}"
+            + f"   •   ارزش کل: {self.fmt.money_t(total_value)}")

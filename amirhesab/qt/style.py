@@ -80,6 +80,13 @@ def qss() -> str:
     QLabel#muted {{
         color: {c["muted"]};
     }}
+    /* برچسب فیلدهای فرم: فاصلهٔ افقی از کادر خودش و از کادر کنارش، تا در
+       ردیف‌های شلوغ («کالا / تعداد / قیمت») معلوم باشد هر عدد مال کدام کادر است. */
+    QLabel#fieldLabel {{
+        color: {c["muted"]};
+        padding: 0px 8px;
+        font-weight: 600;
+    }}
     QLineEdit, QComboBox, QSpinBox, QDoubleSpinBox, QDateEdit, QPlainTextEdit {{ 
         background: {c["input_bg"]};
         border: 1px solid {c["line"]};

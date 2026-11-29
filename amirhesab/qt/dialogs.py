@@ -24,8 +24,9 @@ from ..core.services import (
 )
 from .style import qss
 from .widgets import (
-    DateEntry, MoneyEntry, PartyPicker, QtyEntry, card, confirm, error, field_width,
-    fill_table, fit_field, info, muted, primary_btn, selected_id, table, warn,
+    DateEntry, MoneyEntry, PartyPicker, QtyEntry, card, confirm, enable_combo_search,
+    error, field_width, fill_table, fit_field, info, muted, primary_btn, selected_id,
+    table, warn,
 )
 
 
@@ -842,6 +843,8 @@ class TransferDialog(BaseDialog):
             index = self.product_combo.findData(int(product_id))
             if index >= 0:
                 self.product_combo.setCurrentIndex(index)
+        # جست‌وجوی هر بخشی از نام کالا (از اول، وسط یا آخر نام)
+        enable_combo_search(self.product_combo)
         form.addRow("کالا *", fit_field(self.product_combo, "name"))
         self.from_combo = QComboBox()
         for wh in warehouses:
@@ -868,6 +871,11 @@ class TransferDialog(BaseDialog):
 
     def _save(self) -> None:
         product_id = self.product_combo.currentData()
+        if not product_id:
+            # اگر فقط بخشی از نام تایپ شده باشد، همان کالا پیدا می‌شود.
+            typed = self.product_combo.currentText().strip()
+            product = self.store.find_product(typed) if typed else None
+            product_id = int(product["id"]) if product else None
         if not product_id:
             warn(self, "کالا انتخاب نشده", "کالای مورد نظر را از فهرست انتخاب کنید.")
             return
@@ -952,6 +960,7 @@ class UomDialog(BaseDialog):
             index = self.product_combo.findData(int(product_id))
             if index >= 0:
                 self.product_combo.setCurrentIndex(index)
+        enable_combo_search(self.product_combo)
         self.product_combo.currentIndexChanged.connect(self.refresh)
         form.addRow("کالا", fit_field(self.product_combo, "name"))
         self.unit_combo = QComboBox()
@@ -978,7 +987,13 @@ class UomDialog(BaseDialog):
 
     def _product_id(self) -> Optional[int]:
         data = self.product_combo.currentData()
-        return int(data) if data else None
+        if data:
+            return int(data)
+        typed = self.product_combo.currentText().strip()
+        if not typed:
+            return None
+        product = self.store.find_product(typed)
+        return int(product["id"]) if product else None
 
     def refresh(self) -> None:
         pid = self._product_id()
@@ -1455,10 +1470,131 @@ class ProductMovementsDialog(BaseDialog):
                    or [["—"] * 3 + ["هنوز گردشی ثبت نشده"] + [""] * 6])
 
 
+class InvoiceDetailDialog(BaseDialog):
+    """جزئیات یک فاکتور: جمع تعداد و ارزش اقلام، با جست‌وجوی کالا در همان فاکتور.
+
+    بالای پنجره جمع کل فاکتور نوشته می‌شود (تعداد اقلام، جمع تعداد، ارزش و
+    سود) و پنل سمت چپ با جست‌وجوی بخشی از نام کالا همان جمع‌ها را فقط برای
+    اقلام هم‌خوان نشان می‌دهد: «کابل» ← تعداد و ارزش کابل‌های همان فاکتور.
+    """
+
+    def __init__(self, parent, store, fmt, invoice_id: int):
+        super().__init__(parent, "", width=1120, height=640)
+        self.store = store
+        self.fmt = fmt
+        self.invoice_id = int(invoice_id)
+        self.invoice = store.invoice(self.invoice_id) or {}
+        self.is_sell = str(self.invoice.get("kind") or "") == "sell"
+        self.lines = list(store.invoice_lines(self.invoice_id))
+        label = "فروش" if self.is_sell else "خرید"
+        number = self.invoice.get("invoice_no") or self.invoice.get("id") or "—"
+        self.setWindowTitle(f"جزئیات فاکتور {label} — شمارهٔ {number}")
+
+        head = QLabel(f"فاکتور {label} — شمارهٔ {number}")
+        head.setObjectName("cardTitle")
+        self.body.addWidget(head)
+        self.body.addWidget(muted(
+            f"تاریخ: {self.fmt.date(self.invoice.get('jdate') or '')}   •   "
+            f"{'خریدار' if self.is_sell else 'تأمین‌کننده'}: "
+            f"{self.invoice.get('party') or '—'}   •   "
+            f"جمع فاکتور: {self.fmt.money_t(self.invoice.get('total'))}"
+            f"   •   پرداختی: {self.fmt.money_t(self.invoice.get('paid'))}"))
+
+        self.total_label = QLabel("")
+        self.total_label.setObjectName("cardTitle")
+        self.total_label.setWordWrap(True)
+        self.body.addWidget(self.total_label)
+
+        row = QHBoxLayout()
+        self.tree = table(["#", "کالا", "تعداد", "قیمت واحد", "جمع", "سود"])
+        row.addWidget(self.tree, 1)
+
+        # پنل جست‌وجو؛ در چیدمان راست‌به‌چپ، آخرین ویجت هر ردیف سمت چپ می‌نشیند.
+        panel, side = card("جست‌وجو در اقلام")
+        panel.setMaximumWidth(340)
+        panel.setMinimumWidth(280)
+        side.addWidget(muted("بخشی از نام کالا را بنویس؛ مثلاً «کابل»"))
+        self.search = QLineEdit()
+        self.search.setPlaceholderText("نام کالا…")
+        self.search.setClearButtonEnabled(True)
+        self.search.textChanged.connect(lambda _t: self._render())
+        side.addWidget(self.search)
+        self.filter_label = QLabel("")
+        self.filter_label.setObjectName("cardTitle")
+        self.filter_label.setWordWrap(True)
+        side.addWidget(self.filter_label)
+        side.addStretch(1)
+        clear = QPushButton("پاک کردن جست‌وجو")
+        clear.clicked.connect(lambda: (self.search.clear(), self._render()))
+        side.addWidget(clear)
+        row.addWidget(panel)
+        self.body.addLayout(row, 1)
+
+        close = QPushButton("بستن")
+        close.clicked.connect(self.accept)
+        self.body.addWidget(close)
+        self._render()
+
+    def _render(self) -> None:
+        from ..core.ptext import normalize, search_hay
+
+        query = normalize(self.search.text().strip())
+        rows = []
+        qty_total = 0
+        value_total = 0
+        profit_total = 0
+        matched = 0
+        for line in self.lines:
+            hay = search_hay(" ".join(str(line.get(key) or "")
+                                      for key in ("product_name", "brand", "category")))
+            if query and query not in hay:
+                continue
+            qty = int(line.get("qty") or 0)
+            unit = int(line.get("unit_price") or 0)
+            total = int(line.get("total") or qty * unit)
+            profit = int(line.get("profit") or 0)
+            qty_total += qty
+            value_total += total
+            profit_total += profit
+            matched += 1
+            rows.append([
+                self.fmt.qty(matched),
+                str(line.get("product_name") or "—"),
+                self.fmt.qty(qty),
+                self.fmt.money(unit),
+                self.fmt.money(total),
+                self.fmt.money(profit) if self.is_sell else "—",
+            ])
+        fill_table(self.tree, rows)
+
+        all_qty = sum(int(line.get("qty") or 0) for line in self.lines)
+        all_value = sum(int(line.get("total") or 0) for line in self.lines)
+        all_profit = sum(int(line.get("profit") or 0) for line in self.lines)
+        summary = (f"جمع اقلام فاکتور: {self.fmt.qty(len(self.lines))} قلم   •   "
+                   f"جمع تعداد: {self.fmt.qty(all_qty)}   •   "
+                   f"جمع ارزش: {self.fmt.money_t(all_value)}")
+        if self.is_sell:
+            summary += f"   •   سود: {self.fmt.money_t(all_profit)}"
+        self.total_label.setText(summary)
+
+        if query:
+            found = (f"یافت‌شده: {self.fmt.qty(matched)} قلم   •   "
+                     f"جمع تعداد: {self.fmt.qty(qty_total)}   •   "
+                     f"جمع ارزش: {self.fmt.money_t(value_total)}")
+            if self.is_sell:
+                found += f"\nسود: {self.fmt.money_t(profit_total)}"
+            self.filter_label.setText(found if matched else "کالایی با این نام در فاکتور نیست.")
+        else:
+            self.filter_label.setText(
+                f"تعداد کل اقلام: {self.fmt.qty(len(self.lines))}   •   "
+                f"جمع تعداد: {self.fmt.qty(all_qty)}   •   "
+                f"جمع ارزش: {self.fmt.money_t(all_value)}")
+
+
 __all__ = [
     "BaseDialog", "PaymentDialog", "PaymentEditDialog", "CashRowDialog", "OpeningDialog",
     "PartyFormDialog", "StatementDialog", "ChequeDialog", "ReturnDialog",
     "WarehouseFormDialog", "TransferDialog", "AgingDialog", "UomDialog",
     "ReconcileDialog", "ReorderDialog", "ProductMovementsDialog",
-    "UserFormDialog", "CalculatorDialog",
+    "InvoiceDetailDialog", "UserFormDialog", "CalculatorDialog",
 ]

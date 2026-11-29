@@ -5,7 +5,7 @@ from __future__ import annotations
 import sys
 from typing import Any, Dict, Optional
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtGui import QFont, QIcon, QPixmap
 from PySide6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QLayout, QMainWindow, QMenu,
@@ -256,6 +256,8 @@ class QtApp:
         self.select_tab("dashboard")
         self._auto_start_lan()
         self._update_cash_badge()
+        self._start_hidden = bool(start_hidden)
+        self._update_checker = None
         if start_hidden:
             self.root.hide()
 
@@ -355,41 +357,11 @@ class QtApp:
             tab.preset_product(product)
 
     def show_invoice(self, invoice_id):
-        invoice = self.store.invoice(invoice_id)
-        if not invoice:
+        """جزئیات فاکتور: جمع تعداد/ارزش اقلام و جست‌وجوی کالا در همان فاکتور."""
+        from .dialogs import InvoiceDetailDialog
+        if not self.store.invoice(int(invoice_id)):
             return
-        is_sell = invoice["kind"] == "sell"
-        title = f"فاکتور {'فروش' if is_sell else 'خرید'} — شمارهٔ {invoice['invoice_no'] or '—'}"
-        from PySide6.QtWidgets import QDialog, QVBoxLayout, QLabel, QPushButton, QTableWidget, QTableWidgetItem
-        dlg = QDialog(self.root)
-        dlg.setWindowTitle(title)
-        dlg.setLayoutDirection(Qt.RightToLeft)
-        dlg.resize(1080, 600)
-        layout = QVBoxLayout(dlg)
-        info_text = (f"تاریخ: {self.fmt.date(invoice['jdate'])}   •   "
-                     f"{'خریدار' if is_sell else 'تأمین‌کننده'}: {invoice['party'] or '—'}   •   "
-                     f"شمارهٔ فاکتور: {invoice['invoice_no'] or '—'}   •   "
-                     f"جمع: {self.fmt.money_t(invoice['total'])}")
-        layout.addWidget(QLabel(info_text))
-        # lines table
-        table = QTableWidget()
-        lines = self.store.invoice_lines(invoice_id)
-        table.setRowCount(len(lines))
-        table.setColumnCount(7)
-        table.setHorizontalHeaderLabels(["#", "کالا", "تعداد", "قیمت واحد", "قیمت خرید", "جمع", "سود"])
-        for i, line in enumerate(lines):
-            table.setItem(i, 0, QTableWidgetItem(str(i + 1)))
-            table.setItem(i, 1, QTableWidgetItem(str(line["product_name"])))
-            table.setItem(i, 2, QTableWidgetItem(self.fmt.qty(line["qty"])))
-            table.setItem(i, 3, QTableWidgetItem(self.fmt.money(line["unit_price"])))
-            table.setItem(i, 4, QTableWidgetItem(self.fmt.money(line["unit_cost"]) if is_sell else "—"))
-            table.setItem(i, 5, QTableWidgetItem(self.fmt.money(line["total"])))
-            table.setItem(i, 6, QTableWidgetItem(self.fmt.money(line["profit"]) if is_sell else "—"))
-        layout.addWidget(table)
-        btn = QPushButton("بستن")
-        btn.clicked.connect(dlg.accept)
-        layout.addWidget(btn)
-        dlg.exec()
+        InvoiceDetailDialog(self.root, self.store, self.fmt, int(invoice_id)).exec()
 
     def update_header_logo(self):
         """لوگوی سربرگ: لوگوی فروشگاه اگر تنظیم شده باشد، وگرنه لوگوی برنامه."""
@@ -502,8 +474,26 @@ class QtApp:
             pass
 
     def run(self):
-        self.root.show()
+        # برنامه همیشه تمام‌صفحه باز می‌شود (حالت پنجره‌ای با دکمهٔ Esc/بستن).
+        if self._start_hidden:
+            self.root.show()
+        else:
+            self.root.showFullScreen()
+            # بررسی به‌روزرسانی چند لحظه پس از بالا آمدن پنجره، تا باز شدن
+            # برنامه هیچ‌وقت منتظر شبکه نماند.
+            QTimer.singleShot(1200, self.check_startup_update)
         self.app.exec()
+
+    def check_startup_update(self) -> None:
+        """اگر نسخهٔ تازه‌ای در گیت‌هاب باشد، همان لحظهٔ شروع به کاربر خبر می‌دهد."""
+        try:
+            from . import update_prompt
+            if not update_prompt.enabled():
+                return
+            self._update_checker = update_prompt.StartupUpdate(self)
+            self._update_checker.start()
+        except Exception as exc:  # noqa: BLE001 - بررسی آپدیت نباید برنامه را ببندد
+            self.set_status(f"بررسی به‌روزرسانی انجام نشد: {exc}")
 
     def on_close(self):
         try:

@@ -33,7 +33,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from .. import VERSION
 
@@ -218,9 +218,15 @@ def _version_from_redirect(timeout: float) -> Tuple[int, int, int]:
     return parse_version(match.group(1))
 
 
-def fetch_latest(timeout: float = 15.0) -> Dict[str, Any]:
-    """آخرین انتشار را پیدا می‌کند؛ اول API و بعد صفحهٔ Releases."""
-    _require_license()
+def fetch_latest(timeout: float = 15.0, need_license: bool = True) -> Dict[str, Any]:
+    """آخرین انتشار را پیدا می‌کند؛ اول API و بعد صفحهٔ Releases.
+
+    ``need_license=False`` فقط برای «خبر دادن» در شروع برنامه است: کاربر باید
+    بدون داشتن لایسنس هم بفهمد نسخهٔ تازه‌ای آمده است؛ خودِ دانلود و نصب
+    همیشه لایسنس معتبر می‌خواهد.
+    """
+    if need_license:
+        _require_license()
     token = _token()
     api_problem = ""
     try:
@@ -255,6 +261,50 @@ def fetch_latest(timeout: float = 15.0) -> Dict[str, Any]:
 
 
 # ------------------------------------------------------------------ دانلود
+def download_dir() -> Path:
+    """پوشهٔ دانلود بسته‌های به‌روزرسانی (داخل پوشهٔ موقت ویندوز)."""
+    return Path(tempfile.gettempdir()) / "AmirHesab" / "updates"
+
+
+def setup_name(version: Any) -> str:
+    """نام فایل بستهٔ نصب همان نسخه (همان نامی که انتشار گیت‌هاب دارد)."""
+    return SETUP_NAME.format(version=version_text(parse_version(version)))
+
+
+def cleanup_downloads(keep: Optional[Path] = None) -> List[Path]:
+    """پاک کردن بسته‌ها و پوشه‌های به‌روزرسانیِ باقی‌مانده.
+
+    پس از نصب موفق، اسکریپت کمکی خودِ فایل دانلودشده را پاک می‌کند؛ این تابع
+    بازماندهٔ اجراهای نیمه‌کاره (قطعی برق، لغو نصب) را در شروع برنامه جمع
+    می‌کند تا فایل حجیم دانلودی روی دیسک کاربر نماند.
+    """
+    removed: List[Path] = []
+    keep_path = Path(keep) if keep is not None else None
+    candidates: List[Path] = []
+    for folder in (download_dir(), Path(tempfile.gettempdir())):
+        try:
+            candidates.extend(folder.glob("AmirHesabUpdate-*"))
+        except OSError:
+            continue
+    try:
+        candidates.extend(download_dir().glob("*.zip"))
+        candidates.extend(download_dir().glob("*.zip.part"))
+    except OSError:
+        pass
+    for path in candidates:
+        if keep_path is not None and path == keep_path:
+            continue
+        try:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+        except OSError:
+            continue
+        removed.append(path)
+    return removed
+
+
 def _check_url(url: str) -> None:
     from urllib.parse import urlparse
     parsed = urlparse(url)
@@ -400,7 +450,8 @@ _HELPER = r"""param(
     [int]$AppPid,
     [string]$SetupDir,
     [string]$ExePath,
-    [string]$LogPath
+    [string]$LogPath,
+    [string]$ZipPath
 )
 $ErrorActionPreference = 'Continue'
 function Log($text) {
@@ -441,6 +492,14 @@ if (-not (Test-Path $ExePath)) {
 }
 Log "اجرای دوبارهٔ برنامه"
 Start-Process -FilePath $ExePath
+# نصب تمام شد؛ فایل دانلودی و بستهٔ بازشده روی دیسک کاربر نمی‌ماند.
+Log "پاک کردن فایل دانلودی و بستهٔ نصب"
+if ($SetupDir -and (Test-Path $SetupDir)) {
+    Remove-Item -LiteralPath $SetupDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+if ($ZipPath -and (Test-Path $ZipPath)) {
+    Remove-Item -LiteralPath $ZipPath -Force -ErrorAction SilentlyContinue
+}
 exit 0
 """
 
@@ -473,6 +532,8 @@ def prepare_update(zip_path: Path, version: Any, app_pid: Optional[int] = None,
         "exe": target / "AmirHesab.exe",
         "install_dir": target,
         "app_pid": int(app_pid if app_pid is not None else os.getpid()),
+        "zip": str(Path(zip_path)),
+        "work": str(work),
     }
 
 
@@ -495,6 +556,7 @@ def launch_helper(prepared: Dict[str, Any]) -> subprocess.Popen:
         "-SetupDir", str(prepared["setup_dir"]),
         "-ExePath", str(prepared["exe"]),
         "-LogPath", str(prepared["log"]),
+        "-ZipPath", str(prepared.get("zip") or ""),
     ]
     flags = 0
     if hasattr(subprocess, "DETACHED_PROCESS"):

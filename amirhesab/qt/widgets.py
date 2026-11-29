@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Iterable, List, Optional, Sequence, Callable
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Callable
 
 from PySide6.QtCore import Qt, QTimer, QDate
 from PySide6.QtGui import QFont
@@ -254,6 +254,21 @@ def muted(text: str = "") -> QLabel:
     return lab
 
 
+def field_label(text: str) -> QLabel:
+    """برچسبِ یک فیلد فرم، با فاصله از کادر خودش و از کادر کنارش.
+
+    قبلاً برچسب‌ها بدون حاشیه کنار کادرها می‌نشستند و در ردیف شلوغ فاکتور
+    («کالا / تعداد / قیمت») معلوم نبود هر عدد مال کدام کادر است؛ فاصلهٔ افقی
+    اینجا و در QLabel#fieldLabel (style.py) تضمین می‌شود.
+    """
+    lab = QLabel(text)
+    lab.setObjectName("fieldLabel")
+    lab.setWordWrap(False)
+    lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+    lab.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Preferred)
+    return lab
+
+
 def row(*widgets, stretch: int = -1) -> QWidget:
     """یک ردیف افقی راست‌به‌چپ از ویجت‌ها."""
     host = QWidget()
@@ -373,7 +388,13 @@ class PartyPicker(QComboBox):
 
 
 class ProductPicker(QComboBox):
-    """انتخاب کالا: تایپ بخشی از نام، فهرست کالاهای مشابه باز می‌شود."""
+    """انتخاب کالا با تایپ هر بخشی از نام — از اول، وسط یا آخر.
+
+    فهرست کالاها یک‌بار پر می‌شود و فیلترِ تایپ را ``QCompleter`` با
+    ``MatchContains`` انجام می‌دهد. قبلاً فهرست با هر کلید از نو ساخته می‌شد؛
+    پاک‌شدن مدل در میانهٔ تایپ بازشوی پیشنهادها را می‌بست و کالایی که نامش را
+    از وسط می‌نوشتیم پیدا نمی‌شد.
+    """
 
     def __init__(self, parent=None, store=None, on_pick=None):
         super().__init__(parent)
@@ -384,50 +405,91 @@ class ProductPicker(QComboBox):
         self.setLayoutDirection(Qt.RightToLeft)
         self.setMinimumWidth(field_width("name"))
         self.setMaximumWidth(FIELD_MAX["name"])
-        self._fill("")
+        self.reload(keep=False)
         completer = QCompleter(self.model(), self)
         completer.setCaseSensitivity(Qt.CaseInsensitive)
+        # MatchContains: «کابل» باید «شارژر کابل تایپ سی» را هم پیدا کند.
         completer.setFilterMode(Qt.MatchContains)
         completer.setCompletionMode(QCompleter.PopupCompletion)
-        completer.setMaxVisibleItems(12)
+        completer.setMaxVisibleItems(14)
         self.setCompleter(completer)
-        self.editTextChanged.connect(self._fill)
+        self.editTextChanged.connect(self._complete)
 
-    def _fill(self, text: str) -> None:
-        from ..core.ptext import normalize, search_hay
+    def _fill(self, text: str = "") -> None:
+        """همهٔ کالاهای فعال را در فهرست می‌گذارد و متن کاربر را برمی‌گرداند."""
         self.blockSignals(True)
-        current = self.currentText()
         self.clear()
-        needle = normalize(str(text or "").strip())
         if self.store is not None:
             try:
                 products = [p for p in self.store.products() if not p.get("archived")]
             except Exception:
                 products = []
-            shown = 0
             for product in products:
-                if needle:
-                    hay = search_hay(" ".join(str(product.get(key) or "")
-                                              for key in ("name", "brand", "category")))
-                    if needle not in hay:
-                        continue
                 self.addItem(str(product["name"]), int(product["id"]))
-                shown += 1
-                if shown >= 25:
-                    break
-        self.setEditText(current if (self.hasFocus() or text) else "")
+        self.setCurrentIndex(-1)
+        self.setEditText(str(text or ""))
         self.blockSignals(False)
 
+    def _complete(self, text: str) -> None:
+        """با هر کلید، فهرست کالاهای هم‌خوان را باز نگه می‌دارد."""
+        completer = self.completer()
+        if completer is None:
+            return
+        completer.setCompletionPrefix(str(text or ""))
+        if str(text or "").strip() and completer.completionCount():
+            completer.complete()
+        else:
+            popup = completer.popup()
+            if popup is not None:
+                popup.hide()
+
     def reload(self, keep: bool = True) -> None:
-        self._fill("")
-        if not keep:
-            self.setEditText("")
+        self._fill(self.currentText() if keep else "")
 
     def text(self) -> str:
         return self.currentText().strip()
 
     def set_name(self, name: str) -> None:
         self.setEditText(str(name or ""))
+
+    def _search(self, limit: int = 40) -> List[Dict[str, Any]]:
+        name = self.text()
+        if not name or self.store is None:
+            return []
+        try:
+            return list(self.store.search(name, limit=limit))
+        except Exception:
+            return []
+
+    def match_names(self, limit: int = 6) -> List[str]:
+        """نام کالاهای هم‌خوان با متن فعلی (برای پیام «چند کالا پیدا شد»)."""
+        names = []
+        for item in self._search(limit):
+            name = str((item.get("product") or {}).get("name") or "")
+            if name:
+                names.append(name)
+        return names
+
+    def resolve(self):
+        """(کالا، تعداد گزینه‌های هم‌خوان) برای متن فعلی.
+
+        اگر متن دقیقاً نام یک کالا باشد همان را برمی‌گرداند؛ وگرنه اگر فقط یک
+        کالا با آن بخش از نام هم‌خوان باشد همان را، و اگر چند کالا هم‌خوان باشند
+        ``(None, n)`` تا صفحه از کاربر بخواهد از فهرست انتخاب کند.
+        """
+        name = self.text()
+        if not name or self.store is None:
+            return None, 0
+        try:
+            exact = self.store.find_product(name)
+        except Exception:
+            exact = None
+        if exact:
+            return exact, 1
+        found = self._search(40)
+        if len(found) == 1:
+            return found[0]["product"], 1
+        return None, len(found)
 
     def picked(self):
         """کالای مطابق متن فعلی (یا None اگر کالای تازه است)."""
@@ -438,6 +500,24 @@ class ProductPicker(QComboBox):
             return self.store.find_product(name)
         except Exception:
             return None
+
+
+def enable_combo_search(combo: QComboBox) -> QComboBox:
+    """فهرست کشوییِ کالا را قابل‌تایپ می‌کند تا هر بخشی از نام پیدا شود.
+
+    برای فهرست‌های ساده‌ای است که خودِ صفحه فهرست را از قبل پر کرده
+    (انتقال بین انبارها و واحدهای فرعی) و فقط جست‌وجوی وسطِ نام را کم دارد.
+    """
+    combo.setEditable(True)
+    combo.setInsertPolicy(QComboBox.NoInsert)
+    combo.setLayoutDirection(Qt.RightToLeft)
+    completer = QCompleter(combo.model(), combo)
+    completer.setCaseSensitivity(Qt.CaseInsensitive)
+    completer.setFilterMode(Qt.MatchContains)
+    completer.setCompletionMode(QCompleter.PopupCompletion)
+    completer.setMaxVisibleItems(14)
+    combo.setCompleter(completer)
+    return combo
 
 
 class MoneyEntry(QLineEdit):
