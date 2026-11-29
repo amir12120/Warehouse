@@ -230,19 +230,36 @@ class StartupAndUpdateTest(unittest.TestCase):
             self.assertFalse(Path(prepared["log"]).exists())
             updater.launch_helper(prepared)
             self.assertTrue(Path(prepared["log"]).exists(), "اسکریپت کمکی اجرا نشد")
+            # ویندوز بلافاصله بعد از ساخت فایل، مدتی آن را برای خواندن قفل
+            # می‌کند؛ پس هم منتظر محتوا می‌مانیم و هم قفل کوتاه را تحمل می‌کنیم.
+            def _read_text(path, seconds):
+                stop = _time.time() + seconds
+                while True:
+                    try:
+                        return path.read_text(encoding="utf-8-sig")
+                    except (PermissionError, FileNotFoundError):
+                        if _time.time() >= stop:
+                            raise
+                        _time.sleep(0.2)
+
             deadline = _time.time() + 120
-            while _time.time() < deadline and not marker.exists():
-                _time.sleep(0.25)
-            self.assertTrue(marker.exists(), "نصب‌کنندهٔ بی‌صدا اجرا نشد")
-            self.assertEqual(marker.read_text(encoding="utf-8-sig").strip(),
-                             "silent=True")
+            marker_text = ""
+            while _time.time() < deadline and marker_text.strip() != "silent=True":
+                try:
+                    marker_text = _read_text(marker, 5)
+                except (PermissionError, FileNotFoundError):
+                    marker_text = ""
+                if marker_text.strip() != "silent=True":
+                    _time.sleep(0.25)
+            self.assertEqual(marker_text.strip(), "silent=True",
+                             "نصب‌کنندهٔ بی‌صدا اجرا نشد")
             log_path = Path(prepared["log"])
-            log_text = log_path.read_text(encoding="utf-8-sig")
+            log_text = _read_text(log_path, 30)
             self.assertIn("اجرای نصب‌کنندهٔ بی‌صدا", log_text)
             # خط "کد خروج" کمی بعد از پایان نصب‌کننده نوشته می‌شود.
             deadline = _time.time() + 60
             while _time.time() < deadline:
-                log_text = log_path.read_text(encoding="utf-8-sig")
+                log_text = _read_text(log_path, 10)
                 if "تمام شد" in log_text:
                     break
                 _time.sleep(0.25)
