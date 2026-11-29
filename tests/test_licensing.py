@@ -238,9 +238,33 @@ class LicenseToolTest(unittest.TestCase):
         self.assertEqual(payload["m"], licensing.ANY_MACHINE)
         licensing.verify_license(text, machine="33" * 16)
 
+    def test_days_become_the_expiry_date_counted_from_today(self):
+        text, payload = license_tool._issue_text("", "", "30", self.key_file, True)
+        expected = (date.today() + __import__("datetime").timedelta(days=30)).isoformat()
+        self.assertEqual(payload["d"], date.today().isoformat())
+        self.assertEqual(payload["x"], expected)
+        # هنوز معتبر است، ولی روز بعد از تاریخ پایان رد می‌شود.
+        licensing.verify_license(text, machine="33" * 16)
+        last_day = date.fromisoformat(expected)
+        licensing.verify_license(text, machine="33" * 16, today=last_day)
+        with self.assertRaises(licensing.LicenseError):
+            licensing.verify_license(text, machine="33" * 16,
+                                     today=last_day + __import__("datetime").timedelta(days=1))
+
+    def test_zero_or_empty_days_means_no_expiry(self):
+        for days in ("", "0", 0, None):
+            text, payload = license_tool._issue_text("", "", days, self.key_file, True)
+            self.assertEqual(payload["x"], "")
+            licensing.verify_license(text, machine="33" * 16)
+
+    def test_days_must_be_a_whole_number(self):
+        for days in ("-5", "abc", "3.5", str(license_tool.MAX_DAYS + 1)):
+            with self.assertRaises(SystemExit):
+                license_tool.days_to_expiry(days)
+
     def test_issue_without_request_or_any_is_refused(self):
         args = __import__("argparse").Namespace(
-            request="", customer="", expires="", key=str(self.key_file), any=False)
+            request="", customer="", days="", key=str(self.key_file), any=False)
         with self.assertRaises(SystemExit):
             license_tool.command_issue(args)
 
@@ -255,6 +279,20 @@ class LicenseToolTest(unittest.TestCase):
         self.assertIsNotNone(match, printed)
         payload = licensing.verify_license(match.group(0), machine="44" * 16)
         self.assertEqual(payload["m"], licensing.ANY_MACHINE)
+
+    def test_new_mode_asks_for_days_and_prints_the_date(self):
+        output = io.StringIO()
+        # بدون کد درخواست، نام مشتری پرسیده نمی‌شود: پرسش دوم همان تعداد روز است.
+        with mock.patch("builtins.input", side_effect=["", "90"]), \
+                redirect_stdout(output):
+            self.assertEqual(license_tool.command_new(None), 0)
+        printed = output.getvalue()
+        self.assertIn("Days: 90 days", printed)
+        match = self._LICENSE_RE.search(printed)
+        self.assertIsNotNone(match, printed)
+        payload = licensing.verify_license(match.group(0), machine="44" * 16)
+        self.assertEqual(payload["x"],
+                         (date.today() + __import__("datetime").timedelta(days=90)).isoformat())
 
 
 class LicenseStorageTest(unittest.TestCase):

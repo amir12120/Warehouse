@@ -10,7 +10,8 @@ The private key is never in the repository or in the installed app. This tool:
 
     python tools/license_tool.py issue --request <request code> --customer "shop name"
         Prints a signed license for the customer's request code.
-        Optional: ``--expires 2027-12-31`` (ISO date) for a time-limited license.
+        Optional: ``--days 365`` for a license that stays active that many days
+        starting today (empty or 0 = never expires).
 
     python tools/license_tool.py issue --any
         Creates a free key: no request code, no customer name, works on any
@@ -35,6 +36,7 @@ import os
 import secrets
 import subprocess
 import sys
+from datetime import date, timedelta
 from pathlib import Path
 
 try:                                   # the Windows console may be cp1252
@@ -50,6 +52,8 @@ from amirhesab.core import licensing  # noqa: E402
 
 DEFAULT_KEY_FILE = ROOT / "build" / "license-private-key.json"
 EXPONENT = 65537
+# بیشترین تعداد روزی که می‌توان برای یک کلید گذاشت (۱۰۰ سال).
+MAX_DAYS = 36500
 
 
 # ------------------------------------------------------------------ key pair
@@ -150,7 +154,40 @@ def command_keygen(args) -> int:
     return 0
 
 
-def _issue_text(request: str, customer: str, expires: str, key_path: Path,
+def days_to_expiry(days) -> str:
+    """Turn a number of days into the ISO expiry date counted from today.
+
+    Empty or 0 means “no expiry date”. The signed license keeps only this date,
+    so the customer's app can check it offline and nobody can extend it.
+    """
+    text = str("" if days is None else days).strip()
+    if not text or text == "0":
+        return ""
+    try:
+        count = int(text)
+    except ValueError:
+        raise SystemExit("Days must be a whole number, like 365 "
+                         "(empty or 0 = never expires).")
+    if count < 0:
+        raise SystemExit("Days must be zero or more (empty or 0 = never expires).")
+    if count > MAX_DAYS:
+        raise SystemExit(f"Days must be at most {MAX_DAYS}.")
+    return (date.today() + timedelta(days=count)).isoformat()
+
+
+def _validity_line(payload: dict) -> str:
+    """One line with the issue date, the day count and the expiry date."""
+    issued = str(payload.get("d") or "")
+    expires = str(payload.get("x") or "")
+    try:
+        count = (date.fromisoformat(expires) - date.fromisoformat(issued)).days
+        days = f"{count} days"
+    except ValueError:
+        days = "no limit"
+    return f"Issued: {issued or '-'}   Days: {days}   Expires: {expires or 'never'}"
+
+
+def _issue_text(request: str, customer: str, days, key_path: Path,
                 any_machine: bool = False):
     """Build the license text and return (text, payload) for printing/copying."""
     key = load_key(key_path)
@@ -158,16 +195,11 @@ def _issue_text(request: str, customer: str, expires: str, key_path: Path,
         machine = licensing.ANY_MACHINE
     else:
         machine = licensing.parse_request_code(request)
-    expires = str(expires or "").strip()
-    if expires:
-        try:
-            _parse_date(expires)
-        except ValueError:
-            raise SystemExit("Expiry date must look like 2027-03-20 (ISO, year-month-day).")
+    expires = days_to_expiry(days)
     text = licensing.make_license(machine, int(key["n"], 16), int(key["d"], 16),
                                  customer=customer or "", expires=expires)
     payload = licensing.verify_license(
-        text, machine=machine, today=None if not expires else _parse_date(expires))
+        text, machine=machine, today=_parse_date(expires) if expires else None)
     return text, payload
 
 
@@ -186,7 +218,7 @@ def _report(text: str, payload: dict) -> None:
     print(f"License for: {payload.get('c') or '-'}  (id: {payload['i']})")
     if payload.get("m") == licensing.ANY_MACHINE:
         print("Free key: no request code and no customer name; works on any computer.")
-    print(f"Issued: {payload['d']}   Expires: {payload['x'] or 'never'}")
+    print(_validity_line(payload))
     print("\nLicense text (send this to the customer):\n")
     print(text)
     print("\nThis key is single use: it is consumed when the first new version is")
@@ -200,7 +232,7 @@ def command_issue(args) -> int:
     request = str(getattr(args, "request", "") or "").strip()
     if not any_machine and not request:
         raise SystemExit("A request code is required: pass --request, or --any for a free key.")
-    text, payload = _issue_text(request, args.customer or "", args.expires,
+    text, payload = _issue_text(request, args.customer or "", args.days,
                                 Path(args.key), any_machine)
     _report(text, payload)
     return 0
@@ -215,9 +247,9 @@ def command_new(_args) -> int:
     customer = ""
     if not any_machine:
         customer = input("2) Customer or shop name (optional, empty = unnamed): ").strip()
-    expires = input("3) Expiry date like 2027-12-31 (empty = never): ").strip()
+    days = input("3) Days the key stays active, like 365 (empty or 0 = never): ").strip()
     print()
-    text, payload = _issue_text(request, customer, expires, DEFAULT_KEY_FILE,
+    text, payload = _issue_text(request, customer, days, DEFAULT_KEY_FILE,
                                 any_machine)
     _report(text, payload)
     return 0
@@ -238,7 +270,7 @@ def command_verify(args) -> int:
     print("Valid.")
     print(f"Customer: {payload.get('c') or '-'}")
     print(f"Machine: {'any computer (free key)' if payload.get('m') == licensing.ANY_MACHINE else 'this computer'}")
-    print(f"Issued: {payload.get('d')}   Expires: {payload.get('x') or 'never'}")
+    print(_validity_line(payload))
     return 0
 
 
@@ -262,7 +294,9 @@ def main(argv=None) -> int:
     issue.add_argument("--any", action="store_true",
                        help="free key: no request code, works on any computer")
     issue.add_argument("--customer", default="", help="customer/shop name (optional)")
-    issue.add_argument("--expires", default="", help="expiry date, ISO (YYYY-MM-DD)")
+    issue.add_argument("--days", default="",
+                       help="days the key stays active from today "
+                            "(empty or 0 = never expires)")
     issue.add_argument("--key", default=str(DEFAULT_KEY_FILE))
     issue.set_defaults(handler=command_issue)
 
