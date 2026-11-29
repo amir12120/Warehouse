@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import re
 import shutil
 import sys
@@ -21,9 +22,82 @@ sys.path.insert(0, str(ROOT / "tests"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 from amirhesab.core import licensing, updater  # noqa: E402
-from license_fixture import (TEST_KEY_D, TEST_KEY_N, activate_test_license,  # noqa: E402
-                             make_test_license, restore_data_dir, stop_patches)
+from license_fixture import (TEST_KEY_D, TEST_KEY_E, TEST_KEY_N,  # noqa: E402
+                             activate_test_license, make_test_license,
+                             restore_data_dir, stop_patches)
 import license_tool  # noqa: E402
+
+
+class InstallerLicenseCommandTest(unittest.TestCase):
+    """فرمان‌های لایسنس که نصب‌کننده با exe برنامه صدا می‌زند."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="amirhesab-liccli-"))
+        self.previous = os.environ.get("AMIRHESAB_DATA_DIR")
+        # پوشهٔ دادهٔ خالی: هیچ لایسنسی از قبل نیست و کلید عمومی آزمایشی است.
+        os.environ["AMIRHESAB_DATA_DIR"] = str(self.tmp)
+        self.patches = [mock.patch.object(licensing, "PUBLIC_KEY_N", TEST_KEY_N),
+                        mock.patch.object(licensing, "PUBLIC_KEY_E", TEST_KEY_E)]
+        for patch in self.patches:
+            patch.start()
+        self.out = self.tmp / "out.txt"
+        self.env = mock.patch.dict(os.environ,
+                                   {"AMIRHESAB_OUTPUT_FILE": str(self.out)})
+        self.env.start()
+        self.addCleanup(self.env.stop)
+
+    def tearDown(self):
+        stop_patches(self.patches)
+        restore_data_dir(self.previous)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _run(self, action, value=""):
+        import main
+        return main.run_license_command(action, value)
+
+    def _text(self):
+        return self.out.read_text(encoding="utf-8") if self.out.exists() else ""
+
+    def test_request_code_is_printed_and_exits_zero(self):
+        self.assertEqual(self._run("request-code"), 0)
+        self.assertIn("-", self._text().strip())
+
+    def test_a_valid_key_is_activated_and_status_turns_active(self):
+        self.assertEqual(self._run("status"), 2)          # هنوز لایسنس نیست
+        self.assertEqual(self._run("activate", make_test_license(customer="فروشگاه")), 0)
+        self.assertIn("License activated", self._text())
+        self.assertEqual(self._run("status"), 0)
+        self.assertTrue(licensing.status()["active"])
+
+    def test_a_broken_key_is_rejected_with_code_2(self):
+        self.assertEqual(self._run("activate", "AHES1.not-a-key.nope"), 2)
+        self.assertIn("License key was rejected", self._text())
+        self.assertFalse(licensing.status()["active"])
+
+
+class InstallerLicensePromptTest(unittest.TestCase):
+    """نصب‌کننده هنگام نصب، کد لایسنس می‌خواهد."""
+
+    def setUp(self):
+        self.text = (ROOT / "installer" / "install.ps1").read_text(encoding="utf-8")
+
+    def test_the_installer_asks_for_a_key_before_touching_the_files(self):
+        self.assertIn("A license key is required to install this program.", self.text)
+        self.assertIn("--request-code", self.text)
+        self.assertIn("--activate-license", self.text)
+        self.assertIn("--license-status", self.text)
+        self.assertLess(
+            self.text.index("A license key is required to install this program."),
+            self.text.index("Copying program files to:"))
+
+    def test_the_install_stops_without_a_valid_key(self):
+        self.assertIn("Installation stopped: a valid license key is required.", self.text)
+        self.assertIn("param([switch]$Silent, [string]$LicenseKey = '')", self.text)
+
+    def test_silent_updates_do_not_ask_again(self):
+        # به‌روزرسانی از داخل برنامه لایسنس را خودش بررسی و مصرف کرده است.
+        self.assertIn("if ($Silent) {", self.text)
+        self.assertIn("$licenseOk = $true", self.text)
 
 
 class MachineIdentityTest(unittest.TestCase):

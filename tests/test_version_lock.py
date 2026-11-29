@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -84,6 +85,76 @@ class VersionLockTest(unittest.TestCase):
         self.assertEqual(versionlock.parse_version("v1.18.1"), (1, 18, 1))
         self.assertEqual(versionlock.parse_version("1.18"), (1, 18, 0))
         self.assertEqual(versionlock.parse_version(""), (0, 0, 0))
+
+
+class UpdateGraceTest(unittest.TestCase):
+    """مهلت نسخهٔ قدیمی: حداکثر دو هفته پس از انتشار نسخهٔ تازه."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="wh-grace-"))
+        patcher = mock.patch.dict(os.environ, {"AMIRHESAB_DATA_DIR": str(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.addCleanup(lambda: shutil.rmtree(self.tmp, ignore_errors=True))
+        self.now = datetime(2026, 11, 29, 12, 0)
+
+    def test_release_starts_a_two_week_window(self):
+        state = versionlock.note_release("1.19.0", "2026-11-29T08:00:00Z",
+                                         now=self.now)
+        self.assertFalse(state["expired"])
+        self.assertEqual(state["grace_days"], 14)
+        self.assertEqual(state["days_left"], 14)
+        self.assertEqual(versionlock.update_required(now=self.now), {})
+        self.assertEqual(versionlock.watch_path().parent, self.tmp)
+
+    def test_after_two_weeks_the_old_version_is_refused(self):
+        versionlock.note_release("1.19.0", "2026-11-29T08:00:00Z", now=self.now)
+        later = self.now + timedelta(days=14, minutes=1)
+        state = versionlock.update_required(now=later)
+        self.assertTrue(state.get("expired"))
+        self.assertEqual(state.get("version"), "1.19.0")
+
+    def test_an_old_release_blocks_on_the_first_run(self):
+        state = versionlock.note_release("1.19.0", "2026-11-01T08:00:00Z",
+                                         now=self.now)
+        self.assertTrue(state["expired"])
+        self.assertTrue(versionlock.update_required(now=self.now))
+
+    def test_without_a_release_date_the_clock_starts_at_first_sighting(self):
+        versionlock.note_release("1.19.0", "", now=self.now)
+        after_13 = versionlock.note_release(
+            "1.19.0", "", now=self.now + timedelta(days=13))
+        self.assertFalse(after_13["expired"])
+        self.assertEqual(after_13["days_left"], 1)
+        self.assertTrue(versionlock.watch_info(
+            now=self.now + timedelta(days=15))["expired"])
+
+    def test_the_deadline_never_restarts_at_every_start(self):
+        versionlock.note_release("1.19.0", "", now=self.now)
+        first = json.loads(versionlock.watch_path().read_text(encoding="utf-8"))
+        versionlock.note_release("1.19.0", "", now=self.now + timedelta(days=10))
+        again = json.loads(versionlock.watch_path().read_text(encoding="utf-8"))
+        self.assertEqual(first["first_seen"], again["first_seen"])
+
+    def test_the_same_or_an_older_version_never_blocks(self):
+        state = versionlock.note_release(VERSION, "2026-01-01T00:00:00Z", now=self.now)
+        self.assertFalse(state["expired"])
+        self.assertEqual(versionlock.update_required(now=self.now), {})
+
+    def test_grace_can_be_shortened_by_environment(self):
+        with mock.patch.dict(os.environ, {versionlock.GRACE_ENV: "0"}):
+            state = versionlock.note_release("1.19.0", "2026-11-29T08:00:00Z",
+                                             now=self.now)
+        self.assertTrue(state["expired"])
+
+    def test_startup_and_settings_both_apply_the_deadline(self):
+        startup = (ROOT / "amirhesab" / "qt" / "update_prompt.py").read_text(
+            encoding="utf-8")
+        settings = (ROOT / "amirhesab" / "qt" / "tab_settings.py").read_text(
+            encoding="utf-8")
+        self.assertIn("versionlock.update_required()", startup)
+        self.assertIn("versionlock.note_release(", startup)
+        self.assertIn("versionlock.note_release(", settings)
 
 
 class DataFileGuardTest(unittest.TestCase):

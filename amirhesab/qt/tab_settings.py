@@ -462,7 +462,27 @@ class SettingsTab(QWidget):
             self.update_label.setText(
                 f"نسخهٔ تازه پیدا شد: {latest_version} (نسخهٔ فعلی: {VERSION})")
             notes = updater.install_notes(latest.get("notes") or "", 600)
-            self.update_notes.setText(notes or "برای دیدن توضیحات، صفحهٔ انتشار را باز کن.")
+            # مهلت نسخهٔ فعلی هم اینجا ثبت می‌شود تا همان تاریخی که خودکار
+            # شمرده می‌شود، با عدد نمایش‌داده‌شده یکی باشد.
+            try:
+                from ..core import versionlock
+                deadline = versionlock.note_release(
+                    latest["version"], str(latest.get("published_at") or ""))
+            except Exception:  # noqa: BLE001
+                deadline = {}
+            from .update_prompt import fa_date
+            if deadline.get("expired"):
+                self.update_notes.setText(
+                    f"مهلت استفاده از نسخهٔ {VERSION} تمام شده است (نسخهٔ تازه از "
+                    f"{fa_date(deadline.get('started_at'))} منتشر شده). برنامه بدون "
+                    "نصب این نسخه باز نمی‌شود.")
+            elif deadline.get("deadline"):
+                self.update_notes.setText(
+                    (notes or "برای دیدن توضیحات، صفحهٔ انتشار را باز کن.")
+                    + f"\n\nتا {fa_date(deadline.get('deadline'))} "
+                    f"({deadline.get('days_left')} روز) با این نسخه می‌توانید کار کنید.")
+            else:
+                self.update_notes.setText(notes or "برای دیدن توضیحات، صفحهٔ انتشار را باز کن.")
             self.install_btn.setEnabled(True)
         else:
             self.update_label.setText(f"برنامه به‌روز است: {VERSION}")

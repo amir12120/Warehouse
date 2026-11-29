@@ -57,27 +57,28 @@ class StartupAndUpdateTest(unittest.TestCase):
         QMessageBox.warning = self._warn
         self.app.store.close()
 
-    # ------------------------------------------------------------ تمام‌صفحه
-    def test_run_opens_the_window_full_screen(self):
+    # ------------------------------------------- بزرگ‌شده (نه تمام‌صفحهٔ بی‌قاب)
+    def test_run_opens_the_window_maximized(self):
         calls = {}
-
-        def fake_full_screen():
-            calls["full"] = True
 
         original_exec = self.app.app.exec
         self.app._start_hidden = False          # حالت اجرای واقعی کاربر
-        self.app.root.showFullScreen = fake_full_screen
+        self.app.root.showFullScreen = lambda *a, **k: calls.setdefault("full", True)
+        self.app.root.showMaximized = lambda *a, **k: calls.setdefault("max", True)
         self.app.app.exec = lambda *a, **k: 0
         try:
             self.app.run()
         finally:
             self.app.app.exec = original_exec
-        self.assertTrue(calls.get("full"), "پنجرهٔ اصلی باید تمام‌صفحه باز شود")
+        # تمام‌صفحهٔ بدون قاب، دکمه‌های کوچک‌کردن/بستن ویندوز را پنهان می‌کرد.
+        self.assertFalse(calls.get("full", False),
+                         "پنجره نباید بی‌قاب و تمام‌صفحه باز شود")
+        self.assertTrue(calls.get("max"), "پنجرهٔ اصلی باید بزرگ‌شده باز شود")
 
     def test_hidden_startup_is_kept_for_self_tests(self):
         calls = {}
         original_exec = self.app.app.exec
-        self.app.root.showFullScreen = lambda *a, **k: calls.setdefault("full", True)
+        self.app.root.showMaximized = lambda *a, **k: calls.setdefault("max", True)
         self.app.root.show = lambda *a, **k: calls.setdefault("plain", True)
         self.app.app.exec = lambda *a, **k: 0
         try:
@@ -85,7 +86,7 @@ class StartupAndUpdateTest(unittest.TestCase):
         finally:
             self.app.app.exec = original_exec
         self.assertTrue(calls.get("plain"))
-        self.assertFalse(calls.get("full", False))
+        self.assertFalse(calls.get("max", False))
 
     # -------------------------------------------------- گفت‌وگوی به‌روزرسانی
     def test_update_dialog_requires_license_when_inactive(self):
@@ -103,6 +104,18 @@ class StartupAndUpdateTest(unittest.TestCase):
         dialog.accept()
         self.assertTrue(dialog.install)
         self.assertEqual(dialog.license_text, "AHES1.payload.signature")
+
+    def test_update_dialog_marks_an_expired_version(self):
+        from amirhesab.qt.update_prompt import StartupUpdateDialog
+
+        dialog = StartupUpdateDialog(
+            None, {"version": (1, 19, 0), "notes": ""},
+            {"active": True, "request_code": "AAAA-BBBB"},
+            {"expired": True, "grace_days": 14, "days_left": 0,
+             "started_at": "2026-11-29T08:00", "deadline": "2026-12-13T08:00"})
+        self.addCleanup(dialog.deleteLater)
+        self.assertTrue(dialog.expired)
+        self.assertFalse(dialog.install)
 
     def test_update_dialog_needs_no_new_key_when_license_is_active(self):
         from amirhesab.qt.update_prompt import StartupUpdateDialog

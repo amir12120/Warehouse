@@ -12,6 +12,9 @@
     python main.py --set-pin 0000     گذاشتن رمز ورود روی یک عدد دلخواه (بازیابی رمز فراموش‌شده)
     python main.py --version          نمایش نسخهٔ برنامه و نسخهٔ ساختار اطلاعات
     python main.py --check-update     بررسی وجود نسخهٔ جدید در گیت‌هاب (بدون نصب)
+    python main.py --request-code     چاپ کد درخواست این رایانه (برای گرفتن لایسنس)
+    python main.py --activate-license KEY   ثبت کد لایسنس روی همین رایانه
+    python main.py --license-status   وضعیت لایسنس (کد خروج ۰ یعنی فعال)
 
 نکته: در نسخهٔ بسته‌بندی‌شده (exe) پنجرهٔ کنسول وجود ندارد؛ پس گزارش آزمون
 خودکار در فایل مقصد متغیر محیطی AMIRHESAB_SELFTEST_REPORT نوشته می‌شود.
@@ -87,7 +90,9 @@ def _parse_args(argv):
     options = {"data_dir": None, "selftest": False, "selftest_core": False,
                "selftest_qt": False,
                "data_info": False, "upgrade_data": False, "version": False,
-               "reset_pin": False, "set_pin": None, "check_update": False}
+               "reset_pin": False, "set_pin": None, "check_update": False,
+               "request_code": False, "license_status": False,
+               "activate_license": None}
     for index, arg in enumerate(argv):
         if arg == "--selftest-core":
             options["selftest_core"] = True
@@ -109,11 +114,58 @@ def _parse_args(argv):
             options["version"] = True
         elif arg == "--check-update":
             options["check_update"] = True
+        elif arg == "--request-code":
+            options["request_code"] = True
+        elif arg == "--license-status":
+            options["license_status"] = True
+        elif arg == "--activate-license" and index + 1 < len(argv):
+            options["activate_license"] = argv[index + 1]
+        elif arg.startswith("--activate-license="):
+            options["activate_license"] = arg.split("=", 1)[1]
         elif arg == "--data-dir" and index + 1 < len(argv):
             options["data_dir"] = argv[index + 1]
         elif arg.startswith("--data-dir="):
             options["data_dir"] = arg.split("=", 1)[1]
     return options
+
+
+def run_license_command(action: str, value: str = "") -> int:
+    """فرمان‌های لایسنس برای نصب‌کننده؛ پنجرهٔ برنامه باز نمی‌شود.
+
+    ``request-code`` کد درخواست همین رایانه را چاپ می‌کند، ``activate`` کد را
+    بررسی و در پوشهٔ دادهٔ ویندوز ذخیره می‌کند و ``status`` وضعیت را می‌گوید.
+    کد خروج ۰ یعنی موفق/فعال و ۲ یعنی کد نامعتبر یا لایسنس غیرفعال.
+    """
+    from amirhesab.core import licensing
+
+    try:
+        if action == "request-code":
+            _emit(licensing.request_code())
+            return 0
+        if action == "activate":
+            payload = licensing.activate(value)
+            line = "License activated"
+            customer = str(payload.get("c") or "")
+            if customer:
+                line += f" — {customer}"
+            expires = str(payload.get("x") or "")
+            line += f" — valid until {expires}" if expires else " — no expiry date"
+            _emit(line)
+            return 0
+        if action == "status":
+            state = licensing.status()
+            _emit(state.get("message") or "")
+            return 0 if state.get("active") else 2
+    except licensing.LicenseError as exc:
+        # پیام اصلی را همان برنامه می‌سازد (فارسی)؛ سرخط انگلیسی هم برای کنسول
+        # ویندوزهای غیرفارسی می‌آید.
+        _emit("License key was rejected: " + str(exc))
+        return 2
+    except Exception as exc:              # noqa: BLE001 - نصب‌کننده باید دلیل را ببیند
+        _emit(f"License check failed: {exc}")
+        return 2
+    _emit(f"Unknown license command: {action}")
+    return 2
 
 
 def _data_problem_message(exc) -> tuple[str, str]:
@@ -1422,6 +1474,12 @@ def main(argv=None) -> int:
         from amirhesab.core.db import SCHEMA_VERSION
         _emit(f"AmirHesab {VERSION} — نسخهٔ ساختار اطلاعات: {SCHEMA_VERSION}")
         return 0
+    if options["request_code"]:
+        return run_license_command("request-code")
+    if options["activate_license"] is not None:
+        return run_license_command("activate", options["activate_license"])
+    if options["license_status"]:
+        return run_license_command("status")
     if options["data_info"]:
         from amirhesab.core.db import data_info_text
         _emit(data_info_text())

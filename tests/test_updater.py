@@ -307,10 +307,14 @@ class InstallerTest(unittest.TestCase):
     def test_silent_installer_has_no_blocking_prompt(self):
         path = Path(__file__).resolve().parents[1] / "installer" / "install.ps1"
         text = path.read_text(encoding="utf-8-sig")
-        self.assertIn("param([switch]$Silent)", text)
+        self.assertIn("param([switch]$Silent", text)
         self.assertIn("-Silent", text)
-        # تنها Read-Host های باقی‌مانده باید داخل شرط «غیر بی‌صدا» باشند
-        self.assertLessEqual(text.count("Read-Host"), 2)
+        # در مسیر بی‌صدا (به‌روزرسانی از داخل برنامه) هیچ پرسشی نباید باشد:
+        # پرسش‌های لایسنس و «باز کردن برنامه» فقط در شاخهٔ غیر بی‌صدا هستند.
+        silent_at = text.index("if ($Silent) {")
+        license_else = text.index("} else {", silent_at)
+        self.assertNotIn("Read-Host", text[silent_at:license_else])
+        self.assertLess(license_else, text.index("Read-Host '   License key"))
         self.assertIn("if (-not $Silent) { Read-Host", text)
         self.assertTrue(text.rstrip().endswith("exit 0"))
 

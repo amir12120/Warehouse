@@ -4,7 +4,9 @@
 # -Silent : برای به‌روزرسانی از داخل برنامه. هیچ سؤالی نمی‌پرسد، برنامه را
 #           خودکار اجرا نمی‌کند و در پایان کد خروج ۰ (موفق) یا ۱ (ناموفق) می‌دهد.
 #           به‌روزرسان پس از پایان، خودش برنامه را دوباره باز می‌کند.
-param([switch]$Silent)
+# -LicenseKey KEY : کد لایسنس برای نصب بدون پرسش (اختیاری؛ در حالت -Silent
+#                  اگر داده شود بررسی و ثبت می‌شود).
+param([switch]$Silent, [string]$LicenseKey = '')
 
 $ErrorActionPreference = 'Stop'
 try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }
@@ -236,6 +238,98 @@ if (-not (Test-Prerequisites)) {
     # install.cmd خودش پس از کد خروج غیرصفر با pause می‌ایستد؛ در حالت
     # بی‌صدا (به‌روزرسان داخلی) هم هیچ پرسشی نباید پیش بیاید.
     exit 1
+}
+Write-Host ''
+
+# ---------------------------------------------------------------- license key
+# نصب تازه بدون کد لایسنس معتبر انجام نمی‌شود. بررسی امضا و وابستگی کد به همین
+# رایانه فقط در خود برنامه پیاده شده است؛ پس نصب‌کننده همان exe داخل بسته را با
+# فرمان‌های لایسنس صدا می‌زند (پنجرهٔ برنامه باز نمی‌شود).
+# در حالت -Silent (به‌روزرسانی از داخل برنامه) لایسنس قبلاً در خود برنامه بررسی
+# و مصرف شده است، پس دوباره پرسیده نمی‌شود.
+$appExe = Join-Path $Source 'AmirHesab.exe'
+
+function Invoke-AppLicense([string[]]$Arguments) {
+    $outFile = Join-Path ([System.IO.Path]::GetTempPath()) `
+        ("ah-license-" + [guid]::NewGuid().ToString('N') + ".txt")
+    $previous = $env:AMIRHESAB_OUTPUT_FILE
+    $code = 2
+    try {
+        # پنجره‌ای‌بودن exe باعث می‌شود نوشتن در کنسول ممکن نباشد؛ نتیجه در
+        # همین فایل نوشته می‌شود و کد خروج هم بررسی می‌گردد.
+        $env:AMIRHESAB_OUTPUT_FILE = $outFile
+        $process = Start-Process -FilePath $appExe -ArgumentList $Arguments `
+            -Wait -PassThru -WindowStyle Hidden
+        $code = $process.ExitCode
+    } catch {
+        $code = 2
+    } finally {
+        if ($null -eq $previous) {
+            Remove-Item Env:\AMIRHESAB_OUTPUT_FILE -ErrorAction SilentlyContinue
+        } else {
+            $env:AMIRHESAB_OUTPUT_FILE = $previous
+        }
+    }
+    $text = ''
+    if (Test-Path $outFile) {
+        try { $text = (Get-Content -Raw -Encoding UTF8 $outFile).Trim() } catch { $text = '' }
+        Remove-Item $outFile -Force -ErrorAction SilentlyContinue
+    }
+    return [pscustomobject]@{ Code = $code; Text = $text }
+}
+
+$licenseOk = $false
+if ($Silent) {
+    if ($LicenseKey) {
+        $result = Invoke-AppLicense @('--activate-license', $LicenseKey.Trim())
+        if ($result.Code -ne 0) {
+            Write-Host "   [X] $($result.Text)" -ForegroundColor Red
+            Write-Host 'Update stopped: the license key is not valid for this computer.' -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "   [OK] $($result.Text)" -ForegroundColor Green
+    }
+    $licenseOk = $true
+} else {
+    Write-Host ''
+    $state = Invoke-AppLicense @('--license-status')
+    $hadLicense = ($state.Code -eq 0)
+    if ($hadLicense) {
+        Write-Step "License: $($state.Text)"
+        Write-Host '   Press Enter to keep this license, or paste a new license key.' -ForegroundColor Yellow
+    } else {
+        Write-Step 'A license key is required to install this program.'
+        $codeInfo = Invoke-AppLicense @('--request-code')
+        Write-Host '   Request code for this computer:' -ForegroundColor Yellow
+        Write-Host "   $($codeInfo.Text)" -ForegroundColor White
+        Write-Host '   Send this code to the seller, then paste the license key below.' -ForegroundColor Yellow
+        Write-Host '   Example: AHES1.payload.signature' -ForegroundColor DarkGray
+    }
+    for ($attempt = 1; $attempt -le 3; $attempt++) {
+        if ($hadLicense) {
+            $entered = Read-Host '   License key (Enter = keep current license)'
+        } else {
+            $entered = Read-Host '   License key'
+        }
+        if (-not $entered) {
+            if ($hadLicense) { $licenseOk = $true; break }
+            Write-Host '   A license key is required; ask the seller for a key.' -ForegroundColor Red
+            continue
+        }
+        $result = Invoke-AppLicense @('--activate-license', $entered.Trim())
+        if ($result.Code -eq 0) {
+            $licenseOk = $true
+            Write-Host "   [OK] $($result.Text)" -ForegroundColor Green
+            break
+        }
+        Write-Host "   [X] $($result.Text)" -ForegroundColor Red
+    }
+    if (-not $licenseOk) {
+        Write-Host ''
+        Write-Host 'Installation stopped: a valid license key is required.' -ForegroundColor Red
+        Write-Host 'Nothing on this computer was changed.' -ForegroundColor Yellow
+        exit 1
+    }
 }
 Write-Host ''
 
