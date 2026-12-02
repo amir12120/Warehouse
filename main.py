@@ -135,8 +135,15 @@ def run_license_command(action: str, value: str = "") -> int:
     ``request-code`` کد درخواست همین رایانه را چاپ می‌کند، ``activate`` کد را
     بررسی و در پوشهٔ دادهٔ ویندوز ذخیره می‌کند و ``status`` وضعیت را می‌گوید.
     کد خروج ۰ یعنی موفق/فعال و ۲ یعنی کد نامعتبر یا لایسنس غیرفعال.
+
+    نسخهٔ دمو هیچ لایسنسی نمی‌پذیرد؛ تنها راه ادامه، نصب نسخهٔ اصلی است.
     """
-    from amirhesab.core import licensing
+    from amirhesab.core import edition, licensing
+
+    if edition.is_demo():
+        _emit("Demo edition: license keys are not accepted here. "
+              "Install the full version to keep using the program.")
+        return 2
 
     try:
         if action == "request-code":
@@ -208,6 +215,35 @@ def _report_problem(exc) -> None:
         _emit(f"{title}\n{message}")
 
 
+def _report_demo_locked(state) -> None:
+    """پیام پایان مهلت آزمایشی و بستن برنامه (نسخهٔ دمو)."""
+    from amirhesab.core import edition
+
+    title = "مهلت نسخهٔ آزمایشی تمام شد"
+    message = edition.lock_message(state)
+    try:
+        log_dir = os.path.join(os.environ.get("LOCALAPPDATA", "."), "AmirHesab")
+        os.makedirs(log_dir, exist_ok=True)
+        with open(os.path.join(log_dir, "error.log"), "a", encoding="utf-8") as fh:
+            fh.write(f"[{title}] last_day={state.get('last_day')}\n")
+    except Exception:
+        pass
+    try:
+        from PySide6.QtWidgets import QApplication, QMessageBox
+        from PySide6.QtCore import Qt
+
+        app = QApplication.instance() or QApplication([])
+        box = QMessageBox(QMessageBox.Critical, title, message, QMessageBox.Ok)
+        box.setLayoutDirection(Qt.RightToLeft)
+        box.exec()
+    except Exception:
+        try:
+            import tkinter.messagebox as mb
+            mb.showerror(title, message)
+        except Exception:
+            _emit(f"{title}\n{message}")
+
+
 def _report_old_version(exc) -> None:
     """پیام روشن وقتی نسخهٔ در حال اجرا از نسخهٔ نصب‌شده روی رایانه قدیمی‌تر است."""
     title = "نسخهٔ قدیمی"
@@ -257,6 +293,16 @@ def run_app(data_dir: str | None = None) -> int:
         single_instance.release(lock)
         _report_old_version(exc)
         return 3
+
+    # نسخهٔ دمو: مهلت آزمایشی از اولین اجرا روی همین ویندوز شمرده می‌شود.
+    # پس از پایان مهلت، هیچ صفحه‌ای باز نمی‌شود (نه فقط بعضی امکانات).
+    from amirhesab.core import edition
+    if edition.is_demo():
+        state = edition.ensure_started()
+        if state["locked"]:
+            single_instance.release(lock)
+            _report_demo_locked(state)
+            return 4
 
     # دروازهٔ ورود: نام کاربری و رمز (یا ساخت مدیر اصلی در اولین اجرا).
     try:
@@ -1374,17 +1420,26 @@ def run_selftest_qt() -> int:
                and "تاریخ چاپ" in statement_html)
         reports_tab = app.tabs["reports"]
         _check("صفحهٔ گزارش‌ها جدول‌ها را فشرده نمی‌کند",
-               reports_tab.months_tree.minimumHeight() >= 200
-               and reports_tab.turn_tree.minimumHeight() >= 150)
+               reports_tab.months_tree.minimumHeight() >= 150
+               and reports_tab.expense_tree.minimumHeight() >= 200
+               and reports_tab.docs_tree.minimumHeight() >= 200)
         series = store.daily_profit_series(14)
         _check("سری سود روزانه ۱۴ روز است", len(series) == 14)
         _check("سود خالص = سود + خدمات − هزینه",
                all(int(item["net_profit"]) == int(item["profit"]) +
                    int(item["service"]) - int(item["expense"]) for item in series))
         reports = app.tabs["reports"]
-        reports.range_combo.setCurrentIndex(0)
-        reports.refresh_range()
-        _check("نمودار و جدول بازهٔ گزارش ساخته شد", len(reports.range_series) == 14)
+        _check("گزارش دوره با بازهٔ تاریخ ساخته شد",
+               bool(reports.report.get("from_iso")) and bool(reports.report.get("to_iso")))
+        modes_ok = True
+        try:
+            for index in range(reports.mode_combo.count()):
+                reports.mode_combo.setCurrentIndex(index)
+            for index in range(reports.gran_combo.count()):
+                reports.gran_combo.setCurrentIndex(index)
+        except Exception:
+            modes_ok = False
+        _check("نمودار گزارش در همهٔ حالت‌ها رسم شد", modes_ok)
 
         # --- همهٔ پنجره‌های گفت‌وگو ساخته می‌شوند
         from amirhesab.qt import dialogs as dialog_module

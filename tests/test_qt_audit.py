@@ -229,9 +229,8 @@ class QtWalkthroughTest(unittest.TestCase):
             app.select_tab("reports")
             reports = app.tabs["reports"]
             reports.refresh()
-            reports.export_sales()
-            reports.export_cash()
-            reports.export_turnover()
+            # خروجی تازهٔ گزارش‌ها: جمع‌های دوره + سرفصل هزینه‌ها + فهرست اسناد
+            reports.export_csv()
             app.select_tab("till")
             app.tabs["till"].export_csv()
             app.select_tab("parties")

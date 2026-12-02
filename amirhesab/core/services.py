@@ -4510,6 +4510,231 @@ class Store:
             " ORDER BY i.gdate DESC, l.id DESC LIMIT ?", (jy, jm, int(limit)))
         return [dict(r) for r in rows]
 
+    # -------------------------------------------------- گزارش بازهٔ دلخواه
+    def year_bounds_iso(self, jy: int) -> tuple:
+        """(اولین روز، آخرین روز) یک سال شمسی به تاریخ میلادی ISO."""
+        jy = int(jy)
+        last = jalali.month_length(jy, 12)
+        return (jalali.gregorian_str_of(jy, 1, 1),
+                jalali.gregorian_str_of(jy, 12, last))
+
+    def period_report(self, from_iso: str, to_iso: str) -> Dict[str, Any]:
+        """گزارش کامل یک بازهٔ دلخواه (هر دو سر شامل).
+
+        خروجی یک بستهٔ آمادهٔ نمایش/چاپ است: جمع‌های مالی، هزینه‌ها و خدمات به
+        تفکیک سرفصل با ریز اقلام، فروش به تفکیک کالا، ماه‌های دوره، نمودار روزانه
+        و فهرست اسناد. مبنای تاریخ، ``gdate`` (میلادی ISO) است تا بازه‌هایی که
+        از چند سال شمسی می‌گذرند هم دقیق باشند.
+        """
+        from datetime import timedelta
+
+        start = jalali.parse_g(from_iso)
+        end = jalali.parse_g(to_iso)
+        if end < start:
+            start, end = end, start
+        start_iso, end_iso = start.isoformat(), end.isoformat()
+        span = (end - start).days + 1
+
+        def _nums(row) -> Dict[str, int]:
+            return {key: int(value or 0) for key, value in dict(row).items()} if row else {}
+
+        invoices: Dict[str, Dict[str, int]] = {"sell": {}, "buy": {}}
+        for row in self.db.query(
+                "SELECT kind, COUNT(*) AS n, COALESCE(SUM(total),0) AS total,"
+                " COALESCE(SUM(total_cost),0) AS cost,"
+                " COALESCE(SUM(profit),0) AS profit,"
+                " COALESCE(SUM(discount),0) AS discount,"
+                " COALESCE(SUM(paid),0) AS paid"
+                " FROM invoices WHERE gdate>=? AND gdate<=? GROUP BY kind",
+                (start_iso, end_iso)):
+            values = dict(row)
+            kind = str(values.pop("kind"))
+            invoices[kind] = _nums(values)
+        sale = invoices.get("sell", {})
+        buy = invoices.get("buy", {})
+        returns = _nums(self.db.one(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total,"
+            " COALESCE(SUM(profit),0) AS profit FROM returns"
+            " WHERE kind='sell_return' AND gdate>=? AND gdate<=?",
+            (start_iso, end_iso)))
+        buy_returns = _nums(self.db.one(
+            "SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS total FROM returns"
+            " WHERE kind='buy_return' AND gdate>=? AND gdate<=?",
+            (start_iso, end_iso)))
+        cash = _nums(self.db.one(
+            "SELECT COALESCE(SUM(CASE WHEN kind='service' THEN 1 END),0) AS service_count,"
+            " COALESCE(SUM(CASE WHEN kind='service' THEN amount END),0) AS service_total,"
+            " COALESCE(SUM(CASE WHEN kind='expense' THEN 1 END),0) AS expense_count,"
+            " COALESCE(SUM(CASE WHEN kind='expense' THEN amount END),0) AS expense_total"
+            " FROM cash_entries WHERE gdate>=? AND gdate<=?", (start_iso, end_iso)))
+
+        def _breakdown(kind: str) -> List[Dict[str, Any]]:
+            """جمع هر سرفصل (قبض، اجاره، اقلام مصرفی، …) از بزرگ به کوچک."""
+            rows = []
+            for row in self.db.query(
+                    "SELECT TRIM(category) AS category, COUNT(*) AS n,"
+                    " COALESCE(SUM(amount),0) AS amount FROM cash_entries"
+                    " WHERE kind=? AND gdate>=? AND gdate<=?"
+                    " GROUP BY TRIM(category) ORDER BY amount DESC, category",
+                    (kind, start_iso, end_iso)):
+                rows.append({"category": str(row["category"] or ""),
+                             "count": int(row["n"] or 0),
+                             "amount": int(row["amount"] or 0)})
+            return rows
+
+        def _items(kind: str) -> List[Dict[str, Any]]:
+            return [dict(row) for row in self.db.query(
+                "SELECT id, gdate, jdate, title, TRIM(category) AS category,"
+                " amount, party, note FROM cash_entries"
+                " WHERE kind=? AND gdate>=? AND gdate<=? ORDER BY gdate, id",
+                (kind, start_iso, end_iso))]
+
+        # نمودار روزانه؛ برای بازه‌های خیلی بلند به ماه جمع می‌شود تا خوانا بماند.
+        series = []
+        if span <= 400:
+            series = self.daily_profit_series(span, end_iso=end_iso)
+
+        buckets: Dict[tuple, Dict[str, Any]] = {}
+        empty_bucket = {"sell_total": 0, "sell_count": 0, "buy_total": 0,
+                        "profit": 0, "service": 0, "expense": 0,
+                        "return_total": 0, "return_profit": 0}
+        for row in self.db.query(
+                "SELECT jyear, jmonth,"
+                " COALESCE(SUM(CASE WHEN kind='sell' THEN total END),0) AS sell_total,"
+                " COALESCE(SUM(CASE WHEN kind='sell' THEN profit END),0) AS profit,"
+                " COALESCE(SUM(CASE WHEN kind='sell' THEN 1 END),0) AS sell_count,"
+                " COALESCE(SUM(CASE WHEN kind='buy' THEN total END),0) AS buy_total"
+                " FROM invoices WHERE gdate>=? AND gdate<=? GROUP BY jyear, jmonth",
+                (start_iso, end_iso)):
+            key = (int(row["jyear"]), int(row["jmonth"]))
+            slot = dict(empty_bucket)
+            slot.update({name: int(row[name] or 0) for name in
+                         ("sell_total", "profit", "sell_count", "buy_total")})
+            buckets[key] = slot
+        for row in self.db.query(
+                "SELECT jyear, jmonth,"
+                " COALESCE(SUM(total),0) AS return_total,"
+                " COALESCE(SUM(profit),0) AS return_profit FROM returns"
+                " WHERE kind='sell_return' AND gdate>=? AND gdate<=?"
+                " GROUP BY jyear, jmonth", (start_iso, end_iso)):
+            key = (int(row["jyear"]), int(row["jmonth"]))
+            slot = buckets.setdefault(key, dict(empty_bucket))
+            slot["return_total"] += int(row["return_total"] or 0)
+            slot["return_profit"] += int(row["return_profit"] or 0)
+        for row in self.db.query(
+                "SELECT jyear, jmonth,"
+                " COALESCE(SUM(CASE WHEN kind='service' THEN amount END),0) AS service,"
+                " COALESCE(SUM(CASE WHEN kind='expense' THEN amount END),0) AS expense"
+                " FROM cash_entries WHERE gdate>=? AND gdate<=? GROUP BY jyear, jmonth",
+                (start_iso, end_iso)):
+            key = (int(row["jyear"]), int(row["jmonth"]))
+            slot = buckets.setdefault(key, dict(empty_bucket))
+            slot["service"] += int(row["service"] or 0)
+            slot["expense"] += int(row["expense"] or 0)
+        months = []
+        for key in sorted(buckets):
+            slot = buckets[key]
+            slot["jyear"], slot["jmonth"] = key
+            slot["profit"] += int(slot.get("return_profit") or 0)
+            slot["net_profit"] = (int(slot["profit"]) + int(slot["service"])
+                                  - int(slot["expense"]))
+            slot["label"] = jalali.ym_label(key[0], key[1])
+            months.append(slot)
+
+        # فروش به تفکیک کالا (با کسر برگشت از فروش همان کالا)
+        products: Dict[int, Dict[str, Any]] = {}
+        for row in self.db.query(
+                "SELECT p.id AS product_id, p.name AS name, SUM(l.qty) AS qty,"
+                " SUM(l.total) AS sell_total, SUM(l.unit_cost * l.qty) AS cost,"
+                " SUM(l.profit) AS profit"
+                " FROM invoice_lines l JOIN invoices i ON i.id=l.invoice_id"
+                " JOIN products p ON p.id=l.product_id"
+                " WHERE i.kind='sell' AND i.gdate>=? AND i.gdate<=?"
+                " GROUP BY p.id, p.name", (start_iso, end_iso)):
+            products[int(row["product_id"])] = {
+                "product_id": int(row["product_id"]), "name": str(row["name"] or ""),
+                "qty": int(row["qty"] or 0), "sell_total": int(row["sell_total"] or 0),
+                "cost": int(row["cost"] or 0), "profit": int(row["profit"] or 0)}
+        for row in self.db.query(
+                "SELECT p.id AS product_id, p.name AS name, -SUM(l.qty) AS qty,"
+                " -SUM(l.total) AS sell_total, -SUM(l.unit_cost * l.qty) AS cost,"
+                " SUM(l.profit) AS profit"
+                " FROM return_lines l JOIN returns r ON r.id=l.return_id"
+                " JOIN products p ON p.id=l.product_id"
+                " WHERE r.kind='sell_return' AND r.gdate>=? AND r.gdate<=?"
+                " GROUP BY p.id, p.name", (start_iso, end_iso)):
+            key = int(row["product_id"])
+            slot = products.setdefault(key, {
+                "product_id": key, "name": str(row["name"] or ""), "qty": 0,
+                "sell_total": 0, "cost": 0, "profit": 0})
+            for name in ("qty", "sell_total", "cost", "profit"):
+                slot[name] += int(row[name] or 0)
+        product_rows = sorted(products.values(), key=lambda item: -int(item["profit"]))
+
+        # فهرست اسناد دوره: فاکتورها و خدمات/هزینه‌ها
+        documents: List[Dict[str, Any]] = []
+        for row in self.db.query(
+                "SELECT id, kind, gdate, jdate, party, invoice_no, total, profit"
+                " FROM invoices WHERE gdate>=? AND gdate<=?", (start_iso, end_iso)):
+            is_sell = str(row["kind"]) == "sell"
+            documents.append({
+                "id": int(row["id"]), "gdate": str(row["gdate"]),
+                "jdate": str(row["jdate"]), "kind": str(row["kind"]),
+                "kind_label": "فروش" if is_sell else "خرید",
+                "title": (("فاکتور " + str(row["invoice_no"] or "")).strip()
+                          if str(row["invoice_no"] or "").strip() else
+                          ("فاکتور فروش" if is_sell else "فاکتور خرید")),
+                "party": str(row["party"] or ""),
+                "amount": int(row["total"] or 0),
+                "profit": int(row["profit"] or 0) if is_sell else 0,
+            })
+        for row in self.db.query(
+                "SELECT id, kind, gdate, jdate, title, TRIM(category) AS category,"
+                " amount, party FROM cash_entries WHERE gdate>=? AND gdate<=?",
+                (start_iso, end_iso)):
+            documents.append({
+                "id": int(row["id"]), "gdate": str(row["gdate"]),
+                "jdate": str(row["jdate"]), "kind": str(row["kind"]),
+                "kind_label": "خدمت" if str(row["kind"]) == "service" else "هزینه",
+                "title": str(row["title"] or ""),
+                "category": str(row["category"] or ""),
+                "party": str(row["party"] or ""),
+                "amount": int(row["amount"] or 0), "profit": 0,
+            })
+        documents.sort(key=lambda item: (item["gdate"], item["id"]), reverse=True)
+
+        sell_total = int(sale.get("total", 0))
+        sell_cost = int(sale.get("cost", 0))
+        return_total = int(returns.get("total", 0))
+        gross_profit = int(sale.get("profit", 0)) + int(returns.get("profit", 0))
+        service_total = int(cash.get("service_total", 0))
+        expense_total = int(cash.get("expense_total", 0))
+        first_j = jalali.to_jalali(start)
+        last_j = jalali.to_jalali(end)
+        from_text = jalali.format_j(*first_j)
+        to_text = jalali.format_j(*last_j)
+        return {
+            "from_iso": start_iso, "to_iso": end_iso,
+            "from_jdate": from_text, "to_jdate": to_text,
+            "days": span,
+            "label": f"از {from_text} تا {to_text}",
+            "sell_total": sell_total, "sell_cost": sell_cost, "sell_count": int(sale.get("n", 0)),
+            "sell_profit": int(sale.get("profit", 0)),
+            "buy_total": int(buy.get("total", 0)), "buy_count": int(buy.get("n", 0)),
+            "buy_return_total": int(buy_returns.get("total", 0)),
+            "return_total": return_total, "return_count": int(returns.get("n", 0)),
+            "return_profit": int(returns.get("profit", 0)),
+            "service_total": service_total, "service_count": int(cash.get("service_count", 0)),
+            "expense_total": expense_total, "expense_count": int(cash.get("expense_count", 0)),
+            "gross_profit": gross_profit,
+            "net_sales": sell_total - return_total,
+            "net_profit": gross_profit + service_total - expense_total,
+            "expenses": _breakdown("expense"), "expense_items": _items("expense"),
+            "services": _breakdown("service"), "service_items": _items("service"),
+            "series": series, "months": months, "products": product_rows,
+            "documents": documents,
+        }
+
     def months_summary(self, jy: Optional[int] = None) -> List[Dict[str, Any]]:
         sql = ("SELECT jyear, jmonth,"
                " COALESCE(SUM(CASE WHEN kind='buy' THEN total END),0) AS buy_total,"

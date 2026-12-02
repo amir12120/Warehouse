@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
 
 from .. import APP_NAME, VERSION
 from ..core import db as db_module
-from ..core import licensing, security, updater
+from ..core import edition, licensing, security, updater
 from ..core.services import StoreError
 from .dialogs import UserFormDialog
 from .widgets import (card, confirm, danger_btn, error, fill_table, fit_field, info,
@@ -443,6 +443,12 @@ class SettingsTab(QWidget):
 
     # ---------------------------------------------------------- به‌روزرسانی
     def check_update(self) -> None:
+        if edition.is_demo():
+            warn(self, "نسخهٔ آزمایشی",
+                 "نسخهٔ آزمایشی خودکار به‌روزرسانی نمی‌شود. برای ادامهٔ کار، "
+                 "نسخهٔ اصلی را از فروشنده بگیرید و نصب کنید؛ اطلاعات این نسخه "
+                 "پاک نمی‌شود.")
+            return
         if not self._refresh_license():
             warn(self, "لایسنس لازم است",
                  "برای بررسی و دریافت نسخهٔ جدید، اول کد لایسنس این رایانه را ثبت کنید.")
@@ -489,6 +495,11 @@ class SettingsTab(QWidget):
             self.update_notes.setText("نسخهٔ جدیدتری برای نصب نیست.")
 
     def install_update(self) -> None:
+        if edition.is_demo():
+            warn(self, "نسخهٔ آزمایشی",
+                 "نصب نسخهٔ جدید از داخل نسخهٔ آزمایشی انجام نمی‌شود؛ نسخهٔ اصلی "
+                 "را جداگانه نصب کنید.")
+            return
         state = licensing.status()
         if not state["active"]:
             warn(self, "لایسنس لازم است", state["message"])

@@ -11,6 +11,9 @@ dist/
 build/release-log.txt
 AmirHesab_gui.spec
 
+# نشانهٔ ساخت نسخهٔ آزمایشی (فقط در بیلد دمو نوشته و بلافاصله پاک می‌شود)
+amirhesab/core/_edition_build.py
+
 # خروجی ابزارهای توسعه (بررسی چیدمان و پیش‌نمایش چاپ)
 build/layout-check/
 build/print-check/

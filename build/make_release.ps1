@@ -77,6 +77,11 @@ if ($SkipGuiSelftest) {
     if ($LASTEXITCODE -ne 0) { Fail 'آزمون رابط کاربری رد شد؛ ساخت متوقف شد.' }
 }
 
+# نشانهٔ ساخت نسخهٔ آزمایشی اگر از اجرای ناموفق قبلی مانده باشد، پاک می‌شود؛
+# وگرنه بستهٔ اصلی هم دمو ساخته می‌شد.
+$editionMarker = Join-Path $root 'amirhesab\core\_edition_build.py'
+if (Test-Path $editionMarker) { Remove-Item $editionMarker -Force }
+
 Write-Host '۵/۸ ساخت فایل اجرایی (exe)...' -ForegroundColor Cyan
 & $python -m PyInstaller --noconfirm --clean --distpath dist --workpath build\work build\AmirHesab.spec
 if ($LASTEXITCODE -ne 0) { Fail 'ساخت exe ناموفق بود.' }
@@ -156,3 +161,48 @@ Write-Host ''
 Write-Host "✅ بستهٔ نصب نسخهٔ $version آماده شد: $zip ($size مگابایت)" -ForegroundColor Green
 Write-Host '   نصب اول: پوشهٔ فشرده را باز کنید و روی install.cmd دوبار کلیک کنید.' -ForegroundColor Green
 Write-Host '   به‌روزرسانی نسخهٔ قبلی: همان install.cmd را اجرا کنید؛ اطلاعات حفظ می‌شود.' -ForegroundColor Green
+
+# ---------------------------------------------------------------- نسخهٔ دمو
+# همان کد، با یک نشانهٔ ساخت داخل exe (``_edition_build.py``) که فقط برای
+# همین بیلد نوشته می‌شود و بلافاصله پاک می‌گردد. پس پاک‌کردن فایل‌های کنار
+# برنامه، نسخهٔ آزمایشی را به نسخهٔ اصلی تبدیل نمی‌کند.
+Write-Host ''
+Write-Host 'ساخت بستهٔ نسخهٔ آزمایشی (۷ روز)...' -ForegroundColor Cyan
+try {
+    [System.IO.File]::WriteAllText($editionMarker,
+        "# -*- coding: utf-8 -*-`n# نشانهٔ ساخت نسخهٔ آزمایشی - خودکار تولید می‌شود`nEDITION = 'demo'`nTRIAL_DAYS = 7`n",
+        (New-Object System.Text.UTF8Encoding($false)))
+    & $python -m PyInstaller --noconfirm --clean --distpath dist --workpath build\work build\AmirHesab.spec
+    if ($LASTEXITCODE -ne 0) { Fail 'ساخت exe نسخهٔ آزمایشی ناموفق بود.' }
+} finally {
+    if (Test-Path $editionMarker) { Remove-Item $editionMarker -Force }
+}
+
+$demoRelease = Join-Path $root "dist\AmirHesab-Demo-Setup-$version"
+if (Test-Path $demoRelease) { Remove-Item $demoRelease -Recurse -Force }
+New-Item -ItemType Directory -Path (Join-Path $demoRelease 'app') | Out-Null
+Copy-Item -Path (Join-Path $root 'dist\AmirHesab\*') -Destination (Join-Path $demoRelease 'app') -Recurse -Force
+Copy-Utf8Bom (Join-Path $root 'installer\reset_pin.ps1') (Join-Path $demoRelease 'reset_pin.ps1')
+Copy-Utf8Bom (Join-Path $root 'installer\README-دمو.txt') (Join-Path $demoRelease 'README-دمو.txt')
+Copy-Item (Join-Path $root 'installer\INSTALL.txt') $demoRelease -Force
+Copy-Item (Join-Path $root 'installer\install.cmd') $demoRelease -Force
+Copy-Item (Join-Path $root 'installer\uninstall.cmd') $demoRelease -Force
+Copy-Item (Join-Path $root 'installer\بازنشانی-رمز.cmd') $demoRelease -Force
+
+# نصب‌کننده و حذف‌کنندهٔ همین بسته «دمو» و با شمارهٔ نسخهٔ همین انتشار نوشته می‌شوند.
+$installerText = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'installer\install.ps1')
+$installerText = [regex]::Replace($installerText, "\`$Version = '[0-9]+\.[0-9]+\.[0-9]+'", "`$Version = '$version'")
+$installerText = [regex]::Replace($installerText, "\`$Edition = 'full'", "`$Edition = 'demo'")
+[System.IO.File]::WriteAllText((Join-Path $demoRelease 'install.ps1'), $installerText,
+                               (New-Object System.Text.UTF8Encoding($true)))
+$uninstallerText = Get-Content -Raw -Encoding UTF8 (Join-Path $root 'installer\uninstall.ps1')
+$uninstallerText = [regex]::Replace($uninstallerText, "\`$Edition = 'full'", "`$Edition = 'demo'")
+[System.IO.File]::WriteAllText((Join-Path $demoRelease 'uninstall.ps1'), $uninstallerText,
+                               (New-Object System.Text.UTF8Encoding($true)))
+
+$demoZip = Join-Path $root "dist\AmirHesab-Demo-Setup-$version-win-x64.zip"
+if (Test-Path $demoZip) { Remove-Item $demoZip -Force }
+Compress-Archive -Path (Join-Path $demoRelease '*') -DestinationPath $demoZip -Force
+$demoSize = [math]::Round((Get-Item $demoZip).Length / 1MB, 1)
+Write-Host "✅ بستهٔ نسخهٔ آزمایشی آماده شد: $demoZip ($demoSize مگابایت)" -ForegroundColor Green
+Write-Host '   نصب دمو بدون کد لایسنس است و مهلتش از اولین اجرا ۷ روز می‌شود.' -ForegroundColor Green

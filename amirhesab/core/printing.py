@@ -673,6 +673,176 @@ def print_inventory(products: List[Dict[str, Any]], fmt,
     _open_html(inventory_html(products, fmt, store, paper), "inventory_list.html")
 
 
+def _report_rows_html(rows: List[tuple], cls: str = "") -> str:
+    """جدول دوستونی «عنوان/مبلغ» برای خلاصهٔ گزارش."""
+    body = "".join(f"<tr><td>{_safe(label)}</td><td class='num'>{value}</td></tr>"
+                   for label, value in rows)
+    return f"<table class='{cls}'><tbody>{body}</tbody></table>"
+
+
+def _report_categories_html(title: str, rows: List[Dict[str, Any]], label: str,
+                            total: int, fmt) -> str:
+    """جدول سرفصل‌ها (قبض، اجاره، اقلام مصرفی، …) با جمع کل زیرش."""
+    if not rows:
+        return ""
+    body = "".join(
+        "<tr>"
+        f"<td>{_safe(row.get('category') or 'دسته‌بندی‌نشده')}</td>"
+        f"<td class='num'>{_safe(fmt.qty(row.get('count') or 0))}</td>"
+        f"<td class='num'>{_money(fmt, row.get('amount') or 0)}</td>"
+        "</tr>" for row in rows)
+    return (f"<h2>{_safe(title)}</h2>"
+            "<table><thead><tr><th>سرفصل</th><th>تعداد</th><th>مبلغ</th></tr></thead>"
+            f"<tbody>{body}</tbody>"
+            "<tfoot><tr><th>جمع کل</th>"
+            f"<th class='num'>{_safe(fmt.qty(sum(int(r.get('count') or 0) for r in rows)))}</th>"
+            f"<th class='num'>{_money_t(fmt, total)}</th></tr></tfoot></table>"
+            f"<p class='muted'>جمع کل {_safe(label)} در این دوره: {_money_t(fmt, total)}</p>")
+
+
+def report_html(report: Dict[str, Any], fmt, store=None, detailed: bool = False,
+                paper: Optional[str] = None) -> str:
+    """برگهٔ چاپی گزارش دوره.
+
+    ``detailed=False``: خلاصهٔ یک‌صفحه‌ای (جمع‌های مالی + سرفصل هزینه‌ها).
+    ``detailed=True``: همان خلاصه به‌همراه ماه‌های دوره، ریز اقلام هر سرفصل،
+    خدمات، فروش به تفکیک کالا، فروش روزانه و فهرست اسناد.
+    """
+    paper = _paper_for(store, paper)
+    value = int(report.get("net_profit") or 0)
+    summary_rows = [
+        ("فروش کالا", _money_t(fmt, report.get("sell_total") or 0)),
+        ("برگشت از فروش", _money_t(fmt, report.get("return_total") or 0)),
+        ("فروش خالص", _money_t(fmt, report.get("net_sales") or 0)),
+        ("بهای تمام‌شدهٔ کالای فروش‌رفته", _money_t(fmt, report.get("sell_cost") or 0)),
+        ("سود ناخالص کالا", _money_t(fmt, report.get("gross_profit") or 0)),
+        ("درآمد خدمات", _money_t(fmt, report.get("service_total") or 0)),
+        ("جمع هزینه‌ها", _money_t(fmt, report.get("expense_total") or 0)),
+        ("سود خالص دوره", _money_t(fmt, value)),
+    ]
+    head = (f"<h2>خلاصهٔ مالی دوره</h2>"
+            f"<p class='muted'>{_safe(report.get('label') or '')} "
+            f"({_safe(fmt.qty(report.get('days') or 0))} روز) • "
+            f"{_safe(fmt.qty(report.get('sell_count') or 0))} فاکتور فروش • "
+            f"{_safe(fmt.qty(report.get('expense_count') or 0))} هزینه ثبت‌شده</p>"
+            + _report_rows_html(summary_rows, "totals"))
+    parts = [head,
+             _report_categories_html("هزینه‌ها به تفکیک سرفصل", report.get("expenses") or [],
+                                     "هزینه", int(report.get("expense_total") or 0), fmt),
+             _report_categories_html("درآمد خدمات به تفکیک سرفصل", report.get("services") or [],
+                                     "درآمد خدمات", int(report.get("service_total") or 0), fmt)]
+    if detailed:
+        months = report.get("months") or []
+        if months:
+            rows = "".join(
+                "<tr>"
+                f"<td>{_safe(item.get('label') or '')}</td>"
+                f"<td class='num'>{_money(fmt, item.get('sell_total') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, item.get('profit') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, item.get('service') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, item.get('expense') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, item.get('net_profit') or 0)}</td>"
+                "</tr>" for item in months)
+            parts.append(
+                "<h2>ماه‌های دوره</h2>"
+                "<table><thead><tr><th>ماه</th><th>فروش کالا</th><th>سود کالا</th>"
+                "<th>خدمات</th><th>هزینه</th><th>سود خالص</th></tr></thead>"
+                f"<tbody>{rows}</tbody></table>")
+
+        # ریز اقلام هر سرفصل هزینه: «اجاره مغازه» چه چیزهایی و چه مبلغی
+        items = report.get("expense_items") or []
+        grouped: Dict[str, List[Dict[str, Any]]] = {}
+        for item in items:
+            grouped.setdefault(str(item.get("category") or ""), []).append(item)
+        if grouped:
+            parts.append("<h2>ریز هزینه‌ها بر اساس سرفصل</h2>")
+            for category, entries in grouped.items():
+                body = "".join(
+                    "<tr>"
+                    f"<td class='num'>{_safe(fmt.date(str(entry.get('jdate') or '')))}"
+                    "</td>"
+                    f"<td>{_safe(entry.get('title') or '')}"
+                    f"{' — ' + _safe(entry.get('party')) if entry.get('party') else ''}"
+                    "</td>"
+                    f"<td class='num'>{_money(fmt, entry.get('amount') or 0)}</td></tr>"
+                    for entry in entries)
+                total = sum(int(entry.get("amount") or 0) for entry in entries)
+                parts.append(
+                    f"<h3>سرفصل: {_safe(category or 'دسته‌بندی‌نشده')}</h3>"
+                    "<table><thead><tr><th>تاریخ</th><th>شرح</th><th>مبلغ</th></tr></thead>"
+                    f"<tbody>{body}</tbody><tfoot><tr><th>جمع این سرفصل</th><th></th>"
+                    f"<th class='num'>{_money_t(fmt, total)}</th></tr></tfoot></table>")
+
+        products = report.get("products") or []
+        if products:
+            body = "".join(
+                "<tr>"
+                f"<td>{_safe(item.get('name') or '')}</td>"
+                f"<td class='num'>{_safe(fmt.qty(item.get('qty') or 0))}</td>"
+                f"<td class='num'>{_money(fmt, item.get('sell_total') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, item.get('cost') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, item.get('profit') or 0)}</td></tr>"
+                for item in products)
+            parts.append(
+                "<h2>فروش به تفکیک کالا</h2>"
+                "<table><thead><tr><th>کالا</th><th>تعداد</th><th>جمع فروش</th>"
+                "<th>بهای تمام‌شده</th><th>سود</th></tr></thead>"
+                f"<tbody>{body}</tbody></table>")
+
+        series = report.get("series") or []
+        if series:
+            body = "".join(
+                "<tr>"
+                f"<td class='num'>{_safe(fmt.date(str(day.get('jdate') or '')))}</td>"
+                f"<td class='num'>{_money(fmt, day.get('sell_total') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, day.get('profit') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, day.get('service') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, day.get('expense') or 0)}</td>"
+                f"<td class='num'>{_money(fmt, day.get('net_profit') or 0)}</td></tr>"
+                for day in series)
+            parts.append(
+                "<h2>فروش و سود روزانه</h2>"
+                "<table><thead><tr><th>تاریخ</th><th>فروش</th><th>سود کالا</th>"
+                "<th>خدمات</th><th>هزینه</th><th>سود خالص</th></tr></thead>"
+                f"<tbody>{body}</tbody></table>")
+
+        documents = report.get("documents") or []
+        if documents:
+            shown = documents[:400]
+            body = "".join(
+                "<tr>"
+                f"<td class='num'>{_safe(fmt.date(str(doc.get('jdate') or '')))}</td>"
+                f"<td>{_safe(doc.get('kind_label') or '')}</td>"
+                f"<td>{_safe(doc.get('title') or '')}</td>"
+                f"<td>{_safe(doc.get('party') or '—')}</td>"
+                f"<td class='num'>{_money(fmt, doc.get('amount') or 0)}</td></tr>"
+                for doc in shown)
+            note = ""
+            if len(documents) > len(shown):
+                note = (f"<p class='muted'>‏{_safe(fmt.qty(len(documents) - len(shown)))} "
+                        "سند قدیمی‌تر در این برگه چاپ نشده است.</p>")
+            parts.append(
+                "<h2>فهرست اسناد دوره</h2>"
+                "<table><thead><tr><th>تاریخ</th><th>نوع</th><th>عنوان</th>"
+                "<th>طرف حساب</th><th>مبلغ</th></tr></thead>"
+                f"<tbody>{body}</tbody></table>{note}")
+    kind = "گزارش مالی با جزئیات" if detailed else "گزارش مالی خلاصه"
+    footer = ("<p class='muted'>این گزارش از اطلاعات ثبت‌شده در برنامه تهیه شده و "
+              "برای پیوست اظهارنامه و گزارش‌های مالیاتی قابل استفاده است.</p>")
+    fields = _shop_fields(store)
+    return _page(kind, "".join(parts) + footer, paper,
+                 subtitle=report.get("label") or "", side_html="", **fields)
+
+
+def print_report(report: Dict[str, Any], fmt, store=None, detailed: bool = False,
+                 paper: Optional[str] = None) -> Path:
+    """باز کردن برگهٔ چاپی گزارش در مرورگر (چاپ با Ctrl+P)."""
+    suffix = "details" if detailed else "summary"
+    filename = (f"report-{report.get('from_iso') or 'from'}-"
+                f"{report.get('to_iso') or 'to'}-{suffix}.html")
+    return _open_html(report_html(report, fmt, store, detailed, paper), filename)
+
+
 def statement_flow_labels(party_kind: str) -> tuple[str, str]:
     """برچسب «جمع دریافتی/پرداختی» بر اساس نقش طرف حساب.
 

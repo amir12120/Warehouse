@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import APP_NAME, VERSION
-from ..core import assets, security, sounds
+from ..core import assets, edition, security, sounds
 from ..core.lanserver import LanServer, lan_ip, make_token
 from ..core.services import Store
 from .style import qss
@@ -141,7 +141,8 @@ class QtApp:
         # راست‌به‌چپ در سطح کل برنامه: همهٔ پنجره‌ها، فهرست‌ها و جداول فارسی
         self.app.setLayoutDirection(Qt.RightToLeft)
         self.root = QMainWindow()
-        self.root.setWindowTitle(APP_NAME)
+        self.root.setWindowTitle(APP_NAME + (" — نسخهٔ آزمایشی"
+                                            if edition.is_demo() else ""))
         self.root.setLayoutDirection(Qt.RightToLeft)
         self.root.setStyleSheet(qss())
         w = 1340
@@ -180,6 +181,12 @@ class QtApp:
         from ..core import security as _sec
         hl.addWidget(QLabel(f"👤 {account} — {_sec.role_label(self.current_user.get('role'))}"))
         hl.addStretch(1)
+        if edition.is_demo():
+            state = edition.trial_state()
+            badge = QLabel(f"🎁 نسخهٔ آزمایشی — {edition.days_left_text(state)}")
+            badge.setToolTip("مهلت آزمایشی از اولین اجرا روی این ویندوز شمرده می‌شود؛ "
+                             "پس از پایان آن، برنامه قفل می‌شود.")
+            hl.addWidget(badge)
         hl.addWidget(QLabel(f"نسخهٔ {VERSION}"))
         self.cash_var_label = QLabel("")
         hl.addWidget(self.cash_var_label)
@@ -258,8 +265,32 @@ class QtApp:
         self._update_cash_badge()
         self._start_hidden = bool(start_hidden)
         self._update_checker = None
+        self._trial_timer = None
+        if edition.is_demo():
+            self._start_trial_guard()
         if start_hidden:
             self.root.hide()
+
+    def _start_trial_guard(self) -> None:
+        """هر نیم ساعت مهلت نسخهٔ آزمایشی بررسی می‌شود.
+
+        برنامه ممکن است چند روز باز بماند؛ پس فقط بررسی هنگام شروع کافی
+        نیست و مهلت باید وسط کار هم قفل کند.
+        """
+        self._trial_timer = QTimer(self.root)
+        self._trial_timer.setInterval(30 * 60 * 1000)
+        self._trial_timer.timeout.connect(self._check_trial)
+        self._trial_timer.start()
+
+    def _check_trial(self) -> None:
+        state = edition.trial_state()
+        if not state.get("locked"):
+            return
+        if self._trial_timer is not None:
+            self._trial_timer.stop()
+        warn(self.root, "مهلت آزمایشی تمام شد", edition.lock_message(state))
+        self.on_close()
+        self.app.quit()
 
     def _load_appearance(self):
         pass

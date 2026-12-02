@@ -26,7 +26,7 @@ from PySide6.QtWidgets import (QApplication, QDialog, QHBoxLayout, QLabel, QLine
                                QProgressDialog, QPushButton, QVBoxLayout)
 
 from .. import VERSION
-from ..core import jalali, licensing, updater, versionlock
+from ..core import edition, jalali, licensing, updater, versionlock
 from .dialogs import BaseDialog
 from .widgets import error, muted, primary_btn, warn
 
@@ -49,6 +49,10 @@ def fa_date(value: Any) -> str:
 def enabled() -> bool:
     """آیا بررسی خودکار به‌روزرسانی در این اجرا انجام شود؟"""
     if str(os.environ.get(SKIP_ENV) or "").strip().lower() not in _FALSE:
+        return False
+    # نسخهٔ آزمایشی هیچ‌وقت خودش را به‌روزرسانی نمی‌کند: بستهٔ عمومی، نسخهٔ
+    # اصلی است و نصب بی‌صدای آن یعنی دور زدن لایسنس و مهلت آزمایشی.
+    if edition.is_demo():
         return False
     # نصب خودکار فقط روی ویندوز انجام می‌شود؛ روی بقیه سکوها مزاحم نمی‌شویم.
     return sys.platform == "win32"

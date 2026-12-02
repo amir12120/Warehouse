@@ -16,6 +16,10 @@ $AppName = 'برنامه حسابداری و انبارداری امیر'
 $AppNameConsole = 'Amir Hesab (Warehouse & Accounting)'
 $Slug = 'AmirHesab'
 $Version = '1.6.0'
+# نسخه: 'full' نسخهٔ اصلی، 'demo' نسخهٔ آزمایشی. اسکریپت ساخت برای بستهٔ دمو
+# همین خط را به 'demo' عوض می‌کند.
+$Edition = 'full'
+$TrialDays = 7
 $Source = Join-Path $PSScriptRoot 'app'
 $Target = Join-Path $env:LOCALAPPDATA "Programs\$Slug"
 $DataDir = Join-Path $env:LOCALAPPDATA $Slug
@@ -186,6 +190,77 @@ function New-Shortcut($Folder, $TargetPath, $WorkingDir, $IconPath, $Description
 }
 
 # نسخهٔ قبلی (اگر برنامه از قبل نصب است)
+# ---------------------------------------------------------------- edition state
+# نشانهٔ نسخهٔ نصب‌شده بیرون از پوشهٔ دادهٔ برنامه نگه داشته می‌شود (رجیستری کاربر
+# و یک فایل در %APPDATA%) تا با حذف اطلاعات یا نصب دوباره نه پاک شود و نه مهلت
+# آزمایشی از نو شروع شود. اگر یکی از دو نسخه دست‌کاری شود، قدیمی‌ترین تاریخ
+# شروع ملاک است.
+$MachineKey = 'HKCU:\Software\AmirHesab'
+$AnchorFile = Join-Path (Join-Path $env:APPDATA $Slug) 'install.json'
+
+function Get-MachineState {
+    $state = @{ Edition = ''; TrialStart = '' }
+    if (Test-Path $MachineKey) {
+        try {
+            $props = Get-ItemProperty -Path $MachineKey -ErrorAction Stop
+            if ($props.Edition) { $state.Edition = [string]$props.Edition }
+            if ($props.TrialStart) { $state.TrialStart = [string]$props.TrialStart }
+        } catch { }
+    }
+    if (Test-Path $AnchorFile) {
+        try {
+            $json = Get-Content -Raw -Encoding UTF8 $AnchorFile | ConvertFrom-Json
+            if (-not $state.Edition -and $json.edition) { $state.Edition = [string]$json.edition }
+            if ($json.trial_start) {
+                if (-not $state.TrialStart -or ([string]$json.trial_start) -lt $state.TrialStart) {
+                    $state.TrialStart = [string]$json.trial_start
+                }
+            }
+        } catch { }
+    }
+    $state.Edition = $state.Edition.ToLower()
+    return $state
+}
+
+function Save-MachineState([string]$EditionValue, [string]$TrialStart) {
+    $state = Get-MachineState
+    if ($state.TrialStart) {
+        if (-not $TrialStart -or $state.TrialStart -lt $TrialStart) { $TrialStart = $state.TrialStart }
+    }
+    $stamp = (Get-Date).ToString('s')
+    if (-not (Test-Path $MachineKey)) { New-Item -Path $MachineKey -Force | Out-Null }
+    Set-ItemProperty -Path $MachineKey -Name 'Edition' -Value $EditionValue
+    Set-ItemProperty -Path $MachineKey -Name 'TrialStart' -Value ([string]$TrialStart)
+    Set-ItemProperty -Path $MachineKey -Name 'InstalledAt' -Value $stamp
+    $dir = Split-Path -Parent $AnchorFile
+    if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    $payload = [pscustomobject]@{ edition = $EditionValue; trial_start = [string]$TrialStart; installed_at = $stamp } | ConvertTo-Json -Compress
+    [System.IO.File]::WriteAllText($AnchorFile, $payload, (New-Object System.Text.UTF8Encoding($false)))
+}
+
+function Get-TrialEnd([string]$Start) {
+    if (-not $Start -or $Start.Length -lt 10) { return $null }
+    try { return ([datetime]::ParseExact($Start.Substring(0, 10), 'yyyy-MM-dd', $null)).AddDays($TrialDays - 1) } catch { return $null }
+}
+
+# برداشتن کامل نسخهٔ دمو پیش از نصب نسخهٔ اصلی (اطلاعات برنامه دست نمی‌خورد).
+function Remove-DemoEdition {
+    Get-Process -Name 'AmirHesab' -ErrorAction SilentlyContinue | ForEach-Object {
+        try { $_.Kill() } catch { }
+    }
+    Start-Sleep -Milliseconds 500
+    foreach ($folder in @((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
+                          ([Environment]::GetFolderPath('Desktop')))) {
+        foreach ($name in @($ShortcutName, $ShortcutAscii)) {
+            $path = Join-Path $folder "$name.lnk"
+            if (Test-Path $path) { Remove-Item $path -Force -ErrorAction SilentlyContinue }
+        }
+    }
+    $key = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\$Slug"
+    if (Test-Path $key) { Remove-Item $key -Recurse -Force -ErrorAction SilentlyContinue }
+    if (Test-Path $Target) { Remove-Item $Target -Recurse -Force -ErrorAction SilentlyContinue }
+}
+
 $exeTarget = Join-Path $Target 'AmirHesab.exe'
 $IsUpdate = Test-Path $exeTarget
 $OldVersion = ''
@@ -206,6 +281,29 @@ if ($IsUpdate) {
 }
 Write-Host "===============================================" -ForegroundColor Green
 Write-Host ""
+
+# ---------------------------------------------------------------- edition gate
+# نسخهٔ دمو و نسخهٔ اصلی روی یک ویندوز با هم نمی‌نشینند.
+$machineState = Get-MachineState
+if ($Edition -eq 'demo') {
+    if ($machineState.Edition -eq 'full') {
+        Write-Host 'The full version of this program is already installed on this computer.' -ForegroundColor Red
+        Write-Host 'The demo edition cannot be installed next to the full version.' -ForegroundColor Yellow
+        Write-Host 'Nothing on this computer was changed.' -ForegroundColor Yellow
+        exit 1
+    }
+    $trialEnd = Get-TrialEnd $machineState.TrialStart
+    if ($trialEnd -and (Get-Date).Date -gt $trialEnd.Date) {
+        Write-Host "The demo edition on this computer expired on $($trialEnd.ToString('yyyy-MM-dd'))." -ForegroundColor Red
+        Write-Host 'Install the full version to keep using the program.' -ForegroundColor Yellow
+        Write-Host 'Nothing on this computer was changed.' -ForegroundColor Yellow
+        exit 1
+    }
+} elseif ($machineState.Edition -eq 'demo') {
+    Write-Host 'The demo edition is installed on this computer.' -ForegroundColor Yellow
+    Write-Host 'Removing the demo edition and installing the full version in its place...' -ForegroundColor Yellow
+    Remove-DemoEdition
+}
 
 if (-not (Test-Path (Join-Path $Source 'AmirHesab.exe'))) {
     Write-Host 'The "app" folder was not found next to this installer.' -ForegroundColor Red
@@ -279,7 +377,14 @@ function Invoke-AppLicense([string[]]$Arguments) {
 }
 
 $licenseOk = $false
-if ($Silent) {
+if ($Edition -eq 'demo') {
+    # نسخهٔ دمو کد لایسنس نمی‌خواهد؛ مهلت آزمایشی از همین نصب شمرده می‌شود.
+    $licenseOk = $true
+    Write-Host "   Demo edition: no license key needed. The $TrialDays-day trial starts now." -ForegroundColor Green
+}
+if ($licenseOk) {
+    Write-Host ''
+} elseif ($Silent) {
     if ($LicenseKey) {
         $result = Invoke-AppLicense @('--activate-license', $LicenseKey.Trim())
         if ($result.Code -ne 0) {
@@ -332,6 +437,22 @@ if ($Silent) {
     }
 }
 Write-Host ''
+
+if ($Edition -eq 'demo') {
+    # نصب دوبارهٔ دمو: هر اطلاعاتی که در نسخهٔ آزمایشی قبلی ثبت شده پاک
+    # می‌شود، ولی تاریخ شروع مهلت (در رجیستری و %APPDATA%) می‌ماند؛ پس با
+    # نصب دوباره مهلت تازه شروع نمی‌شود.
+    if (Test-Path $DataDir) {
+        Remove-Item $DataDir -Recurse -Force -ErrorAction SilentlyContinue
+        Write-Host '   Previous demo data was deleted (a fresh demo starts empty).' -ForegroundColor Yellow
+    }
+    Save-MachineState 'demo' ((Get-Date).ToString('yyyy-MM-dd'))
+    Write-Host '   Demo install recorded for this computer.' -ForegroundColor Green
+    $trialEnd = Get-TrialEnd (Get-MachineState).TrialStart
+    if ($trialEnd) {
+        Write-Host "   Trial ends on $($trialEnd.ToString('yyyy-MM-dd'))." -ForegroundColor Yellow
+    }
+}
 
 # اگر برنامه باز است، بسته شود تا فایل‌ها قابل بازنویسی باشند
 Get-Process -Name 'AmirHesab' -ErrorAction SilentlyContinue | ForEach-Object {
@@ -387,6 +508,11 @@ try {
 }
 
 $exePath = Join-Path $Target 'AmirHesab.exe'
+
+if ($Edition -ne 'demo') {
+    # نسخهٔ اصلی روی این ویندوز ثبت می‌شود تا نصب نسخهٔ دمو روی آن ممکن نباشد.
+    Save-MachineState 'full' ''
+}
 
 Write-Step 'Creating the Start-menu shortcut'
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
