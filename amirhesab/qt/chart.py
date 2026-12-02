@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Dict, List, Optional, Sequence
 
 from PySide6.QtCore import QPointF, QRectF, QSize, Qt
@@ -50,6 +51,7 @@ class SeriesChart(QWidget):
         self.unit = "تومان"
         self.empty_text = "برای این بازه داده‌ای نیست"
         self.hover = -1
+        self._plot_rect: Optional[QRectF] = None
         self.setMouseTracking(True)
         self.setMinimumHeight(210)
         self.setMinimumWidth(320)
@@ -91,21 +93,26 @@ class SeriesChart(QWidget):
             if not item.color:
                 item.color = colors[index % len(colors)]
 
-        # سمت راست به برچسب محور پول نیاز دارد (رابط راست‌به‌چپ)
-        pad_left, pad_right = 14, 92
-        pad_top, pad_bottom = 40, 30
-        if any(item.axis == LEFT for item in self.series):
-            pad_left = 78
-        plot = QRectF(pad_left, pad_top, max(width - pad_left - pad_right, 10),
-                      max(height - pad_top - pad_bottom, 10))
-
         # فونت کوچک برای محورها و راهنما
         small = QFont(self.font())
         small.setPointSize(max(7, small.pointSize() - 2))
         metrics = QFontMetrics(small)
         painter.setFont(small)
 
-        axes = self._axis_ranges(plot)
+        # فاصلهٔ محورها به اندازهٔ عریض‌ترین برچسب پول همان محور است، وگرنه
+        # برچسبی مثل «-۱٫۵ میلیون» از لبهٔ ویجت بیرون می‌زند.
+        axes = self._axis_ranges(QRectF())
+        pad_right = max(metrics.horizontalAdvance(self._axis_text(value))
+                        for value in self._axis_ticks(axes[RIGHT])) + 24
+        pad_left = 14
+        if LEFT in axes:
+            pad_left = max(metrics.horizontalAdvance(self._axis_text(value))
+                           for value in self._axis_ticks(axes[LEFT])) + 16
+        pad_top, pad_bottom = 40, 30
+        plot = QRectF(pad_left, pad_top, max(width - pad_left - pad_right, 10),
+                      max(height - pad_top - pad_bottom, 10))
+        self._plot_rect = plot
+
         # شبکه و برچسب محورها
         self._draw_grid(painter, plot, axes, metrics)
 
@@ -142,9 +149,11 @@ class SeriesChart(QWidget):
                 span = max(abs(high), 1)
                 high = high or span
             step = self._nice_step(span / 4.0)
-            low = step * int(low / step)
-            high = step * (int(high / step) + (1 if high % step else 0))
-            if high == low:
+            # floor/ceil واقعی: با int() عدد منفی به سمت صفر گرد می‌شد و نقطه‌ای
+            # که از کف محور پایین‌تر بود، بیرون کادر رسم می‌شد.
+            low = math.floor(low / step) * step
+            high = math.ceil(high / step) * step
+            if high <= low:
                 high = low + step
             ranges[axis] = {"low": float(low), "high": float(high), "step": float(step)}
         if RIGHT not in ranges:
@@ -166,13 +175,29 @@ class SeriesChart(QWidget):
         span = axis["high"] - axis["low"] or 1.0
         return plot.bottom() - (float(value) - axis["low"]) * plot.height() / span
 
+    def _axis_color(self, axis: str) -> str:
+        """رنگ برچسب محور هم‌رنگ سری همان محور است تا خواننده بداند کدام عدد
+        مال کدام خط/میله است."""
+        for item in self.series:
+            if item.axis == axis and item.color:
+                return item.color
+        return COLORS["muted"]
+
+    @staticmethod
+    def _axis_ticks(axis: Dict[str, float]) -> List[float]:
+        """مقدار خطوط افقی یک محور، از کم به زیاد."""
+        step = axis["step"] or 1.0
+        ticks: List[float] = []
+        value = axis["low"]
+        while value <= axis["high"] + step / 2 and len(ticks) < 40:
+            ticks.append(value)
+            value += step
+        return ticks
+
     def _draw_grid(self, painter: QPainter, plot: QRectF,
                    axes: Dict[str, Dict[str, float]], metrics: QFontMetrics) -> None:
         axis = axes[RIGHT]
-        step = axis["step"] or 1.0
-        value = axis["low"]
-        guard = 0
-        while value <= axis["high"] + step / 2 and guard < 40:
+        for value in self._axis_ticks(axis):
             y = self._y_of(value, plot, axis)
             if abs(value) < 1e-9:
                 painter.setPen(QPen(QColor(COLORS["muted"]), 1))
@@ -181,29 +206,23 @@ class SeriesChart(QWidget):
                 pen.setStyle(Qt.DashLine)
                 painter.setPen(pen)
             painter.drawLine(QPointF(plot.left(), y), QPointF(plot.right(), y))
-            painter.setPen(QPen(QColor(COLORS["muted"])))
-            text = self._axis_text(value)
-            painter.drawText(QRectF(plot.right() + 6, y - metrics.height() / 2,
-                                    max(self.width() - plot.right() - 8, 40),
+            painter.setPen(QPen(QColor(self._axis_color(RIGHT))))
+            # راست‌چین تا برچسب‌های بلند (مثل «-۲ میلیون») از لبهٔ ویجت بیرون نزنند.
+            painter.drawText(QRectF(plot.right() + 8, y - metrics.height() / 2,
+                                    max(self.width() - plot.right() - 14, 40),
                                     metrics.height()),
-                             int(Qt.AlignLeft | Qt.AlignVCenter), text)
-            value += step
-            guard += 1
+                             int(Qt.AlignRight | Qt.AlignVCenter),
+                             self._axis_text(value))
         # محور دوم (چپ) فقط اگر سری‌ای روی آن باشد
         left_axis = axes.get(LEFT)
         if left_axis:
-            step = left_axis["step"] or 1.0
-            value = left_axis["low"]
-            guard = 0
-            while value <= left_axis["high"] + step / 2 and guard < 40:
+            painter.setPen(QPen(QColor(self._axis_color(LEFT))))
+            for value in self._axis_ticks(left_axis):
                 y = self._y_of(value, plot, left_axis)
-                painter.setPen(QPen(QColor(COLORS["muted"])))
-                painter.drawText(QRectF(2, y - metrics.height() / 2, plot.left() - 6,
+                painter.drawText(QRectF(4, y - metrics.height() / 2, plot.left() - 10,
                                         metrics.height()),
                                  int(Qt.AlignRight | Qt.AlignVCenter),
                                  self._axis_text(value))
-                value += step
-                guard += 1
 
     def _draw_bars(self, painter: QPainter, plot: QRectF,
                    axes: Dict[str, Dict[str, float]], bars: List[ChartSeries],
@@ -237,8 +256,11 @@ class SeriesChart(QWidget):
                   for row_index, row in enumerate(self.values)]
         color = QColor(item.color or COLORS["primary"])
         if item.kind == "area" and points:
-            area = QPolygonF(points + [QPointF(points[-1].x(), plot.bottom()),
-                                       QPointF(points[0].x(), plot.bottom())])
+            # سطح از خط صفر پر می‌شود، نه از کف نمودار؛ وگرنه سود منفی هم
+            # مثل سود مثبت پر به‌نظر می‌رسد.
+            base = self._y_of(0, plot, axis)
+            area = QPolygonF(points + [QPointF(points[-1].x(), base),
+                                       QPointF(points[0].x(), base)])
             gradient = QLinearGradient(0, plot.top(), 0, plot.bottom())
             top_color = QColor(color)
             top_color.setAlpha(80)
@@ -269,7 +291,9 @@ class SeriesChart(QWidget):
         if not self.labels:
             return
         widest = max(metrics.horizontalAdvance(label) for label in self.labels)
-        step = max(int((widest + 12) // max(slot, 1)), 1)
+        # سقف برچسب‌ها: بیش از ۱۲ برچسب روی هم می‌افتد؛ هرچه لازم شد، یکی‌درمیان.
+        cap = -(-len(self.labels) // 12)
+        step = max(int((widest + 14) // max(slot, 1)), cap, 1)
         painter.setPen(QPen(QColor(COLORS["muted"])))
         for index, label in enumerate(self.labels):
             if index % step and index != len(self.labels) - 1:
@@ -347,11 +371,13 @@ class SeriesChart(QWidget):
     def mouseMoveEvent(self, event) -> None:  # noqa: N802 - امضای Qt
         if not self.has_data():
             return
-        plot_left, pad_top = (78 if any(item.axis == LEFT for item in self.series)
-                              else 14), 40
-        plot_width = max(self.width() - plot_left - 14, 10)
-        slot = plot_width / max(len(self.labels), 1)
-        index = int((event.position().x() - plot_left) // max(slot, 1))
+        plot = self._plot_rect
+        if plot is None or plot.width() <= 0:
+            slot = 10.0
+            plot = QRectF(14, 40, max(self.width() - 120, 10), max(self.height() - 70, 10))
+        else:
+            slot = plot.width() / max(len(self.labels), 1)
+        index = int((event.position().x() - plot.left()) // max(slot, 1))
         index = max(0, min(index, len(self.labels) - 1))
         if index != self.hover:
             self.hover = index
@@ -394,9 +420,7 @@ class SeriesChart(QWidget):
 
 
 def _floor_log10(value: float) -> float:
-    """لگاریتم دهدهی بدون وابستگی به math (برای گام محور)."""
-    import math
-
+    """لگاریتم دهدهی برای انتخاب گام محور."""
     return math.floor(math.log10(value))
 
 
