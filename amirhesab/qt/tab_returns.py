@@ -76,9 +76,21 @@ class ReturnsTab(QWidget):
         if dialog.exec() and dialog.result:
             self.refresh()
             self.app.refresh_all()
-            info(self, "ثبت شد",
-                 "سند برگشت ثبت شد.\n"
-                 f"شمارهٔ سند: {dialog.result.get('return_no') or '—'}")
+            result = dialog.result
+            lines = ["سند برگشت ثبت شد.",
+                     f"شمارهٔ سند: {result.get('return_no') or '—'}",
+                     f"جمع سند: {self.fmt.money_t(result.get('total') or 0)}"]
+            if int(result.get("refund") or 0):
+                lines.append(f"پرداختی نقدی: {self.fmt.money_t(result.get('refund'))}")
+            if result.get("account_after") is not None:
+                lines.append("مانده حساب بعد از ثبت: "
+                             f"{self.fmt.money_t(result.get('account_after'))}")
+            info(self, "ثبت شد", "\n".join(lines))
+            # بعد از ثبت، همان سند برگشت را می‌توان همین‌جا چاپ کرد.
+            if result.get("return_id") and confirm(
+                    self, "چاپ سند برگشت",
+                    "سند برگشت ثبت شد. همین حالا چاپ شود؟"):
+                self._print_return(int(result["return_id"]))
 
     def _current_id(self):
         rid = selected_id(self.tree)
@@ -91,6 +103,9 @@ class ReturnsTab(QWidget):
         rid = self._current_id()
         if rid is None:
             return
+        self._print_return(int(rid))
+
+    def _print_return(self, rid: int) -> None:
         ret = self.store.return_doc(rid)
         if not ret:
             warn(self, "سند پیدا نشد", "این سند برگشت دیگر موجود نیست.")

@@ -44,7 +44,7 @@ from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from .. import APP_FOLDER, DB_FILENAME, VERSION
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 # تعداد پشتیبان‌های «قبل از مهاجرت» که نگه داشته می‌شود
 MIGRATION_BACKUP_KEEP = 5
@@ -234,7 +234,10 @@ CREATE TABLE IF NOT EXISTS return_lines (
     unit_price  INTEGER NOT NULL,
     unit_cost   INTEGER NOT NULL DEFAULT 0,
     total       INTEGER NOT NULL,
-    profit      INTEGER NOT NULL DEFAULT 0
+    profit      INTEGER NOT NULL DEFAULT 0,
+    invoice_id  INTEGER,
+    invoice_no  TEXT    NOT NULL DEFAULT '',
+    invoice_jdate TEXT  NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_return_lines_return ON return_lines(return_id);
 CREATE INDEX IF NOT EXISTS idx_return_lines_product ON return_lines(product_id)
@@ -723,6 +726,21 @@ def _migrate_6_to_7(conn: sqlite3.Connection) -> None:
                      (normalize_key(str(row[1] or "")), int(row[0])))
 
 
+def _migrate_11_to_12(conn: sqlite3.Connection) -> None:
+    """۱۱ → ۱۲ : فاکتور مبدأ هر سطر برگشت.
+
+    چون یک سند برگشت می‌تواند چند کالا از فاکتورهای مختلف داشته باشد، شماره و
+    تاریخ فاکتور مبدأ روی خودِ سطر ذخیره می‌شود تا در چاپ سند برگشت دیده شود.
+    فقط ستون‌های افزودنی است و سندهای قبلی خالی می‌مانند؛ هیچ مانده یا موجودی‌ای
+    عوض نمی‌شود.
+    """
+    add_column_if_missing(conn, "return_lines", "invoice_id", "INTEGER")
+    add_column_if_missing(conn, "return_lines", "invoice_no",
+                          "TEXT NOT NULL DEFAULT ''")
+    add_column_if_missing(conn, "return_lines", "invoice_jdate",
+                          "TEXT NOT NULL DEFAULT ''")
+
+
 def _migrate_10_to_11(conn: sqlite3.Connection) -> None:
     """۱۰ → ۱۱ : قفل یک‌طرفه و ایندکس دفتر گردش.
 
@@ -767,6 +785,7 @@ MIGRATIONS: Dict[int, Tuple[str, Callable[[sqlite3.Connection], None]]] = {
     8: ("گروه طرف حساب", _migrate_8_to_9),
     9: ("چند کاربره: نام کاربری، رمز و نقش", _migrate_9_to_10),
     10: ("قفل یک‌طرفهٔ نسخه + ایندکس دفتر گردش", _migrate_10_to_11),
+    11: ("فاکتور مبدأ هر سطر برگشت", _migrate_11_to_12),
 }
 
 

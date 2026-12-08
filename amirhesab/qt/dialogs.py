@@ -18,13 +18,15 @@ from PySide6.QtWidgets import (
 )
 
 from ..core import jalali, printing
+from ..core.ptext import normalize
 from ..core.services import (
     CASH_KINDS, CHEQUE_STATUSES, PARTY_KINDS, PAYMENT_METHODS, RETURN_KINDS,
     StoreError, categories_for,
 )
 from .style import qss
 from .widgets import (
-    DateEntry, MoneyEntry, PartyPicker, QtyEntry, card, confirm, enable_combo_search,
+    DateEntry, MoneyEntry, PartyPicker, ProductPicker, QtyEntry, card, confirm,
+    enable_combo_search,
     error, field_width, fill_table, fit_field, info, muted, primary_btn, selected_id,
     table, warn,
 )
@@ -626,15 +628,23 @@ class ChequeDialog(BaseDialog):
 
 
 # ------------------------------------------------------------------- برگشت کالا
+
 class ReturnDialog(BaseDialog):
-    """ثبت برگشت از فروش/خرید بر اساس یک فاکتور، با تسویهٔ نقدی اختیاری."""
+    """ثبت یک سند برگشت از یک یا چند فاکتور.
+
+    چهار فیلتر (طرف حساب، کالا، بازهٔ تاریخ و شمارهٔ فاکتور) با هم روی فهرست
+    فاکتورها اعمال می‌شوند؛ از فاکتور انتخاب‌شده کالاها را با تعداد برگشتی به
+    «سند برگشت» اضافه می‌کنیم و در پایان همه با یک دکمه ثبت می‌شوند.
+    """
 
     def __init__(self, parent, store, fmt):
-        super().__init__(parent, "ثبت برگشت کالا", width=940, height=620)
+        super().__init__(parent, "ثبت سند برگشت", width=1120, height=780)
         self.store = store
         self.fmt = fmt
         self.result = None
         self._lines: List[Dict[str, Any]] = []
+        self._items: List[Dict[str, Any]] = []
+        self._invoices: Dict[int, Dict[str, Any]] = {}
 
         top = QHBoxLayout()
         top.addWidget(QLabel("نوع:"))
@@ -643,67 +653,154 @@ class ReturnDialog(BaseDialog):
             self.kind_combo.addItem(label, key)
         self.kind_combo.currentIndexChanged.connect(self._kind_changed)
         top.addWidget(fit_field(self.kind_combo, "combo"))
-        top.addWidget(QLabel("فاکتور:"))
-        self.invoice_combo = QComboBox()
-        self.invoice_combo.currentIndexChanged.connect(self._load_lines)
-        top.addWidget(fit_field(self.invoice_combo, "name"), 1)
-        top.addWidget(QLabel("تاریخ:"))
+        top.addWidget(QLabel("تاریخ برگشت:"))
         self.date = DateEntry()
         top.addWidget(self.date)
+        top.addStretch(1)
+        self.count_label = muted("")
+        top.addWidget(self.count_label)
         self.body.addLayout(top)
 
-        party_row = QHBoxLayout()
-        party_row.addWidget(QLabel("طرف حساب:"))
-        self.party_picker = PartyPicker(self, store=store, kind="customer")
-        party_row.addWidget(self.party_picker)
-        self.only_party = QComboBox()
-        self.only_party.addItem("همهٔ فاکتورها", False)
-        self.only_party.addItem("فقط فاکتورهای همین طرف حساب", True)
-        self.only_party.currentIndexChanged.connect(self._load_invoices)
-        party_row.addWidget(fit_field(self.only_party, "name"))
-        party_row.addStretch(1)
-        self.body.addLayout(party_row)
+        # فیلترهای فهرست فاکتور — همه با هم (AND) اعمال می‌شوند
+        filters = QHBoxLayout()
+        filters.setSpacing(8)
+        filters.addWidget(QLabel("طرف حساب:"))
+        self.party_picker = PartyPicker(self, store=store, kind="customer",
+                                       on_change=self._filters_changed)
+        filters.addWidget(self.party_picker)
+        filters.addWidget(QLabel("کالا:"))
+        self.product_entry = ProductPicker(self, store=store)
+        self.product_entry.editTextChanged.connect(self._filters_changed)
+        self.product_entry.currentIndexChanged.connect(self._filters_changed)
+        filters.addWidget(self.product_entry)
+        self.body.addLayout(filters)
+
+        filters2 = QHBoxLayout()
+        filters2.setSpacing(8)
+        filters2.addWidget(QLabel("شمارهٔ فاکتور:"))
+        self.invoice_no_entry = QLineEdit()
+        self.invoice_no_entry.setPlaceholderText("تمام یا بخشی از شماره")
+        self.invoice_no_entry.setMaximumWidth(field_width("code"))
+        self.invoice_no_entry.textChanged.connect(self._filters_changed)
+        filters2.addWidget(self.invoice_no_entry)
+        filters2.addWidget(QLabel("از تاریخ:"))
+        self.from_date = DateEntry(allow_empty=True, on_change=self._filters_changed)
+        filters2.addWidget(self.from_date)
+        filters2.addWidget(QLabel("تا تاریخ:"))
+        self.to_date = DateEntry(allow_empty=True, on_change=self._filters_changed)
+        filters2.addWidget(self.to_date)
+        clear = QPushButton("🧹 پاک کردن فیلترها")
+        clear.clicked.connect(self._clear_filters)
+        filters2.addWidget(clear)
+        filters2.addStretch(1)
+        self.body.addLayout(filters2)
+
+        invoice_row = QHBoxLayout()
+        invoice_row.addWidget(QLabel("فاکتور:"))
+        self.invoice_combo = QComboBox()
+        self.invoice_combo.currentIndexChanged.connect(self._load_lines)
+        invoice_row.addWidget(self.invoice_combo, 1)
+        self.body.addLayout(invoice_row)
         self.party_label = muted("طرف حساب: —")
         self.body.addWidget(self.party_label)
+
         self.tree = QTableWidget(0, 4)
-        self.tree.setHorizontalHeaderLabels(["کالا", "تعداد فاکتور", "تعداد برگشتی", "قیمت واحد"])
+        self.tree.setHorizontalHeaderLabels(
+            ["کالا", "تعداد فاکتور", "تعداد برگشتی", "قیمت واحد"])
         self.tree.setLayoutDirection(Qt.RightToLeft)
         self.tree.verticalHeader().setVisible(False)
+        self.tree.setMinimumHeight(150)
         self.body.addWidget(self.tree, 1)
 
+        add_row = QHBoxLayout()
+        add_btn = primary_btn("➕ افزودن به سند برگشت")
+        add_btn.clicked.connect(self._add_lines)
+        add_row.addWidget(add_btn)
+        add_row.addWidget(muted(
+            "تعداد برگشتی هر کالا را بنویس و به سند اضافه کن؛ می‌توانی فیلترها را "
+            "عوض کنی و از فاکتور دیگری هم کالا به همین سند اضافه کنی."), 1)
+        self.body.addLayout(add_row)
+
+        self.body.addWidget(muted("سطرهای سند برگشت:"))
+        self.items_tree = table(["کالا", "فاکتور مبدأ", "تاریخ فاکتور", "تعداد",
+                                 "قیمت واحد", "جمع"])
+        self.items_tree.setMinimumHeight(140)
+        self.body.addWidget(self.items_tree, 1)
+
+        items_actions = QHBoxLayout()
+        remove = QPushButton("🗑 حذف سطر انتخاب‌شده")
+        remove.clicked.connect(self._remove_item)
+        items_actions.addWidget(remove)
+        self.total_label = QLabel("")
+        self.total_label.setObjectName("cardTitle")
+        items_actions.addWidget(self.total_label, 1)
+        self.body.addLayout(items_actions)
+
         bottom = QHBoxLayout()
+        bottom.setSpacing(8)
         bottom.addWidget(QLabel("تسویهٔ نقدی (تومان):"))
         self.refund = MoneyEntry(value=0, width=18)
+        self.refund.textChanged.connect(self._refresh_totals)
         bottom.addWidget(self.refund)
-        bottom.addWidget(muted("اگر پولی همان لحظه پس داده/دریافت شود."))
-        bottom.addStretch(1)
+        self.balance_hint = muted("")
+        bottom.addWidget(self.balance_hint, 1)
         self.body.addLayout(bottom)
+
         self.body.addWidget(muted("توضیح:"))
         self.note_entry = QLineEdit("")
-        self.body.addWidget(fit_field(self.note_entry, "note"))
+        self.note_entry.setMaximumWidth(field_width("note") * 2)
+        self.body.addWidget(self.note_entry)
         self.add_buttons("💾 ثبت برگشت", self._save)
 
-        self._load_invoices()
+        self._reload_invoices()
+        self._render_items()
 
+    # ------------------------------------------------------------------ کمکی
     def _kind(self) -> str:
         return str(self.kind_combo.currentData() or "sell_return")
 
     def _invoice_kind(self) -> str:
         return "sell" if self._kind() == "sell_return" else "buy"
 
+    def _range(self):
+        """بازهٔ تاریخ فیلتر به تاریخ میلادی (خالی = بدون محدودیت)."""
+        start = self.from_date.get()
+        end = self.to_date.get()
+        return (jalali.gregorian_str_of(*start) if start else None,
+                jalali.gregorian_str_of(*end) if end else None)
+
     def _kind_changed(self, *_args) -> None:
         self.party_picker.kind = "customer" if self._kind() == "sell_return" else "supplier"
         self.party_picker.reload(keep=True)
-        self._load_invoices()
+        self._items = []
+        self.refund.set_value(0)
+        self._render_items()
+        self._reload_invoices()
 
-    def _load_invoices(self, *_args) -> None:
-        invoices = self.store.list_invoices(kind=self._invoice_kind(), limit=300)
-        if self.only_party.currentData():
-            from ..core.ptext import normalize
-            needle = normalize(self.party_picker.text())
-            if needle:
-                invoices = [inv for inv in invoices
-                            if needle in normalize(str(inv.get("party") or ""))]
+    def _clear_filters(self) -> None:
+        self.party_picker.set_name("")
+        self.product_entry.set_name("")
+        self.invoice_no_entry.clear()
+        self.from_date.clear()
+        self.to_date.clear()
+        self._reload_invoices()
+
+    def _filters_changed(self, *_args) -> None:
+        self._reload_invoices()
+        self._refresh_totals()
+
+    def _reload_invoices(self, *_args) -> None:
+        keep = self.invoice_combo.currentData()
+        start, end = self._range()
+        try:
+            invoices = self.store.search_invoices_for_return(
+                self._invoice_kind(), party=self.party_picker.text(),
+                product=self.product_entry.text(),
+                invoice_no=self.invoice_no_entry.text(),
+                from_iso=start, to_iso=end, limit=400)
+        except Exception:
+            invoices = []
+        self._invoices = {int(inv["id"]): inv for inv in invoices}
         self.invoice_combo.blockSignals(True)
         self.invoice_combo.clear()
         for inv in invoices:
@@ -711,7 +808,12 @@ class ReturnDialog(BaseDialog):
                     f"{self.fmt.date(inv.get('jdate') or '')} — "
                     f"{inv.get('party') or '—'} — {self.fmt.money(inv.get('total') or 0)}")
             self.invoice_combo.addItem(text, int(inv["id"]))
+        index = self.invoice_combo.findData(keep) if keep is not None else -1
+        if index >= 0:
+            self.invoice_combo.setCurrentIndex(index)
         self.invoice_combo.blockSignals(False)
+        self.count_label.setText(
+            f"{self.fmt.qty(len(invoices))} فاکتور با این فیلترها")
         self._load_lines()
 
     def _load_lines(self, *_args) -> None:
@@ -721,9 +823,17 @@ class ReturnDialog(BaseDialog):
         if not invoice_id:
             self.party_label.setText("طرف حساب: —")
             return
-        invoice = self.store.invoice(int(invoice_id)) or {}
-        self.party_label.setText(f"طرف حساب: {invoice.get('party') or '—'}")
+        invoice = (self._invoices.get(int(invoice_id))
+                   or self.store.invoice(int(invoice_id)) or {})
+        self.party_label.setText(
+            f"طرف حساب: {invoice.get('party') or '—'}   •   "
+            f"فاکتور {invoice.get('invoice_no') or invoice_id}   •   "
+            f"{self.fmt.date(invoice.get('jdate') or '')}")
+        needle = normalize(str(self.product_entry.text() or ""))
         for line in self.store.invoice_lines(int(invoice_id)):
+            # اگر کالایی فیلتر شده باشد، فقط سطر همان کالا نشان داده می‌شود.
+            if needle and needle not in normalize(str(line.get("product_name") or "")):
+                continue
             self._lines.append(dict(line))
         self.tree.setRowCount(len(self._lines))
         for i, line in enumerate(self._lines):
@@ -739,8 +849,23 @@ class ReturnDialog(BaseDialog):
             self.tree.setCellWidget(i, 2, back)
             self.tree.setItem(i, 3, price_item)
 
-    def _items(self) -> List[Dict[str, Any]]:
-        items: List[Dict[str, Any]] = []
+    def _add_lines(self) -> None:
+        invoice_id = self.invoice_combo.currentData()
+        if not invoice_id:
+            warn(self, "فاکتور انتخاب نشده", "اول فاکتور مبدأ را انتخاب کنید.")
+            return
+        invoice = (self._invoices.get(int(invoice_id))
+                   or self.store.invoice(int(invoice_id)) or {})
+        invoice_party = str(invoice.get("party") or "")
+        current_party = self.party_picker.text()
+        if (current_party and invoice_party
+                and normalize(current_party) != normalize(invoice_party)):
+            warn(self, "طرف حساب متفاوت",
+                 "سطرهای یک سند برگشت باید از فاکتورهای یک طرف حساب باشند.\n\n"
+                 f"طرف حساب این سند: «{current_party}»\n"
+                 f"طرف حساب این فاکتور: «{invoice_party}»")
+            return
+        added = 0
         for i, line in enumerate(self._lines):
             widget = self.tree.cellWidget(i, 2)
             try:
@@ -749,32 +874,106 @@ class ReturnDialog(BaseDialog):
                 qty = 0
             if qty <= 0:
                 continue
-            items.append({"product_id": int(line["product_id"]), "qty": qty,
-                          "unit_price": int(line.get("unit_price") or 0)})
-        return items
-
-    def _save(self) -> None:
-        invoice_id = self.invoice_combo.currentData()
-        if not invoice_id:
-            warn(self, "فاکتور انتخاب نشده", "اول فاکتوری را که برگشت می‌خورد انتخاب کنید.")
-            return
-        items = self._items()
-        if not items:
+            product_id = int(line["product_id"])
+            unit_price = int(line.get("unit_price") or 0)
+            existing = next((item for item in self._items
+                             if item["invoice_id"] == int(invoice_id)
+                             and item["product_id"] == product_id), None)
+            if existing:
+                existing["qty"] += qty
+            else:
+                self._items.append({
+                    "invoice_id": int(invoice_id),
+                    "invoice_no": str(invoice.get("invoice_no") or ""),
+                    "invoice_jdate": str(invoice.get("jdate") or ""),
+                    "product_id": product_id,
+                    "product_name": str(line.get("product_name") or ""),
+                    "qty": qty, "unit_price": unit_price})
+            if widget is not None:
+                widget.setText("0")
+            added += 1
+        if not added:
             warn(self, "تعداد برگشتی خالی است",
                  "برای حداقل یک کالا تعداد برگشتی را بزرگ‌تر از صفر بنویسید.")
+            return
+        if not current_party and invoice_party:
+            self.party_picker.set_name(invoice_party)
+        self._render_items()
+
+    def _remove_item(self) -> None:
+        row = self.items_tree.currentRow()
+        if row < 0 or row >= len(self._items):
+            warn(self, "انتخاب نشده", "اول یک سطر از سند برگشت را انتخاب کنید.")
+            return
+        self._items.pop(row)
+        self._render_items()
+
+    def _total(self) -> int:
+        return sum(int(item["qty"]) * int(item["unit_price"]) for item in self._items)
+
+    def _render_items(self) -> None:
+        rows = []
+        for item in self._items:
+            rows.append([item["product_name"],
+                         item["invoice_no"] or "—",
+                         self.fmt.date(item["invoice_jdate"] or "") or "—",
+                         self.fmt.qty(item["qty"]),
+                         self.fmt.money(item["unit_price"]),
+                         self.fmt.money(int(item["qty"]) * int(item["unit_price"]))])
+        fill_table(self.items_tree, rows)
+        self._refresh_totals()
+
+    def _refresh_totals(self, *_args) -> None:
+        total = self._total()
+        refund = self.refund.get_value(0) or 0
+        self.total_label.setText(
+            f"جمع سند برگشت: {self.fmt.money_t(total)}   •   "
+            f"باقی‌مانده: {self.fmt.money_t(max(total - refund, 0))}")
+        party = self.party_picker.text()
+        if not party:
+            self.balance_hint.setText("")
+            return
+        try:
+            balance = self.store.party_balance(party)
+        except Exception:
+            balance = 0
+        # اثر سند برگشت روی مانده: برگشت از فروش حساب مشتری را کم می‌کند و
+        # برگشت از خرید حساب تأمین‌کننده را زیاد.
+        effect = total - refund
+        after = balance - effect if self._kind() == "sell_return" else balance + effect
+        if after > 0:
+            status = f"طلب ما بعد از ثبت: {self.fmt.money_t(after)}"
+        elif after < 0:
+            status = f"بدهی ما بعد از ثبت: {self.fmt.money_t(-after)}"
+        else:
+            status = "حساب بعد از ثبت تسویه است"
+        self.balance_hint.setText(
+            f"مانده فعلی: {self.fmt.money_t(balance)}   •   {status}")
+
+    def _save(self) -> None:
+        if not self._items:
+            warn(self, "سند برگشت خالی است",
+                 "اول از فاکتورها کالا اضافه کنید؛ حداقل یک سطر لازم است.")
             return
         date = self.date.get()
         if not date:
             warn(self, "تاریخ نامعتبر", "تاریخ را به شکل 1405/07/22 وارد کنید.")
             return
-        invoice = self.store.invoice(int(invoice_id)) or {}
+        party = self.party_picker.text()
+        if not party:
+            first = self._invoices.get(int(self._items[0]["invoice_id"])) or {}
+            party = str(first.get("party") or "")
+        items = [{"product_id": int(item["product_id"]), "qty": int(item["qty"]),
+                  "unit_price": int(item["unit_price"]),
+                  "invoice_id": int(item["invoice_id"]),
+                  "invoice_no": item.get("invoice_no") or "",
+                  "invoice_jdate": item.get("invoice_jdate") or ""}
+                 for item in self._items]
         try:
             self.result = self.store.add_return(
                 self._kind(), items, date[0], date[1], date[2],
-                party=str(invoice.get("party") or ""),
-                note=self.note_entry.text().strip(),
-                refund=self.refund.get_value(0) or 0,
-                original_invoice_id=int(invoice_id))
+                party=party, note=self.note_entry.text().strip(),
+                refund=self.refund.get_value(0) or 0)
         except StoreError as exc:
             error(self, "ثبت نشد", str(exc))
             return

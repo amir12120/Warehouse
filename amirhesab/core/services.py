@@ -1244,6 +1244,23 @@ class Store:
             "FROM returns WHERE party_norm=? AND gdate<?", (norm, gdate), 0))
         return total
 
+    def party_balance_after(self, name: str, gdate: str) -> int:
+        """ماندهٔ طرف حساب در پایان همان روزِ یک سند (با احتساب خودِ سند).
+
+        برای چاپ فاکتور برگشت لازم است: مشتری بعد از برگشت کالا چقدر بدهکار یا
+        بستانکار مانده. سندهای همان روز هم حساب می‌شوند تا عدد پایدار بماند و
+        با ثبت سندهای بعدی عوض نشود.
+        """
+        text = str(gdate or "").strip()
+        if not text:
+            return self.party_balance(name)
+        try:
+            day = _dt.date.fromisoformat(text)
+        except ValueError:
+            return self.party_balance(name)
+        next_day = (day + _dt.timedelta(days=1)).isoformat()
+        return self.party_balance_before(name, next_day)
+
     def party_ledger(self, name: str, from_iso: Optional[str] = None,
                      to_iso: Optional[str] = None) -> Dict[str, Any]:
         """صورت‌حساب و گردش حساب یک مشتری/تأمین‌کننده با ماندهٔ شناور."""
@@ -3870,6 +3887,42 @@ class Store:
                                    - int(row.get("paid") or 0), 0)
         return rows
 
+    def search_invoices_for_return(self, kind: str, party: str = "", product: str = "",
+                                   invoice_no: str = "",
+                                   from_iso: Optional[str] = None,
+                                   to_iso: Optional[str] = None,
+                                   limit: int = 400) -> List[Dict[str, Any]]:
+        """فاکتورهای قابل برگشت با شرط‌های هم‌زمان.
+
+        هر چهار شرط اختیاری‌اند و با هم (AND) اعمال می‌شوند: نام طرف حساب،
+        بخشی از نام کالا، بازهٔ تاریخ و شمارهٔ فاکتور (کامل یا بخشی از آن).
+        """
+        sql = ("SELECT i.*, (SELECT COUNT(*) FROM invoice_lines l "
+               "WHERE l.invoice_id=i.id) AS lines FROM invoices i WHERE i.kind=?")
+        params: List[Any] = [kind if kind in ("buy", "sell") else "sell"]
+        needle_party = "".join(normalize(party).split())
+        if needle_party:
+            sql += " AND i.party_norm LIKE ?"
+            params.append(f"%{needle_party}%")
+        needle_product = normalize(product)
+        if needle_product:
+            sql += (" AND EXISTS (SELECT 1 FROM invoice_lines l JOIN products p "
+                    "ON p.id=l.product_id WHERE l.invoice_id=i.id AND p.norm LIKE ?)")
+            params.append(f"%{needle_product}%")
+        needle_no = to_latin_digits(str(invoice_no or "")).strip()
+        if needle_no:
+            sql += " AND i.invoice_no LIKE ?"
+            params.append(f"%{needle_no}%")
+        if from_iso:
+            sql += " AND i.gdate>=?"
+            params.append(from_iso)
+        if to_iso:
+            sql += " AND i.gdate<=?"
+            params.append(to_iso)
+        sql += " ORDER BY i.gdate DESC, i.id DESC LIMIT ?"
+        params.append(int(limit))
+        return [dict(r) for r in self.db.query(sql, tuple(params))]
+
     def delete_invoice(self, invoice_id: int) -> Dict[str, Any]:
         """حذف فاکتور و برگرداندن همهٔ اثرهایش روی انبار (و سود)."""
         inv = self.invoice(invoice_id)
@@ -3923,13 +3976,25 @@ class Store:
         jdate = jalali.format_j(jy, jm, jd)
 
         original_lines: Dict[int, Dict[str, Any]] = {}
+        expected_kind = "sell" if is_sell_return else "buy"
+        invoice_cache: Dict[int, Dict[str, Any]] = {}
+        lines_cache: Dict[int, Dict[int, Dict[str, Any]]] = {}
+
+        def source_invoice(invoice_id: int) -> Dict[str, Any]:
+            """فاکتور مبدأ یک سطر را می‌خواند (با حافظهٔ موقت برای تکرارها)."""
+            key = int(invoice_id)
+            if key not in invoice_cache:
+                invoice = self.invoice(key)
+                if not invoice or str(invoice.get("kind")) != expected_kind:
+                    raise StoreError("فاکتور مبدأ با نوع برگشت هم‌خوان نیست.")
+                invoice_cache[key] = invoice
+                lines_cache[key] = {int(line["product_id"]): dict(line)
+                                    for line in self.invoice_lines(key)}
+            return invoice_cache[key]
+
         if original_invoice_id:
-            original = self.invoice(int(original_invoice_id))
-            expected = "sell" if is_sell_return else "buy"
-            if not original or str(original.get("kind")) != expected:
-                raise StoreError("فاکتور مبدأ با نوع برگشت هم‌خوان نیست.")
-            for line in self.invoice_lines(int(original_invoice_id)):
-                original_lines.setdefault(int(line["product_id"]), dict(line))
+            source_invoice(int(original_invoice_id))
+            original_lines = lines_cache[int(original_invoice_id)]
 
         prepared: List[Dict[str, Any]] = []
         total = 0
@@ -3951,7 +4016,19 @@ class Store:
                 raise StoreError("کالای انتخاب‌شده در انبار پیدا نشد.")
             if not is_sell_return:
                 needed[int(pid)] = needed.get(int(pid), 0) + qty
-            source = original_lines.get(int(pid))
+            # هر سطر می‌تواند از فاکتور دیگری بیاید؛ بهای تمام‌شده و شماره/تاریخ
+            # فاکتور مبدأ همان سطر ذخیره می‌شود تا در چاپ سند برگشت دیده شود.
+            item_invoice_id = item.get("invoice_id") or original_invoice_id
+            if item_invoice_id:
+                source_invoice(int(item_invoice_id))
+                source = lines_cache[int(item_invoice_id)].get(int(pid))
+                inv_row = invoice_cache[int(item_invoice_id)]
+                source_no = str(item.get("invoice_no") or inv_row.get("invoice_no") or "")
+                source_jdate = str(item.get("invoice_jdate") or inv_row.get("jdate") or "")
+            else:
+                source = original_lines.get(int(pid))
+                source_no = str(item.get("invoice_no") or "")
+                source_jdate = str(item.get("invoice_jdate") or "")
             if is_sell_return:
                 cost = int(source.get("unit_cost") or 0) if source else int(prod["avg_cost"] or 0)
                 line_profit = -((price - cost) * qty)
@@ -3961,10 +4038,28 @@ class Store:
                 line_profit = 0
             prepared.append({"product_id": int(pid), "qty": qty, "unit_price": price,
                              "unit_cost": cost, "total": qty * price,
-                             "profit": line_profit, "name": prod["name"]})
+                             "profit": line_profit, "name": prod["name"],
+                             "invoice_id": int(item_invoice_id) if item_invoice_id else None,
+                             "invoice_no": source_no, "invoice_jdate": source_jdate})
             total += qty * price
             total_cost += cost * qty
             profit_total += line_profit
+
+        # یک سند برگشت فقط برای یک طرف حساب است؛ اگر سطرهایی از فاکتورهای
+        # طرف حساب‌های مختلف اضافه شده باشند، ثبت متوقف می‌شود.
+        invoice_parties = {str(inv.get("party") or "").strip()
+                           for inv in invoice_cache.values()
+                           if str(inv.get("party") or "").strip()}
+        party = self._clean_party_name(party)
+        if not party and invoice_parties:
+            party = sorted(invoice_parties)[0]
+        if party and invoice_parties:
+            party_check = normalize_key(party)
+            if any(normalize_key(name) != party_check for name in invoice_parties):
+                raise StoreError(
+                    "همهٔ کالاهای یک سند برگشت باید از فاکتورهای یک طرف حساب باشند.")
+        single_invoice_id = original_invoice_id or (
+            prepared[0]["invoice_id"] if prepared else None)
 
         if not is_sell_return and not allow_negative:
             problems = []
@@ -3998,7 +4093,7 @@ class Store:
                 "jmonth, party, party_norm, return_no, note, total, total_cost, profit, "
                 "refund, warehouse_id) "
                 "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (kind, int(original_invoice_id) if original_invoice_id else None,
+                (kind, int(single_invoice_id) if single_invoice_id else None,
                  gdate, jdate, jy, jm, party_clean, party_norm, number, note.strip(),
                  total, total_cost, profit_total, refund_value, wh_id))
             return_id = int(cur.lastrowid)
@@ -4023,9 +4118,11 @@ class Store:
             for row in prepared:
                 self._x(
                     "INSERT INTO return_lines(return_id, product_id, qty, unit_price, "
-                    "unit_cost, total, profit) VALUES(?, ?, ?, ?, ?, ?, ?)",
+                    "unit_cost, total, profit, invoice_id, invoice_no, invoice_jdate) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (return_id, row["product_id"], row["qty"], row["unit_price"],
-                     row["unit_cost"], row["total"], row["profit"]))
+                     row["unit_cost"], row["total"], row["profit"],
+                     row["invoice_id"], row["invoice_no"], row["invoice_jdate"]))
                 self._x(
                     "INSERT INTO movements(product_id, kind, qty_delta, unit_price, "
                     "unit_cost, gdate, jdate, jyear, jmonth, invoice_id, adjust_id, "
@@ -4046,6 +4143,7 @@ class Store:
                 "refund": refund_value, "due": total - refund_value,
                 "party": party_clean, "jdate": jdate, "lines": len(prepared),
                 "payment_id": payment_id, "warehouse_id": wh_id,
+                "account_after": self.party_balance_after(party_clean, gdate),
                 "month": self.month_totals(jy, jm)}
 
     def return_doc(self, return_id: int) -> Optional[Dict[str, Any]]:

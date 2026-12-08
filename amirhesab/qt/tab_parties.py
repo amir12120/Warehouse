@@ -70,6 +70,10 @@ class PartiesTab(QWidget):
                            "گروه", "آخرین گردش"])
         self.tree.doubleClicked.connect(self.statement)
         body.addWidget(self.tree)
+        # جمع مبلغ همان نمایش انتخاب‌شده (همه، مشتریان، بدهکاران، …)
+        self.total_label = QLabel("")
+        self.total_label.setObjectName("cardTitle")
+        body.addWidget(self.total_label)
         self.footer = muted("")
         body.addWidget(self.footer)
         layout.addWidget(card_list, 1)
@@ -304,6 +308,27 @@ class PartiesTab(QWidget):
                          if int(r.get("balance") or 0) > 0)
         payable = sum(-int(r.get("balance") or 0) for r in rows
                       if int(r.get("balance") or 0) < 0)
+        net = sum(int(r.get("balance") or 0) for r in rows)
+        # جمعِ همان نمایشی که انتخاب شده، با عنوان خودش
+        if only == "receivable":
+            headline = (f"جمع طلب ما از مشتریان (این نمایش): "
+                        f"{self.fmt.money_t(receivable)}")
+        elif only == "payable":
+            headline = (f"جمع بدهی ما به تأمین‌کنندگان (این نمایش): "
+                        f"{self.fmt.money_t(payable)}")
+        elif only == "settled":
+            headline = f"جمع ماندهٔ حساب‌های تسویه‌شده: {self.fmt.money_t(0)}"
+        elif kind == "customer":
+            headline = (f"جمع طلب ما از مشتریان: {self.fmt.money_t(receivable)}"
+                        f"   •   جمع بدهی ما به مشتریان: {self.fmt.money_t(payable)}")
+        elif kind == "supplier":
+            headline = (f"جمع بدهی ما به تأمین‌کنندگان: {self.fmt.money_t(payable)}"
+                        f"   •   جمع طلب ما از تأمین‌کنندگان: {self.fmt.money_t(receivable)}")
+        else:
+            headline = (f"جمع مبلغ این نمایش (خالص): {self.fmt.money_t(net)}"
+                        f"   •   جمع طلب ما: {self.fmt.money_t(receivable)}"
+                        f"   •   جمع بدهی ما: {self.fmt.money_t(payable)}")
+        self.total_label.setText(headline)
         self.footer.setText(
             f"تعداد: {self.fmt.qty(len(rows))}   •   "
             f"جمع طلب ما: {self.fmt.money_t(receivable)}   •   "

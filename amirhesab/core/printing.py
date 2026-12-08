@@ -338,6 +338,9 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
     kind_key = str(invoice.get("kind"))
     kind = labels.get(kind_key, "فروش")
     is_sell = kind_key == "sell"
+    # سند برگشت: هر سطر فاکتور مبدأ خودش را دارد و ماندهٔ حساب بعد از سند هم
+    # روی همان برگه چاپ می‌شود.
+    is_return = kind_key in ("sell_return", "buy_return")
     total = int(invoice.get("total") or 0)
     discount = int(invoice.get("discount") or 0)
     shipping = int(invoice.get("shipping") or 0)
@@ -367,12 +370,19 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
     rows = []
     for idx, line in enumerate(lines, 1):
         name = line.get("product_name") or line.get("name") or ""
+        source_cells = ""
+        if is_return:
+            source_no = line.get("source_invoice_no") or line.get("invoice_no") or "—"
+            source_date = line.get("source_jdate") or line.get("invoice_jdate") or ""
+            source_cells = (f"<td class='num'>{_safe(source_no)}</td>"
+                            f"<td class='num'>{_safe(fmt.date(source_date) if source_date else '—')}</td>")
         rows.append(
             "<tr>"
             f"<td class='num'>{fmt.qty(idx)}</td><td class='name'>{_safe(name)}</td>"
             f"<td class='num'>{_safe(fmt.qty(int(line.get('qty') or 0)))}</td>"
             f"<td class='num'>{_money(fmt, line.get('unit_price'))}</td>"
             f"<td class='num'>{_money(fmt, line.get('total'))}</td>"
+            f"{source_cells}"
             "</tr>")
 
     totals = [f'<tr><td>جمع کالاها</td><td class="num">{_money_t(fmt, subtotal)}</td></tr>']
@@ -383,9 +393,15 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
     totals.append(f'<tr><td><b>مبلغ کل فاکتور</b></td>'
                   f'<td class="num"><b>{_money_t(fmt, total)}</b></td></tr>')
     if paid_raw is not None:
-        totals.append(f'<tr><td>پرداخت‌شده</td><td class="num">{_money_t(fmt, paid)}</td></tr>')
-        totals.append(f'<tr><td>مانده (بدهی طرف حساب)</td>'
+        paid_label = "پرداختی نقدی هنگام ثبت" if is_return else "پرداخت‌شده"
+        due_row_label = "باقی‌ماندهٔ سند برگشت" if is_return else "مانده (بدهی طرف حساب)"
+        totals.append(f'<tr><td>{paid_label}</td><td class="num">{_money_t(fmt, paid)}</td></tr>')
+        totals.append(f'<tr><td>{due_row_label}</td>'
                       f'<td class="num">{_money_t(fmt, remaining)}</td></tr>')
+    if is_return:
+        account_after = int(invoice.get("account_after") or 0)
+        totals.append('<tr><td><b>مانده حساب بعد از ثبت این سند</b></td>'
+                      f'<td class="num"><b>{_money_t(fmt, account_after)}</b></td></tr>')
     if is_sell:
         totals.append('<tr><td>بدهی قبلی (تا قبل از این فاکتور)</td>'
                       f'<td class="num">{_money_t(fmt, prior_balance)}</td></tr>')
@@ -393,17 +409,35 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
                       f'<td class="num"><b>{_money_t(fmt, account_total)}</b></td></tr>')
 
     # کارت‌های خلاصه: خواناترین بخش فاکتور
-    due_label = "مانده بدهی شما" if remaining else "تسویه‌شده"
     due_class = "due" if remaining else "cleared"
-    pay_cards = (
-        '<div class="pay-box">'
-        f'<div class="pay-card total"><div class="label">مبلغ کل فاکتور</div>'
-        f'<div class="value">{_money_t(fmt, total)}</div></div>'
-        f'<div class="pay-card"><div class="label">پرداخت‌شده</div>'
-        f'<div class="value">{_money_t(fmt, paid)}</div></div>'
-        f'<div class="pay-card {due_class}"><div class="label">{due_label}</div>'
-        f'<div class="value">{_money_t(fmt, remaining)}</div></div>'
-        '</div>')
+    if is_return:
+        account_after = int(invoice.get("account_after") or 0)
+        if account_after > 0:
+            after_label = "طلب ما بعد از این سند"
+        elif account_after < 0:
+            after_label = "بدهی ما بعد از این سند"
+        else:
+            after_label = "تسویه بعد از این سند"
+        pay_cards = (
+            '<div class="pay-box">'
+            f'<div class="pay-card total"><div class="label">مبلغ سند برگشت</div>'
+            f'<div class="value">{_money_t(fmt, total)}</div></div>'
+            f'<div class="pay-card"><div class="label">پرداختی نقدی</div>'
+            f'<div class="value">{_money_t(fmt, paid)}</div></div>'
+            f'<div class="pay-card {due_class}"><div class="label">{after_label}</div>'
+            f'<div class="value">{_money_t(fmt, abs(account_after))}</div></div>'
+            '</div>')
+    else:
+        due_label = "مانده بدهی شما" if remaining else "تسویه‌شده"
+        pay_cards = (
+            '<div class="pay-box">'
+            f'<div class="pay-card total"><div class="label">مبلغ کل فاکتور</div>'
+            f'<div class="value">{_money_t(fmt, total)}</div></div>'
+            f'<div class="pay-card"><div class="label">پرداخت‌شده</div>'
+            f'<div class="value">{_money_t(fmt, paid)}</div></div>'
+            f'<div class="pay-card {due_class}"><div class="label">{due_label}</div>'
+            f'<div class="value">{_money_t(fmt, remaining)}</div></div>'
+            '</div>')
 
     words = number_to_words_fa(total)
     words_html = (f'<div class="words">مبلغ به حروف: '
@@ -440,14 +474,20 @@ def invoice_html(invoice: Dict[str, Any], lines: List[Dict[str, Any]],
         '<span>با تشکر از خرید شما — این فاکتور سند رسمی حساب شماست.</span>'
         '</div>')
 
+    source_heads = ("<th>شمارهٔ فاکتور مبدأ</th><th>تاریخ فاکتور مبدأ</th>"
+                    if is_return else "")
+    source_cols = ('<col style="width:26mm"><col style="width:22mm">'
+                   if is_return else "")
+    column_count = 7 if is_return else 5
+    empty_row = f'<tr><td colspan="{column_count}">سندی ثبت نشده است.</td></tr>'
     body = f"""
 <div class="meta">{''.join(meta)}</div>
 <table class="zebra">
 <colgroup><col style="width:9mm"><col><col style="width:16mm">
-<col style="width:32mm"><col style="width:32mm"></colgroup>
+<col style="width:32mm"><col style="width:32mm">{source_cols}</colgroup>
 <thead><tr><th>#</th><th>شرح کالا / خدمت</th><th>تعداد</th>
-<th>قیمت واحد (تومان)</th><th>جمع (تومان)</th></tr></thead>
-<tbody>{''.join(rows) or '<tr><td colspan="5">سندی ثبت نشده است.</td></tr>'}</tbody></table>
+<th>قیمت واحد (تومان)</th><th>جمع (تومان)</th>{source_heads}</tr></thead>
+<tbody>{''.join(rows) or empty_row}</tbody></table>
 {items_note}
 <table class="totals">
 {''.join(totals)}
@@ -630,11 +670,20 @@ def return_html(ret: Dict[str, Any], lines: List[Dict[str, Any]], store, fmt,
     invoice.setdefault("invoice_no", ret.get("return_no"))
     invoice.setdefault("paid", ret.get("refund"))
     invoice["kind"] = ret.get("kind") or "sell_return"
+    # ماندهٔ حساب بعد از ثبت سند برگشت، برای چاپ روی همان برگه
+    try:
+        invoice["account_after"] = int(store.party_balance_after(
+            str(ret.get("party") or ""), str(ret.get("gdate") or "")))
+    except Exception:
+        invoice["account_after"] = 0
     body_lines = []
     for line in lines:
         body_lines.append({
             "product_name": line.get("product_name"), "qty": line.get("qty"),
-            "unit_price": line.get("unit_price"), "total": line.get("total")})
+            "unit_price": line.get("unit_price"), "total": line.get("total"),
+            # فاکتور مبدأ همین سطر (ممکن است هر سطر از فاکتور دیگری باشد)
+            "source_invoice_no": line.get("invoice_no") or "",
+            "source_jdate": line.get("invoice_jdate") or ""})
     return invoice_html(invoice, body_lines, store, fmt, thermal=thermal)
 
 
