@@ -27,8 +27,8 @@ from .style import qss
 from .widgets import (
     DateEntry, MoneyEntry, PartyPicker, ProductPicker, QtyEntry, card, confirm,
     enable_combo_search,
-    error, field_width, fill_table, fit_field, info, muted, primary_btn, selected_id,
-    table, warn,
+    error, field_label, field_width, fill_table, fit_field, info, muted, primary_btn,
+    selected_id, table, warn,
 )
 
 
@@ -646,14 +646,16 @@ class ReturnDialog(BaseDialog):
         self._items: List[Dict[str, Any]] = []
         self._invoices: Dict[int, Dict[str, Any]] = {}
 
+        # سرصفحهٔ سند: هر عنوان دقیقاً کنار کادر خودش
         top = QHBoxLayout()
-        top.addWidget(QLabel("نوع:"))
+        top.setSpacing(8)
+        top.addWidget(field_label("نوع سند:"))
         self.kind_combo = QComboBox()
         for key, label in RETURN_KINDS.items():
             self.kind_combo.addItem(label, key)
         self.kind_combo.currentIndexChanged.connect(self._kind_changed)
         top.addWidget(fit_field(self.kind_combo, "combo"))
-        top.addWidget(QLabel("تاریخ برگشت:"))
+        top.addWidget(field_label("تاریخ برگشت:"))
         self.date = DateEntry()
         top.addWidget(self.date)
         top.addStretch(1)
@@ -661,45 +663,58 @@ class ReturnDialog(BaseDialog):
         top.addWidget(self.count_label)
         self.body.addLayout(top)
 
-        # فیلترهای فهرست فاکتور — همه با هم (AND) اعمال می‌شوند
-        filters = QHBoxLayout()
-        filters.setSpacing(8)
-        filters.addWidget(QLabel("طرف حساب:"))
+        # فیلترهای فهرست فاکتور — همه با هم (AND) اعمال می‌شوند. شبکهٔ دو
+        # ستونه هر برچسب را در ستون خودش و چسبیده به کادرش نگه می‌دارد.
+        filters = QGridLayout()
+        filters.setHorizontalSpacing(10)
+        filters.setVerticalSpacing(8)
         self.party_picker = PartyPicker(self, store=store, kind="customer",
                                        on_change=self._filters_changed)
-        filters.addWidget(self.party_picker)
-        filters.addWidget(QLabel("کالا:"))
         self.product_entry = ProductPicker(self, store=store)
         self.product_entry.editTextChanged.connect(self._filters_changed)
         self.product_entry.currentIndexChanged.connect(self._filters_changed)
-        filters.addWidget(self.product_entry)
-        self.body.addLayout(filters)
+        filters.addWidget(field_label("طرف حساب:"), 0, 0)
+        filters.addWidget(self.party_picker, 0, 1)
+        filters.addWidget(field_label("کالا:"), 0, 2)
+        filters.addWidget(self.product_entry, 0, 3)
 
-        filters2 = QHBoxLayout()
-        filters2.setSpacing(8)
-        filters2.addWidget(QLabel("شمارهٔ فاکتور:"))
         self.invoice_no_entry = QLineEdit()
         self.invoice_no_entry.setPlaceholderText("تمام یا بخشی از شماره")
         self.invoice_no_entry.setMaximumWidth(field_width("code"))
         self.invoice_no_entry.textChanged.connect(self._filters_changed)
-        filters2.addWidget(self.invoice_no_entry)
-        filters2.addWidget(QLabel("از تاریخ:"))
+        filters.addWidget(field_label("شمارهٔ فاکتور:"), 1, 0)
+        filters.addWidget(self.invoice_no_entry, 1, 1)
+
         self.from_date = DateEntry(allow_empty=True, on_change=self._filters_changed)
-        filters2.addWidget(self.from_date)
-        filters2.addWidget(QLabel("تا تاریخ:"))
         self.to_date = DateEntry(allow_empty=True, on_change=self._filters_changed)
-        filters2.addWidget(self.to_date)
+        filters.addWidget(field_label("از تاریخ:"), 1, 2)
+        filters.addWidget(self.from_date, 1, 3)
+        filters.addWidget(field_label("تا تاریخ:"), 2, 0)
+        filters.addWidget(self.to_date, 2, 1)
         clear = QPushButton("🧹 پاک کردن فیلترها")
         clear.clicked.connect(self._clear_filters)
-        filters2.addWidget(clear)
-        filters2.addStretch(1)
-        self.body.addLayout(filters2)
+        filters.addWidget(clear, 2, 2, 1, 2, Qt.AlignRight | Qt.AlignVCenter)
+        filters.setColumnStretch(4, 1)
+        self.body.addLayout(filters)
 
+        # کادر فاکتور کوتاه‌تر شد و فلش قرمز کنارش فهرست فاکتورها را باز می‌کند.
         invoice_row = QHBoxLayout()
-        invoice_row.addWidget(QLabel("فاکتور:"))
+        invoice_row.setSpacing(6)
+        invoice_row.addWidget(field_label("فاکتور:"))
         self.invoice_combo = QComboBox()
+        self.invoice_combo.setMinimumWidth(field_width("name"))
+        self.invoice_combo.setMaximumWidth(440)
         self.invoice_combo.currentIndexChanged.connect(self._load_lines)
-        invoice_row.addWidget(self.invoice_combo, 1)
+        self.invoice_arrow = QPushButton("▼")
+        self.invoice_arrow.setObjectName("comboArrow")
+        self.invoice_arrow.setToolTip("نمایش فهرست فاکتورها")
+        self.invoice_arrow.setCursor(Qt.PointingHandCursor)
+        self.invoice_arrow.setFixedWidth(36)
+        self.invoice_arrow.setMinimumHeight(30)
+        self.invoice_arrow.clicked.connect(self._show_invoice_list)
+        invoice_row.addWidget(self.invoice_combo)
+        invoice_row.addWidget(self.invoice_arrow)
+        invoice_row.addStretch(1)
         self.body.addLayout(invoice_row)
         self.party_label = muted("طرف حساب: —")
         self.body.addWidget(self.party_label)
@@ -738,7 +753,7 @@ class ReturnDialog(BaseDialog):
 
         bottom = QHBoxLayout()
         bottom.setSpacing(8)
-        bottom.addWidget(QLabel("تسویهٔ نقدی (تومان):"))
+        bottom.addWidget(field_label("تسویهٔ نقدی (تومان):"))
         self.refund = MoneyEntry(value=0, width=18)
         self.refund.textChanged.connect(self._refresh_totals)
         bottom.addWidget(self.refund)
@@ -746,10 +761,14 @@ class ReturnDialog(BaseDialog):
         bottom.addWidget(self.balance_hint, 1)
         self.body.addLayout(bottom)
 
-        self.body.addWidget(muted("توضیح:"))
+        note_row = QHBoxLayout()
+        note_row.setSpacing(8)
+        note_row.addWidget(field_label("توضیح:"))
         self.note_entry = QLineEdit("")
         self.note_entry.setMaximumWidth(field_width("note") * 2)
-        self.body.addWidget(self.note_entry)
+        note_row.addWidget(self.note_entry)
+        note_row.addStretch(1)
+        self.body.addLayout(note_row)
         self.add_buttons("💾 ثبت برگشت", self._save)
 
         self._reload_invoices()
@@ -815,6 +834,11 @@ class ReturnDialog(BaseDialog):
         self.count_label.setText(
             f"{self.fmt.qty(len(invoices))} فاکتور با این فیلترها")
         self._load_lines()
+
+    def _show_invoice_list(self) -> None:
+        """باز کردن فهرست فاکتورها با فلش کنار کادر فاکتور."""
+        if self.invoice_combo.count():
+            self.invoice_combo.showPopup()
 
     def _load_lines(self, *_args) -> None:
         self._lines = []

@@ -352,6 +352,7 @@ class PartyPicker(QComboBox):
         self._install_completer()
         self.currentTextChanged.connect(self._changed)
         self.editTextChanged.connect(self._changed)
+        self.editTextChanged.connect(self._complete)
 
     def _install_completer(self) -> None:
         """با تایپ بخشی از نام، فهرست مشتریان/تأمین‌کنندگان باز می‌شود."""
@@ -361,6 +362,25 @@ class PartyPicker(QComboBox):
         completer.setCompletionMode(QCompleter.PopupCompletion)
         completer.setMaxVisibleItems(12)
         self.setCompleter(completer)
+
+    def _complete(self, text: str) -> None:
+        """فهرست نام‌ها را با هر کلید فیلتر می‌کند تا کلمه‌ای از وسط نام هم پیدا شود.
+
+        کامپلیرِ خودکارِ QComboBox فقط پیشوند را در نظر می‌گرفت و بازشو را هم
+        باز نمی‌کرد؛ اینجا مثل ``ProductPicker`` بازشو با ``MatchContains``
+        صریحاً تازه می‌شود تا «رضایی» در «آقای رضایی محمدی» هم پیدا شود.
+        """
+        completer = self.completer()
+        if completer is None:
+            return
+        completer.setCompletionPrefix(str(text or ""))
+        typing = self.lineEdit() is not None and self.lineEdit().hasFocus()
+        if typing and str(text or "").strip() and completer.completionCount():
+            completer.complete()
+        else:
+            popup = completer.popup()
+            if popup is not None:
+                popup.hide()
 
     def reload(self, keep: bool = True) -> None:
         text = self.currentText() if keep else ""

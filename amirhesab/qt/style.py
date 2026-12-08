@@ -144,6 +144,20 @@ def qss() -> str:
     QPushButton#primary:hover {{
         background: {c["primary_dark"]};
     }}
+    /* فلش قرمز کنار کادر فاکتور در پنجرهٔ سند برگشت؛ با کلیک، فهرست باز می‌شود. */
+    QPushButton#comboArrow {{
+        background: {c["bad_soft"]};
+        color: {c["bad"]};
+        border: 1px solid {c["bad"]};
+        border-radius: 8px;
+        padding: 2px 4px;
+        font-size: 14px;
+        font-weight: 700;
+    }}
+    QPushButton#comboArrow:hover {{
+        background: {c["bad"]};
+        color: {c["on_primary"]};
+    }}
     QPushButton#danger {{
         background: {c["bad_soft"]};
         color: {c["bad"]};
