@@ -12,7 +12,8 @@ from typing import Any, Dict, List, Optional
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout,
+    QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout,
+    QGridLayout,
     QHBoxLayout, QLabel, QLineEdit, QPushButton, QSpinBox, QTableWidget,
     QTableWidgetItem, QVBoxLayout, QWidget,
 )
@@ -42,10 +43,23 @@ class BaseDialog(QDialog):
         self.setStyleSheet(qss())
         self.setMinimumWidth(width)
         if height:
-            self.resize(width, height)
+            # ارتفاع هرگز از صفحهٔ کاربر بیشتر نشود تا دکمه‌های پایین بیرون کادر نمانند.
+            self.resize(width, self._fit_height(height, parent))
         self._root = QVBoxLayout(self)
         self._frame, self.body = card(title)
         self._root.addWidget(self._frame)
+
+    @staticmethod
+    def _fit_height(height: int, parent=None) -> int:
+        screen = None
+        if parent is not None and hasattr(parent, "screen"):
+            screen = parent.screen()
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is None:
+            return height
+        available = screen.availableGeometry().height() - 60  # نوار عنوان و لبه
+        return max(420, min(height, available))
 
     def add_buttons(self, ok_text: str = "💾 ثبت", on_ok=None) -> QDialogButtonBox:
         box = QDialogButtonBox()
@@ -729,7 +743,7 @@ class ReturnDialog(BaseDialog):
             ["کالا", "تعداد فاکتور", "تعداد برگشتی", "قیمت واحد"])
         self.tree.setLayoutDirection(Qt.RightToLeft)
         self.tree.verticalHeader().setVisible(False)
-        self.tree.setMinimumHeight(150)
+        self.tree.setMinimumHeight(96)
         self.body.addWidget(self.tree, 1)
 
         add_row = QHBoxLayout()
@@ -744,7 +758,7 @@ class ReturnDialog(BaseDialog):
         self.body.addWidget(muted("سطرهای سند برگشت:"))
         self.items_tree = table(["کالا", "فاکتور مبدأ", "تاریخ فاکتور", "تعداد",
                                  "قیمت واحد", "جمع"])
-        self.items_tree.setMinimumHeight(140)
+        self.items_tree.setMinimumHeight(88)
         self.body.addWidget(self.items_tree, 1)
 
         items_actions = QHBoxLayout()
